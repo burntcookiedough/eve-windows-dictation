@@ -20,8 +20,10 @@ Use `git commit --no-verify` as a deliberate override after reviewing the
 staged changes, such as when updating the tracked fixture
 `server/tests/ui/test_audio.wav`.
 
-Claude Code uses the project hook in `.claude/settings.json` when Node is on
-`PATH`. It blocks direct shell commands for protected Git and release operations.
+Claude Code uses the [Git guard](../scripts/hooks/claude-guard.mjs) configured in
+`.claude/settings.json` when Node is on `PATH`. The guard blocks direct shell
+commands for protected Git and release operations. The [agent workflow](../docs/development/agent-workflow.md#release-operations)
+lists the release commands it allows with owner authorization.
 
 ## Issues and pull requests
 

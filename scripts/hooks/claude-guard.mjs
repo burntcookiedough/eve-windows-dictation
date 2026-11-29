@@ -1,20 +1,48 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
+const releaseTag = /^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
+const fullSha = /^[\da-f]{40}$/i;
+const tagPushMessage = 'Publishing Git tags requires git push origin refs/tags/<release-tag> with exactly one ref.';
+
+// Each word list also carries its raw tokens and the separator that ended it, so
+// allowlisted release commands can reject expansions the tokenizer cannot see.
 function* shellCommands(command) {
   const tokens = command.replace(/(?:\\|`)\r?\n/g, '')
-    .match(/(?:'[^']*'|"(?:\\"|[^"])*"|[^\s;&|()'"{}])+|[\n;&|(){}]/g) ?? [];
+    .match(/<#[\s\S]*?#>|#[^\r\n]*|(?:'[^']*'|"(?:\\"|[^"])*"|[^\s;&|()'"{}])+|[\n;&|(){}]/g) ?? [];
   let words = [];
+  let raw = [];
+  const finish = (terminator) => Object.assign(words, { raw, terminator });
   for (const token of tokens) {
-    if (/^[\n;&|(){}]$/.test(token)) {
-      if (words.length) yield words;
+    if (token.startsWith('#') || token.startsWith('<#')) {
+      continue;
+    } else if (/^[\n;&|(){}]$/.test(token)) {
+      if (words.length) yield finish(token);
       words = [];
+      raw = [];
     } else {
+      raw.push(token);
       words.push(token.replace(/'([^']*)'|"((?:\\"|[^"])*)"/g,
         (_, single, double) => single ?? double.replace(/\\"/g, '"')));
     }
   }
-  if (words.length) yield words;
+  if (words.length) yield finish('');
+}
+
+// A literal word has no variables, splatting, globs, redirection, escapes, or array
+// syntax in unquoted text, and no expansion inside double quotes.
+function isLiteralWord(raw) {
+  return (raw.match(/'[^']*'|"(?:\\"|[^"])*"|[^'"]+/g) ?? []).every((part) => {
+    if (part.startsWith("'")) return true;
+    if (part.startsWith('"')) return !/[$`%]/.test(part);
+    return /^[\w./:=+#-]+$/.test(part);
+  });
+}
+
+// An allowlisted release command must be plain: outside cmd.exe, which ignores
+// single quotes; not continued by a subexpression; and built from literal words.
+function isLiteralCommand(words, context) {
+  return !context.cmd && !['(', '{'].includes(words.terminator) && words.raw.every(isLiteralWord);
 }
 
 function isTrunk(ref) {
@@ -49,6 +77,63 @@ function isTagListing(operands) {
   return list || !hasPattern;
 }
 
+function isAnnotatedReleaseTag(operands) {
+  const [annotation, name, third, fourth, fifth] = operands;
+  if (operands.length !== 5 || annotation !== '-a' || !releaseTag.test(name)) return false;
+  return third === '-m' ? fullSha.test(fifth) : fullSha.test(third) && fourth === '-m';
+}
+
+function ghCommandIndex(args, start) {
+  let index = start;
+  while (args[index]?.startsWith('-')) {
+    if (args[index] === '--') break;
+    index += ['--repo', '-R'].includes(args[index]) ? 2 : 1;
+  }
+  return index;
+}
+
+function allowsGitHubRelease(operation, operands) {
+  if (!['create', 'new', 'upload'].includes(operation)) return false;
+  const [name, ...args] = operands;
+  if (!releaseTag.test(name ?? '')) return false;
+
+  // `gh release new` is an alias of `gh release create`.
+  const create = operation !== 'upload';
+  const valueOptions = create ? new Set([
+    '--repo', '-R', '--discussion-category', '--notes', '-n', '--notes-file', '-F',
+    '--notes-start-tag', '--target', '--title', '-t',
+  ]) : new Set(['--repo', '-R']);
+  const createSwitch = /^(?:--(?:fail-on-no-commits|generate-notes|latest|notes-from-tag|prerelease|verify-tag)|-p)(?:=.*)?$/;
+  // Redirection targets and escaped token boundaries can change which flags reach gh.
+  const ambiguousToken = /^\d*[<>]|[\\`]$/;
+  let draft = false;
+  let hasFile = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--') {
+      hasFile ||= index + 1 < args.length;
+      break;
+    }
+    if (ambiguousToken.test(arg) || arg.startsWith('$')) return false;
+    if (create && arg === '--draft') {
+      draft = true;
+    } else if (valueOptions.has(arg)) {
+      const value = args[++index];
+      if (value === undefined || ambiguousToken.test(value)) return false;
+    } else if (valueOptions.has(arg.split('=')[0])
+      || (arg.startsWith('-') && valueOptions.has(arg.slice(0, 2)))) {
+      continue;
+    } else if (create && createSwitch.test(arg)) {
+      continue;
+    } else if (arg.startsWith('-')) {
+      return false;
+    } else {
+      hasFile ||= arg.length > 0;
+    }
+  }
+  return create ? draft : hasFile;
+}
+
 function commandName(program) {
   return program.split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, '');
 }
@@ -61,11 +146,14 @@ function blockedOperation(words, cwd, context) {
     return;
   }
   if (executable === 'gh') {
-    const release = args.indexOf('release');
-    if (release !== -1 && ['create', 'upload', 'delete', 'delete-asset', 'edit'].includes(args[release + 1])) {
-      return 'GitHub release changes are reserved for the release owner.';
-    }
-    return;
+    const release = ghCommandIndex(args, 0);
+    if (args[release] !== 'release') return;
+    const subcommand = ghCommandIndex(args, release + 1);
+    const operation = args[subcommand];
+    if (!['create', 'new', 'upload', 'delete', 'delete-asset', 'edit'].includes(operation)) return;
+    if (isLiteralCommand(words, context)
+      && allowsGitHubRelease(operation, args.slice(subcommand + 1))) return;
+    return 'GitHub release changes require a release-tag create with --draft or upload without --clobber. Publish through release.yml.';
   }
   if (executable !== 'git') return;
 
@@ -83,8 +171,9 @@ function blockedOperation(words, cwd, context) {
     || (operation === 'checkout' && operands[0] !== '--')) {
     context.changed = true;
   }
-  if (operation === 'tag' && !isTagListing(operands)) {
-    return 'Git tag changes are reserved for the release owner.';
+  if (operation === 'tag' && !isTagListing(operands)
+    && !(isLiteralCommand(words, context) && isAnnotatedReleaseTag(operands))) {
+    return 'Git tag changes require git tag -a <release-tag> <40-hex-commit> -m <message>.';
   }
   if (operation !== 'push' && operation !== 'reset') return;
 
@@ -106,6 +195,31 @@ function blockedOperation(words, cwd, context) {
     if (operands.some((arg) => ['--all', '--branches', '--mirror'].includes(arg))) {
       return 'Pushing all refs can update trunk. Push a specific topic branch.';
     }
+    const [remote, ref] = operands;
+    if (operands.length === 2 && remote === 'origin' && ref.startsWith('refs/tags/')
+      && releaseTag.test(ref.slice('refs/tags/'.length))) {
+      if (contextChangedBeforeCommand) {
+        return 'Run git push as its own command after changing branches or directories.';
+      }
+      if (context.gitEnvironment) return 'Push a release tag without Git environment overrides.';
+      if (!isLiteralCommand(words, context)) return tagPushMessage;
+      const unsetOrFalse = (key) => {
+        const result = runGit('config', '--type=bool', '--get', key);
+        return result.status === 1 || (result.status === 0 && result.stdout.trim() === 'false');
+      };
+      if (!unsetOrFalse('push.followTags')) {
+        return 'Turn off push.followTags before pushing a single release tag.';
+      }
+      // A mirror remote pushes every ref, and a push refspec can remap the destination.
+      if (!unsetOrFalse('remote.origin.mirror')
+        || runGit('config', '--get-all', 'remote.origin.push').status !== 1) {
+        return 'Unset remote.origin.mirror and remote.origin.push before pushing a release tag.';
+      }
+      if (readRef('for-each-ref', '--format=%(objecttype)', ref) !== 'tag') {
+        return 'Only an existing annotated local tag can be pushed. Create it with git tag -a.';
+      }
+      return;
+    }
     const positional = [];
     let hasRemoteOption = false;
     for (let index = 0; index < operands.length; index++) {
@@ -118,9 +232,11 @@ function blockedOperation(words, cwd, context) {
       }
     }
     const refs = hasRemoteOption ? positional : positional.slice(1);
-    if (operands.includes('--tags') || operands.includes('--follow-tags') || refs.includes('tag')
-      || refs.some((ref) => ref.split(':').some((part) => part.startsWith('refs/tags/') || /^v[^/]*$/.test(part)))) {
-      return 'Publishing Git tags is reserved for the release owner.';
+    const tagOptions = ['--tags', '--follow-tags'];
+    if (operands.some((arg) => arg.length > 3 && tagOptions.some((flag) => flag.startsWith(arg)))
+      || refs.includes('tag') || refs.some((ref) => ref.split(':').some((part) =>
+        part.startsWith('refs/tags/') || part.startsWith('tags/') || /^v[^/]*$/.test(part)))) {
+      return tagPushMessage;
     }
     if (refs.some((ref) => ref === ':' || ref.includes('*'))) {
       return 'Matching or wildcard refspecs can update trunk. Push a specific topic branch.';
@@ -136,14 +252,12 @@ function blockedOperation(words, cwd, context) {
     for (const refspec of refs) {
       // Check the source side of `src:dst` too: an unqualified tag source publishes the tag.
       const ref = (refspec || '').replace(/^\+/, '').split(':')[0];
-      // Git resolves `tags/<name>` like `refs/tags/<name>`.
-      if (ref.startsWith('tags/')) return 'Publishing Git tags is reserved for the release owner.';
       if (!ref || ref.startsWith('refs/') || ref === 'HEAD' || ref === '@') continue;
       if (runGit('show-ref', '--verify', '--quiet', `refs/tags/${ref}`).status !== 0) continue;
       if (runGit('show-ref', '--verify', '--quiet', `refs/heads/${ref}`).status === 0) {
         return 'This name matches a branch and a tag. Push the branch by its full refs/heads/ name.';
       }
-      return 'Publishing Git tags is reserved for the release owner.';
+      return tagPushMessage;
     }
     if (!implicit && !refs.some((ref) => ref === 'HEAD' || ref === '@')) return;
 
@@ -175,7 +289,14 @@ function findBlockedOperation(command, cwd, context = { changed: false }) {
         && !['env', 'sudo', 'command', 'exec'].includes(commandName(token))) break;
       start++;
     }
-    const words = tokens.slice(start);
+    // Inline, exported, or PowerShell-assigned Git variables can redirect config and refs.
+    if (tokens.raw.some((token) => /^(?:\$env:)?GIT_\w*(?:=|$)/i.test(token))) {
+      context.gitEnvironment = true;
+    }
+    const words = Object.assign(tokens.slice(start), {
+      raw: tokens.raw.slice(start),
+      terminator: tokens.terminator,
+    });
     if (!words.length) continue;
 
     const [program, ...args] = words;
@@ -192,9 +313,15 @@ function findBlockedOperation(command, cwd, context = { changed: false }) {
     const script = ['bash', 'sh'].includes(executable) || nestedArgs.length < 2
       ? nestedArgs[0]
       : nestedArgs.join(' ');
-    const message = script
-      ? findBlockedOperation(script, cwd, context)
-      : blockedOperation(words, cwd, context);
+    let message;
+    if (script) {
+      const outerCmd = context.cmd;
+      context.cmd ||= executable === 'cmd';
+      message = findBlockedOperation(script, cwd, context);
+      context.cmd = outerCmd;
+    } else {
+      message = blockedOperation(words, cwd, context);
+    }
     if (message) return message;
   }
 }

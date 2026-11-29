@@ -19,13 +19,38 @@ handoffs out of public diffs and free of private data.
 - Merge only with all required checks green on the exact PR head, a clean review,
   and all conversations resolved. The required checks are `Trunk Integration Target`,
   `Version Consistency`, `App Test And Build`, and `Server Tests`.
-- Agents leave tag creation, tag pushes, and release publication to the release owner.
 - The Claude Code guard is a speed bump for accidental commands. It can miss
   commands after shell reserved words such as `then`. Repository permissions
   and branch protection enforce access, and protected operations require owner
   approval. The guard checks the configured destination for implicit pushes
   and allows them if both push and upstream resolution fail, subject to its
   other checks.
+
+## Release operations
+
+The Claude Code guard allows the following commands for owner-authorized release
+work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
+`-beta.N`, or `-rc.N`, with digits in every numeric component.
+
+- `git tag -a <tag> <40-hex-commit> -m <message>` creates an annotated tag. The
+  `-m <message>` pair may also precede the commit SHA.
+- `git push origin refs/tags/<tag>` pushes one full tag ref. The local tag must
+  be annotated. `push.followTags` and `remote.origin.mirror` must be unset or
+  false, `remote.origin.push` must be unset, and no command in the chain may
+  set a `GIT_*` variable. Force, deletion, wildcard, short-name, and mixed
+  branch/tag pushes remain blocked. Push a branch named like a tag by its
+  `refs/heads/` name.
+- `gh release create <tag> ... --draft` (or the `gh release new` alias)
+  creates a draft release. A later `--draft=false` or any other draft variant
+  blocks the command.
+- `gh release upload <tag> <files...>` adds assets without `--clobber`.
+
+These commands must use literal words: no variables, command substitution,
+splatting, unquoted globs, or `cmd /c` wrappers. Quote arguments that contain
+spaces or backslashes. The guard blocks other tag mutations and direct GitHub
+release publishing, editing, release deletion, and asset deletion or
+replacement. Publish approved drafts through the protected `release.yml`
+workflow.
 
 ## Final integration
 
