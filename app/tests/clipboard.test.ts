@@ -1594,7 +1594,7 @@ describe('persistent paste helper', () => {
     }
   });
 
-  test.each(['queued Long', 'Quick'] as const)('%s starting before a Long keydown lets Long paste once into its own window', async (firstMode) => {
+  test('a Quick start just before a Long keydown lets Long paste once into its own window', async () => {
     const source = ts.createSourceFile('index.ts',
       readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
     const names = ['startRecording', 'stopRecording', 'queueLongRecordingAfterStop', 'toggleLongRecording', 'showRecordingBusy'];
@@ -1661,13 +1661,10 @@ describe('persistent paste helper', () => {
     const previousFinal = previous.final({ ...syntheticFinal, text: '' });
     const toggleLong = (at: number, tick: number) => runInNewContext(`toggleLongRecording(${at}, ${tick});`, context);
     expect(context.isStopping).toBe(true);
-    if (firstMode === 'queued Long') expect(toggleLong(2, queuedTick)).toBe(true);
     expect(services).toHaveLength(1);
     await previousFinal;
     previous.close();
-    if (firstMode === 'Quick') {
-      void runInNewContext(`startRecording('normal', 'quick', 2, ${queuedTick});`, context);
-    }
+    void runInNewContext(`startRecording('normal', 'quick', 2, ${queuedTick});`, context);
     expect(services).toHaveLength(2);
     expect(context.startLongAfterStop).toBeNull();
     expect(captureCommands).toEqual([1]);

@@ -367,8 +367,7 @@ async function startRecording(
     if (transcriptionService !== service) return;
     perfTraceManager.completeTrace(serviceTraceId, 'closed');
     recordingPerfTraceId = undefined;
-    const queuedLong = startLongAfterStop;
-    startLongAfterStop = null;
+    const shouldStartLongAfterStop = startLongAfterStop;
     const closedSessionMode = recordingSessionMode;
     const terminalState = recordingTerminalOverride ?? currentRecordingState.state;
 
@@ -393,8 +392,9 @@ async function startRecording(
 
     scheduleOverlayDismiss(sessionGeneration, closedSessionMode, terminalState);
 
-    if (queuedLong) {
-      void startRecording('normal', 'long', queuedLong.hotkeyAt, undefined, queuedLong.pasteTarget);
+    if (shouldStartLongAfterStop) {
+      startLongAfterStop = null;
+      void startRecording('normal', 'long', shouldStartLongAfterStop.hotkeyAt, undefined, shouldStartLongAfterStop.pasteTarget);
     }
   });
 
@@ -462,22 +462,16 @@ function queueLongRecordingAfterStop(hotkeyAt?: number, keydownTick?: number): v
 
 function toggleLongRecording(hotkeyAt?: number, keydownTick?: number): boolean {
   if (isStopping) {
-    if (startLongAfterStop) {
-      showRecordingBusy();
-      return false;
-    }
-    queueLongRecordingAfterStop(hotkeyAt, keydownTick);
-    log.info('Long dictation queued during finalization');
-    return true;
+    showRecordingBusy();
+    return false;
   }
-  if (isRecording && recordingSessionMode === 'long' && captureSession) {
+  if (isRecording && recordingSessionMode === 'long') {
     log.info('Long dictation stopped');
+    startLongAfterStop = null;
     stopRecording();
   } else if (isRecording) {
-    // A Long start still waiting for the server has no microphone stream to stop.
-    // Give the new keydown its own session once the current connection closes.
     queueLongRecordingAfterStop(hotkeyAt, keydownTick);
-    log.info('Long dictation queued before stopping current session');
+    log.info('Long dictation queued after quick dictation stop');
     stopRecording();
   } else {
     startRecording('normal', 'long', hotkeyAt, keydownTick);
