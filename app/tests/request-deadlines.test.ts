@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, spyOn, test } from 'bun:test';
 import type { HealthState } from '../src/main/services/server-health';
 
 mock.module('electron', () => ({
@@ -39,6 +39,43 @@ function restoreGlobalProperty(
 }
 
 describe('Electron request deadlines', () => {
+  test('app quit escalates promptly when a managed server is still finalizing', async () => {
+    // A packaged direct launch has the same PID in the child and PID file.
+    const pid = 19736;
+    const waits: Array<{ pid: number; timeout: number }> = [];
+    let running = true;
+    const kill = mock(() => { running = false; });
+    const manager = new ServerManager(undefined, {
+      isProcessAlive: () => running,
+      waitForProcessExit: async (pid, timeout) => {
+        waits.push({ pid, timeout });
+        return !running;
+      },
+    });
+    Object.assign(manager, {
+      status: 'running', managed: true,
+      childProcess: { pid, kill }, pidFile: { pid, port: 63328, startedAt: 1 },
+    });
+
+    const fetchProperty = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+    const request = mock(async () => new Response(null, { status: 200 }));
+    globalThis.fetch = request as unknown as typeof fetch;
+    const warnings = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await manager.cleanup();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledWith('SIGTERM');
+      expect(warnings).toHaveBeenCalledWith(expect.stringContaining(
+        'WARN  [ServerManager] Graceful server shutdown did not complete; force killing server process',
+      ));
+      expect(waits).toEqual([{ pid, timeout: 2000 }, { pid, timeout: 2000 }]);
+      expect(manager.getState().status).toBe('stopped');
+    } finally {
+      warnings.mockRestore();
+      restoreGlobalProperty('fetch', fetchProperty);
+    }
+  });
+
   test('coalesces starts while packaged GPU runtime validation is pending', async () => {
     const packagedApp = electronApp as unknown as { isPackaged: boolean };
     const previousPackaged = packagedApp.isPackaged;
