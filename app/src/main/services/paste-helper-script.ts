@@ -68,27 +68,10 @@ public class NativePaste {
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
   public const ushort VK_CONTROL = 0x11;
-  public const ushort VK_MENU = 0x12;
   public const ushort VK_V = 0x56;
   public const int SW_RESTORE = 9;
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
-
-  private static void SendKey(ushort virtualKey, bool keyUp) {
-    INPUT[] inputs = new INPUT[1];
-    inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].U.ki.wVk = virtualKey;
-    inputs[0].U.ki.dwFlags = keyUp ? KEYEVENTF_KEYUP : 0;
-    uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
-    if (sent != 1) {
-      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    }
-  }
-
-  private static void AllowForegroundSwitch() {
-    SendKey(VK_MENU, false);
-    SendKey(VK_MENU, true);
-  }
 
   private static bool WaitForForeground(IntPtr target) {
     int waitedMs = 0;
@@ -110,21 +93,20 @@ public class NativePaste {
           if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
             return ${PasteAbortCode.ClipboardChanged};
           }
-          AllowForegroundSwitch();
           if (IsIconic(target)) {
             ShowWindow(target, SW_RESTORE);
             System.Threading.Thread.Sleep(80);
           }
           bool activationRequested = SetForegroundWindow(target);
           if (!activationRequested && GetForegroundWindow() != target) {
-            throw new InvalidOperationException("Could not focus target window before paste.");
+            return ${PasteAbortCode.ForegroundChanged};
           }
           if (!WaitForForeground(target)) {
-            throw new InvalidOperationException("Target window is not foreground before paste.");
+            return ${PasteAbortCode.ForegroundChanged};
           }
         }
       } else {
-        throw new InvalidOperationException("Target window no longer exists before paste.");
+        return ${PasteAbortCode.ForegroundChanged};
       }
     }
 
