@@ -27,10 +27,12 @@ from scripts.sim_acceptance.replay import (
     get_json,
     has_loopback_listener,
     idle_resources,
+    process_identity,
     wait_health,
 )
 from scripts.sim_acceptance.score import (
     CANCELLATION_FAILURE_PATHS,
+    immediate_stop_in_window,
     load_clips,
     text_hash,
     trial_record,
@@ -56,7 +58,6 @@ CDP_SCRIPT = """(() => {
 })()"""
 LISTENING = {"listening", "transcribing"}
 DESKTOP_COMMAND_TIMEOUT_S = 10
-IMMEDIATE_STOP_WINDOW_MS = 400
 FIXTURE_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
 # Export only complete helper startup records with fixed labels and numeric fields.
 HELPER_CHANNEL_FIELD = r'channel="(?:snapshot|paste)"'
@@ -372,13 +373,18 @@ async def app_session(root, install, clip, *, trace=True, label=None, wait_for_m
                 if not owner_file.exists():
                     return None
                 owner = json.loads(owner_file.read_text(encoding="utf-8"))
-                owned = {child.pid for child in psutil.Process(process.pid).children(recursive=True)}
-                if owner["pid"] not in owned:
+                server = next((child for child in psutil.Process(process.pid).children(recursive=True)
+                               if child.pid == owner["pid"]), None)
+                if server is None:
                     return None
-                executable = Path(psutil.Process(owner["pid"]).exe()).resolve()
-                if not executable.is_relative_to(install / "resources/server"):
+                try:
+                    executable = Path(server.exe()).resolve()
+                    identity = process_identity(server)
+                except psutil.NoSuchProcess:
                     return None
-                return owner
+                if not executable.is_relative_to(install / "resources/server") or not server.is_running():
+                    return None
+                return {**owner, "identity": identity}
 
             owner = await poll(server_port, bool, 45, failure="managed-server-ownership-unverified")
             if wait_for_model:
@@ -455,6 +461,17 @@ def history_digest(entries):
     return text_hash(json.dumps(entries, sort_keys=True, separators=(",", ":")))
 
 
+def observe_cancellation_history(before, after, *, finalizing):
+    added = len(after.keys() - before.keys())
+    kept = all(after.get(key) == value for key, value in before.items())
+    return {
+        "settled_history_preserved": kept,
+        "history_entries_added": added,
+        "final_saved_before_quit": finalizing and added == 1,
+        "history_consistent": kept and added <= int(finalizing),
+    }
+
+
 async def recording(main):
     return (await main.eval("window.murmurMain.getRecordingDebugState()"))["recording"]
 
@@ -470,10 +487,10 @@ async def overlay_observer(main, install):
 
 
 async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_trace=True, audit=None,
-                  server_pid=None, app_ready_at=None):
+                  server_identity=None, app_ready_at=None):
     before = await history(main)
     if time_idle:
-        idle = await idle_resources(process.pid, server_pid)
+        idle = await idle_resources(process.pid, server_identity)
     else:
         idle = {}
     await desktop.send("reset")
@@ -497,7 +514,7 @@ async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_
         phase = state["recording"]["state"]
         raise FixtureUnavailable(f"fake-capture-no-first-audio-{phase}") from error
     start = time.perf_counter()
-    sampler = ProcessSamples(process.pid, required_child=server_pid) if mode == "long" else None
+    sampler = ProcessSamples(process.pid, server_identity=server_identity) if mode == "long" else None
     observed_stop = None
     async with sampler.watch() if sampler else nullcontext():
         await asyncio.sleep(clip["duration_s"])
@@ -648,21 +665,25 @@ async def abrupt_socket(port, scratch):
     }
 
 
-def observe_immediate_stop(started, stopped, keys, marks):
+def observe_immediate_stop(started, stopped, keys, trace):
     elapsed = (stopped - started) * 1000 if stopped is not None else None
     key_elapsed = next(((stamp - started) * 1000 for key, stamp in keys
-                        if key == "quick" and stopped is not None and stamp >= stopped), None)
-    app_start, app_stop = marks.get("hotkeyAt"), marks.get("stopRequestedAt")
-    app_elapsed = app_stop - app_start if app_start is not None and app_stop is not None else None
-    in_window = all(value is not None and 0 <= value < IMMEDIATE_STOP_WINDOW_MS
-                    for value in (elapsed, key_elapsed, app_elapsed))
-    return {
+                        if key == "quick-release" and stopped is not None and stamp >= stopped), None)
+    app_elapsed = trace.get("hotkeyToStopAcceptedMs")
+    if "hotkeyToStopAcceptedMs" not in trace:
+        # Published beta.1 exports both accept marks on the same main-process clock.
+        marks = trace.get("main", {})
+        app_start, app_stop = marks.get("hotkeyAt"), marks.get("stopRequestedAt")
+        if type(app_start) in (int, float) and type(app_stop) in (int, float):
+            app_elapsed = app_stop - app_start
+    observation = {
         "stop_sent": stopped is not None,
         "stop_key_observed": key_elapsed is not None,
-        "stop_elapsed_ms": round(elapsed, 3) if elapsed is not None else None,
-        "app_stop_elapsed_ms": round(app_elapsed, 3) if app_elapsed is not None else None,
-        "stop_in_window": in_window,
+        "stop_elapsed_ms": elapsed,
+        "stop_key_elapsed_ms": key_elapsed,
+        "app_stop_elapsed_ms": app_elapsed if type(app_elapsed) in (int, float) else None,
     }
+    return {**observation, "stop_in_window": immediate_stop_in_window(observation)}
 
 
 async def robustness(root, install, desktop, quick, evidence, output):
@@ -672,10 +693,17 @@ async def robustness(root, install, desktop, quick, evidence, output):
         scenarios[name] = {"status": status, **fields}
         write_evidence(output, evidence)
 
-    async def recover(label):
+    async def recover(label, *, cancellation_baseline=None):
         async with app_session(root, install, quick,
                                label=f"{label}-recovery") as (main, process, _, log, _):
+            # The cancelled dictation is the sole possible new entry before
+            # recovery starts. A final that wins the race with quit saves here.
+            restored = await history(main) if cancellation_baseline is not None else None
             record, _ = await capture(main, process, desktop, log, quick)
+            if restored is not None:
+                record["cancellation_history"] = observe_cancellation_history(
+                    cancellation_baseline, restored, finalizing=label == "cancel-final",
+                )
             return record
 
     def delivered(record):
@@ -687,36 +715,50 @@ async def robustness(root, install, desktop, quick, evidence, output):
         async with app_session(root, install, clip,
                                label=label) as (main, _, _, stdout, _):
             before = await history(main)
+            immediate = label == "immediate-stop"
             if missing:
                 await main.eval("window.murmurMain.updateSetting('selectedDeviceId','qa-unavailable-device')")
+            if immediate:
+                # Two short presses within the guard are interpreted as a Long double-tap.
+                await main.eval("window.murmurMain.updateSetting('holdToTalk',true)")
             try:
                 await desktop.send("reset")
-                started = await desktop.send("key", mode="quick")
-                await asyncio.sleep(5 if label == "silence" else .25)
-                was_listening = (await recording(main))["state"] in LISTENING
-                stopped = await desktop.send("key", mode="quick") if was_listening else None
+                if immediate:
+                    try:
+                        started = await desktop.send("key", mode="quick", phase="down")
+                        await asyncio.sleep(.25)
+                        was_listening = (await recording(main))["state"] in LISTENING
+                    finally:
+                        stopped = await desktop.send("key", mode="quick", phase="up")
+                else:
+                    started = await desktop.send("key", mode="quick")
+                    await asyncio.sleep(5 if label == "silence" else .25)
+                    was_listening = (await recording(main))["state"] in LISTENING
+                    stopped = await desktop.send("key", mode="quick") if was_listening else None
                 await poll(lambda: recording(main), lambda state: state["state"] == "idle", 25)
                 after = await history(main)
                 attempt = await desktop.send("read")
                 state = await main.eval("window.eveQaState")
                 timing = {}
-                if label == "immediate-stop":
+                if immediate:
                     try:
                         traces = read_perf(stdout)
                     except OSError:
                         traces = []
-                    marks = next((trace["main"] for trace in reversed(traces)
+                    trace = next((trace for trace in reversed(traces)
                                   if trace["status"] in {"complete", "closed"}), {})
-                    timing = observe_immediate_stop(started, stopped, attempt["keys"], marks)
+                    timing = observe_immediate_stop(started, stopped, attempt["keys"], trace)
             finally:
                 if missing:
                     await main.eval("window.murmurMain.updateSetting('selectedDeviceId','default')")
+                if immediate:
+                    await main.eval("window.murmurMain.updateSetting('holdToTalk',false)")
         recovery = await recover(label)
         ok = (before == after and not attempt["insertions"] and delivered(recovery)
               and recovery["history_before_sha256"] == history_digest(before)
               and state["recording"] is not None)
         status = "PASS" if ok else "FAIL"
-        if label == "immediate-stop" and not timing["stop_in_window"]:
+        if immediate and not timing["stop_in_window"]:
             status = "OPEN"
         save(label, status, fault_insertions=len(attempt["insertions"]),
              recovery_insertions=recovery["insertion_count"], history_unchanged=before == after,
@@ -909,16 +951,16 @@ async def robustness(root, install, desktop, quick, evidence, output):
             if exit_facts["exit_path"] == "force-stop-unverified":
                 raise FixtureUnavailable("cancellation-force-stop-unverified")
             fault = await desktop.send("read")
-            recovery = await recover(label)
-            kept = recovery["history_before_sha256"] == history_digest(before)
-            ok = kept and not fault["insertions"] and delivered(recovery)
+            recovery = await recover(label, cancellation_baseline=before)
+            history_facts = recovery["cancellation_history"]
+            ok = history_facts["history_consistent"] and not fault["insertions"] and delivered(recovery)
             status = "OPEN"
             if exit_facts.get("close_request_sent"):
                 status = "PASS" if ok and exit_facts.get("exit_path") == "graceful" else "FAIL"
             save(label, status,
                  history_before=len(before), fault_insertions=len(fault["insertions"]),
-                 recovery_insertions=recovery["insertion_count"], settled_history_preserved=kept,
-                 cancellation_phase_reached=injected, **exit_facts)
+                 recovery_insertions=recovery["insertion_count"], cancellation_phase_reached=injected,
+                 **history_facts, **exit_facts)
         except FIXTURE_ERRORS as error:
             failed_exit = exit_facts.get("exit_path") in CANCELLATION_FAILURE_PATHS
             status = "FAIL" if injected and exit_facts.get("close_request_sent") and failed_exit else "OPEN"
@@ -1069,7 +1111,7 @@ async def run(args):
                 async with app_session(root, install, clip) as (main, process, owner, log, _):
                     trial, resources = await capture(main, process, desktop, log, clip,
                                                      time_idle=clip["mode"] == "long", audit=audit,
-                                                     server_pid=owner["pid"])
+                                                     server_identity=owner["identity"])
                     evidence["resources"].update(resources)
             except FIXTURE_ERRORS as error:
                 reason = fixture_reason(error)

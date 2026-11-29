@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.validation_harness import normalize_text
 
 CONFIGS = ("far-quiet", "far-moderate", "close-moderate", "close-quiet", "gpu-close-quiet")
+IMMEDIATE_STOP_WINDOW_MS = 400
 CANDIDATE = {
     "release_tag": "v0.9.0-beta.1",
     "commit": "9fd6bf0f9fdef32b9217fc5825f669da62f709dd",
@@ -48,6 +49,14 @@ def resolve_candidate(parser, pins):
 
 def text_hash(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def immediate_stop_in_window(observation):
+    return (observation.get("stop_sent") is True and observation.get("stop_key_observed") is True
+            and all(type(value) in (int, float) and 0 <= value < IMMEDIATE_STOP_WINDOW_MS
+                    for value in (observation.get("stop_elapsed_ms"),
+                                  observation.get("stop_key_elapsed_ms"),
+                                  observation.get("app_stop_elapsed_ms"))))
 
 
 def load_clips(path, config, *, smoke=False):
@@ -375,7 +384,7 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
                           for name, value in details.items() if name != "status")
         if key.startswith("canary-") and details.get("matches", 0) > 0:
             result = "FAIL"
-        if key == "immediate-stop" and result == "PASS" and not details.get("stop_in_window"):
+        if key == "immediate-stop" and result == "PASS" and not immediate_stop_in_window(details):
             result = "OPEN"
             facts += (", " if facts else "") + "immediate stop unverified"
         if key in {"cancel-capture", "cancel-final"}:

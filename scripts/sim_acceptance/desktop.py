@@ -64,6 +64,7 @@ class Desktop:
         self.root.withdraw()
         self.new_window()
         self.root.bind_all("<F9>", lambda event: self.key("quick"))
+        self.root.bind_all("<KeyRelease-F9>", lambda event: self.key("quick-release"))
         self.root.bind_all("<F10>", lambda event: self.key("long"))
         self.events = []
         self.keys = []
@@ -121,17 +122,17 @@ class Desktop:
         while self.kernel32.GetTickCount64() <= focused_at:
             time.sleep(.002)
 
-    def send_key(self, mode):
+    def send_key(self, mode, phase=None):
         window = self.user32.GetAncestor(self.window.winfo_id(), 2)
-        if self.user32.GetForegroundWindow() != window:
+        if phase != "up" and self.user32.GetForegroundWindow() != window:
             raise RuntimeError("editor-no-longer-foreground")
         vk = VKEYS[mode]
-        sequence = (Input * 2)(
-            Input(1, InputData(key=KeyInput(vk, 0, 0, 0, 0))),
-            Input(1, InputData(key=KeyInput(vk, 0, 2, 0, 0))),
+        flags = {None: (0, 2), "down": (0,), "up": (2,)}[phase]
+        sequence = (Input * len(flags))(
+            *(Input(1, InputData(key=KeyInput(vk, 0, flag, 0, 0))) for flag in flags)
         )
         start = time.perf_counter()
-        if self.user32.SendInput(2, sequence, ctypes.sizeof(Input)) != 2:
+        if self.user32.SendInput(len(sequence), sequence, ctypes.sizeof(Input)) != len(sequence):
             raise RuntimeError("sendinput-unavailable")
         return start
 
@@ -192,7 +193,7 @@ class Desktop:
             self.seed_clipboard()
             return True
         if action == "key":
-            return self.send_key(command["mode"])
+            return self.send_key(command["mode"], command.get("phase"))
         if action == "probe-paste":
             sequence = (Input * 4)(
                 Input(1, InputData(key=KeyInput(0x11, 0, 0, 0, 0))),

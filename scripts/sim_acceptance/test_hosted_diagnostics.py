@@ -220,13 +220,21 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
 
     def test_immediate_stop_requires_observed_editor_key_and_app_stop_within_guard(self):
         marks = {"hotkeyAt": 1000, "stopRequestedAt": 1280}
-        quick_key = [("quick", 10.27)]
-        self.assertTrue(hosted.observe_immediate_stop(10, 10.25, quick_key, marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, None, quick_key, marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, [], marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, quick_key, {})["stop_in_window"])
-        late = {**marks, "stopRequestedAt": 1401}
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, quick_key, late)["stop_in_window"])
+        release = [("quick-release", 10.27)]
+        trace = {"hotkeyToStopAcceptedMs": 279, "main": marks}
+        observed = hosted.observe_immediate_stop(10, 10.25, release, trace)
+        self.assertTrue(observed["stop_in_window"])
+        self.assertEqual(observed["app_stop_elapsed_ms"], 279)
+        self.assertTrue(hosted.observe_immediate_stop(10, 10.25, release, {"main": marks})["stop_in_window"])
+        for stopped, keys, timing in (
+            (None, release, trace),
+            (10.25, [("quick", 10.27)], trace),
+            (10.25, release, {}),
+            (10.25, release, {**trace, "hotkeyToStopAcceptedMs": None}),
+            (10.25, release, {**trace, "hotkeyToStopAcceptedMs": 400}),
+        ):
+            with self.subTest(stopped=stopped, keys=keys, timing=timing):
+                self.assertFalse(hosted.observe_immediate_stop(10, stopped, keys, timing)["stop_in_window"])
 
     async def test_app_close_reports_graceful_exit_and_forced_timeout(self):
         browser = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
@@ -237,6 +245,23 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                 facts = await hosted.close_app(process, browser)
             self.assertEqual(facts, {"exit_path": expected, "close_request_sent": True})
             self.assertEqual(force_stop.call_count, int(expected == "forced-after-timeout"))
+
+    def test_cancellation_accepts_one_saved_final_and_preserves_settled_history(self):
+        before = {"settled": "settled hash"}
+        one_final = {**before, "new": "final hash"}
+        for after, finalizing, accepted, saved in (
+            (before, True, True, False),
+            (before, False, True, False),
+            (one_final, True, True, True),
+            (one_final, False, False, False),
+            ({**one_final, "duplicate": "final hash"}, True, False, False),
+            ({"settled": "changed hash", "new": "final hash"}, True, False, True),
+            ({}, True, False, False),
+        ):
+            with self.subTest(after=after, finalizing=finalizing):
+                facts = hosted.observe_cancellation_history(before, after, finalizing=finalizing)
+                self.assertEqual(facts["history_consistent"], accepted)
+                self.assertEqual(facts["final_saved_before_quit"], saved)
 
     async def test_measured_cdp_disconnect_records_gap_and_continues(self):
         recovered = {"id": "Q02", "output_observed": True}
@@ -253,7 +278,7 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                        smoke=False, candidate_commit=CANDIDATE["commit"]):
         @asynccontextmanager
         async def app_session(*args, **kwargs):
-            yield (None, None, {"pid": 1}, None, None)
+            yield (None, None, {"pid": 1, "identity": (1, 10.0)}, None, None)
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "scratch"
