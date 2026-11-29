@@ -11,8 +11,13 @@
   copied the text instead.
 - If clipboard restore is enabled, Eve restores the previous clipboard after
   a cancelled or refused paste when it can verify that the clipboard still
-  holds the dictation. If you copy something new, Eve leaves it in place.
-- Pasting no longer sends an extra Alt keypress to the target app.
+  holds the dictation. If you copy something new, Eve usually leaves it in
+  place. A copy made within milliseconds of Eve's own write can still be
+  replaced.
+- Pasting no longer sends a stray Alt keypress, which could reach whichever
+  window was in front. If you switched windows during a dictation and Windows
+  refuses to bring the original window back, Eve now copies the text instead
+  of pasting it.
 
 ## Upgrade from v0.9.0-beta.1
 
