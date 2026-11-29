@@ -37,6 +37,7 @@ interface ClipboardSnapshot {
 interface PasteSequence {
   readonly baselineSnapshot: ClipboardSnapshot;
   readonly ownedSignature: string;
+  readonly ownedSequence: number;
   restoreTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -283,12 +284,14 @@ function discardPasteSequence(sequence: PasteSequence): void {
 
 function activatePasteSequence(
   baselineSnapshot: ClipboardSnapshot,
-  ownedSignature: string
+  ownedSignature: string,
+  ownedSequence: number,
 ): PasteSequence {
   if (activePasteSequence) discardPasteSequence(activePasteSequence);
   const sequence: PasteSequence = {
     baselineSnapshot,
     ownedSignature,
+    ownedSequence,
     restoreTimer: null,
   };
   activePasteSequence = sequence;
@@ -317,9 +320,10 @@ function schedulePasteRestore(
         // Finish decoding the baseline before checking who owns the clipboard.
         const restore = await readClipboardWhileActive(signal, () => prepareClipboardRestore(sequence.baselineSnapshot));
         const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
+        const currentSequence = await readClipboardWhileActive(signal, () => pasteHelper.clipboardSequence());
         signal.throwIfAborted();
         if (activePasteSequence !== sequence) return;
-        if (currentSnapshot.signature !== sequence.ownedSignature) {
+        if (currentSnapshot.signature !== sequence.ownedSignature || currentSequence !== sequence.ownedSequence) {
           discardPasteSequence(sequence);
           return;
         }
@@ -391,12 +395,20 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       if (Date.now() >= deadline) return skip('expired', false, 'paste_expired');
       if (options.restoreClipboard) {
         const helperGeneration = pasteHelper.pasteConnectionGeneration;
+        const helperChanged = () => pasteHelper.pasteConnectionGeneration !== helperGeneration || pasteHelper.pasteWarmup !== undefined;
+        const baselineSequence = await pasteHelper.clipboardSequence().catch(() => null);
+        if (isSuperseded()) return skip('superseded');
+        if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
+        if (!isClipboardSequence(baselineSequence)) return skip('clipboard_changed', false, 'clipboard_sequence_unavailable');
         const snapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
         if (isSuperseded()) return skip('superseded');
-        if (pasteHelper.pasteConnectionGeneration !== helperGeneration || pasteHelper.pasteWarmup !== undefined) {
-          return skip('paste_unavailable', false, 'paste_helper_not_ready');
-        }
-        baselineSnapshot = activePasteSequence?.ownedSignature === snapshot.signature
+        if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
+        const currentSequence = await pasteHelper.clipboardSequence().catch(() => null);
+        if (isSuperseded()) return skip('superseded');
+        if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
+        if (currentSequence !== baselineSequence) return skip('clipboard_changed', false, 'clipboard_ownership_changed');
+        baselineSnapshot = activePasteSequence?.ownedSequence === baselineSequence
+          && activePasteSequence.ownedSignature === snapshot.signature
           ? activePasteSequence.baselineSnapshot : snapshot;
       }
 
@@ -407,24 +419,27 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       await clipboard.writeText(text);
       clipboardWrite = 'written';
       if (!options.restoreClipboard && activePasteSequence) discardPasteSequence(activePasteSequence);
-      if (signal.aborted) return skip('superseded');
+      if (signal.aborted && !baselineSnapshot) return skip('superseded');
       const sequenceRequest = pasteHelper.clipboardSequence().catch(() => null);
       if (writeStart !== null) {
         const completedAt = performance.now();
         perfTraceManager.output(options.perfTraceId, 'clipboard', completedAt - writeStart, completedAt);
       }
       failureReason = 'clipboard_written_read_failed';
-      const writtenSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
-      if (signal.aborted) return skip('superseded');
+      // Restoration owns this read after the write has landed, even if dispatch
+      // is cancelled. A stalled read must still release the clipboard queue.
+      const ownershipSignal = baselineSnapshot ? AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS) : signal;
+      const writtenSnapshot = await readClipboardWhileActive(ownershipSignal, readClipboardSnapshot);
       if (writtenSnapshot.text !== text) {
+        if (isSuperseded()) return skip('superseded');
         return skip('clipboard_changed', false, 'clipboard_written_text_changed');
       }
 
       clipboardOwnershipSignature = writtenSnapshot.signature;
-      if (baselineSnapshot) sequence = activatePasteSequence(baselineSnapshot, clipboardOwnershipSignature);
-      if (isSuperseded()) return skip('superseded');
-
       const clipboardSequence = await sequenceRequest;
+      if (baselineSnapshot && isClipboardSequence(clipboardSequence)) {
+        sequence = activatePasteSequence(baselineSnapshot, clipboardOwnershipSignature, clipboardSequence);
+      }
       if (isSuperseded()) return skip('superseded');
       const sequenceUnavailable = clipboardSequence === null;
       if (!sequenceUnavailable) {
@@ -475,8 +490,10 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       if (isSuperseded()) return skip('superseded');
       if (error instanceof NativePasteAbortedError) {
         if (error.code === PasteAbortCode.Expired) return skip('expired', false, 'paste_expired');
-        if (sequence) discardPasteSequence(sequence);
-        if (error.code === PasteAbortCode.ClipboardChanged) return skip('clipboard_changed', false, 'native_clipboard_changed');
+        if (error.code === PasteAbortCode.ClipboardChanged) {
+          if (sequence) discardPasteSequence(sequence);
+          return skip('clipboard_changed', false, 'native_clipboard_changed');
+        }
         const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot).catch(() => null);
         if (isSuperseded()) return skip('superseded');
         return skip('foreground_changed', currentSnapshot?.signature === clipboardOwnershipSignature, 'native_foreground_changed');
@@ -486,8 +503,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       return { kind: 'failed', clipboardWrite, dispatch: dispatchAttempted ? 'uncertain' : 'not_attempted' };
     } finally {
       if (sequence && activePasteSequence === sequence) {
-        if (signal.aborted) discardPasteSequence(sequence);
-        else schedulePasteRestore(sequence, options.restoreDelayMs);
+        schedulePasteRestore(sequence, options.restoreDelayMs);
       }
     }
   });

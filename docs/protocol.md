@@ -435,12 +435,13 @@ images and raw file-list formats. Rich and multi-item baselines are restored in
 one atomic write. An unreadable baseline aborts the paste before replacing it;
 when restoration is disabled, old payloads are not read for preservation.
 
-Pending restoration is cancelled when the observed text, formats or payload
-hashes differ from the client's write. This is content comparison, not an OS
-clipboard sequence token: an identical external copy cannot be distinguished,
-and there is no compare-and-swap across the final read/write window. Native
-format round trips and actual editor insertion still require isolated Windows
-product validation. Clipboard contents are retained only in memory, not logs.
+Eve samples the Windows clipboard sequence on both sides of the baseline read
+and skips the write if the sequence changed. A successful dictation write can
+still be restored after cancellation or foreground refusal. The delayed restore
+requires the post-write sequence and matching text, formats, and payload hashes.
+Electron does not provide a compare-and-swap for the final check and write.
+Native format round trips and actual editor insertion still require isolated
+Windows product validation. Clipboard contents are retained only in memory.
 
 Partial and final transcription failures log their stage and session identifier,
 without raw exception messages or traceback chains that may contain dictated

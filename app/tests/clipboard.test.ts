@@ -1785,6 +1785,108 @@ describe('persistent paste helper', () => {
     confidence: 1, audio_duration: 1, transcription_time: 0.5,
   } as const;
 
+  test('keeps History and the copy when the captured target disappears before commit', async () => {
+    const paste = await readyPasteHelper((request, helper) => {
+      if (request.type === 'paste') helper.reply(request, 'prepared');
+      if (request.type === 'commit') helper.reply(request, 'aborted', { code: PasteAbortCode.ForegroundChanged });
+    });
+    const save = mock(() => {});
+    const result = await processFinalTranscription(syntheticFinal, {
+      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw',
+    }, { save }, 'quick', 12345);
+
+    expect(result.delivery).toEqual({ kind: 'skipped_unsafe', reason: 'foreground_changed', copied: true });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(clipboardText).toBe(syntheticFinal.text);
+    expect(types(paste)).toEqual(['ready', 'paste', 'commit']);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  for (const stage of ['written read', 'authorization read', 'foreground refusal'] as const) {
+    test(`restores the baseline after ${stage} interrupts dispatch`, async () => {
+      const baseline = 'Synthetic baseline';
+      setSyntheticClipboard([new MockClipboardItem({ 'text/plain': baseline })], baseline);
+      clipboardWriteText.mockClear();
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<string>();
+      const holdRead = () => clipboardReadText.mockImplementationOnce(() => {
+        started.resolve();
+        return pending.promise;
+      });
+      if (stage === 'written read') {
+        clipboardReadText.mockImplementationOnce(async () => {
+          holdRead();
+          return baseline;
+        });
+      }
+      const paste = await readyPasteHelper((request, helper) => {
+        if (request.type === 'paste') {
+          if (stage === 'authorization read') holdRead();
+          helper.reply(request, 'prepared');
+        }
+        if (request.type === 'commit') helper.reply(request, 'aborted', { code: PasteAbortCode.ForegroundChanged });
+      });
+      const delivery = pasteText(syntheticFinal.text, {
+        targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1, signal: controller.signal,
+      });
+      if (stage !== 'foreground refusal') {
+        await Promise.race([started.promise, delivery.then(() => { throw new Error('Clipboard read did not start'); })]);
+        controller.abort();
+        pending.resolve(syntheticFinal.text);
+      }
+      expect(await delivery).toEqual(stage === 'foreground refusal'
+        ? { kind: 'skipped_unsafe', reason: 'foreground_changed', copied: true }
+        : { kind: 'skipped_unsafe', reason: 'superseded', copied: false });
+      expect(paste.requests.filter(request => request.type === 'commit')).toHaveLength(stage === 'foreground refusal' ? 1 : 0);
+      expect(execFile).not.toHaveBeenCalled();
+      await Bun.sleep(850);
+      expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text], [baseline]]);
+    });
+  }
+
+  test('keeps a user copy made during a stalled baseline read while the helper stays ready', async () => {
+    const paste = await readyPasteHelper();
+    const baseline = 'Synthetic baseline';
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': baseline })], baseline);
+    clipboardWriteText.mockClear();
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<string>();
+    clipboardReadText.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const save = mock(() => {});
+    const delivery = processFinalTranscription(syntheticFinal, {
+      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true, dictationMode: 'raw',
+    }, { save }, 'quick', 12345);
+    await Promise.race([started.promise, delivery.then(() => { throw new Error('Baseline read did not start'); })]);
+    sequenceRead.mockResolvedValue(clipboardSequence + 1);
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'New synthetic copy' })], 'New synthetic copy');
+    pending.resolve(baseline);
+
+    expect((await delivery).delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
+    expect(clipboardWriteText).not.toHaveBeenCalled();
+    expect(clipboardText).toBe('New synthetic copy');
+    expect(types(paste)).toEqual(['ready']);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not restore over an identical user copy with a newer sequence', async () => {
+    await readyPasteHelper();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    clipboardWriteText.mockClear();
+    await expect(pasteText(syntheticFinal.text, {
+      targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1,
+    })).resolves.toEqual({ kind: 'pasted' });
+
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': syntheticFinal.text })], syntheticFinal.text);
+    sequenceRead.mockResolvedValue(clipboardSequence + 1);
+    await Bun.sleep(850);
+    expect(clipboardText).toBe(syntheticFinal.text);
+    expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text]]);
+  });
+
   for (const duringBaselineRead of [false, true]) {
     test(`helper and replacement exit after target capture (baseline pending: ${duringBaselineRead})`, async () => {
       const paste = await readyPasteHelper();
@@ -1819,7 +1921,7 @@ describe('persistent paste helper', () => {
         expect(save).toHaveBeenCalledTimes(1);
         expect(clipboardWriteText).toHaveBeenCalledTimes(duringBaselineRead ? 0 : 1);
         expect(clipboardText).toBe(duringBaselineRead ? 'Previous synthetic text' : 'Synthetic dictation');
-        expect(types(paste)).toEqual(['ready']);
+        expect(types(paste)).toEqual(duringBaselineRead ? ['ready', 'sequence'] : ['ready']);
         expect(types(replacement)).toEqual(['ready']);
         expect(execFile).not.toHaveBeenCalled();
       } finally {
@@ -2408,13 +2510,13 @@ describe('persistent paste helper', () => {
     }, 10_000);
   }
 
-  test('preserves native rejection without retrying or restarting a healthy helper', async () => {
+  test('preserves native input failure without retrying or restarting a healthy helper', async () => {
     const child = nextHelper((request, helper) => {
       if (request.type === 'paste') helper.reply(request, 'prepared');
-      else helper.reply(request, 'failed', { error: 'Target window no longer exists before paste.' });
+      else helper.reply(request, 'failed', { error: 'SendInput failed' });
     });
-    await expect(simulatePaste(12345, clipboardSequence)).rejects.toThrow('Target window no longer exists');
-    await expect(simulatePaste(23456, clipboardSequence)).rejects.toThrow('Target window no longer exists');
+    await expect(simulatePaste(12345, clipboardSequence)).rejects.toThrow('SendInput failed');
+    await expect(simulatePaste(23456, clipboardSequence)).rejects.toThrow('SendInput failed');
     expect(child.kill).not.toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(execFile).not.toHaveBeenCalled();
@@ -2533,7 +2635,6 @@ describe('buildSendInputScriptContent', () => {
     expect(script).toContain('[FieldOffset(0)] public KEYBDINPUT ki;');
     expect(script).toContain('[FieldOffset(0)] public HARDWAREINPUT hi;');
     expect(script).toContain('Marshal.SizeOf(typeof(INPUT))');
-    expect(script).toContain('Target window is not foreground before paste.');
     expect(script).toContain('if (IsIconic(target))');
     expect(script).toContain('ShowWindow(target, SW_RESTORE);');
     expect(script).toContain('if (GetForegroundWindow() != target)');
