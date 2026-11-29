@@ -1,9 +1,8 @@
 # Simulated Windows acceptance
 
-Use this lane for a verified Eve 0.9.0-beta.1 bundle retained by the installer
-lifecycle workflow. The workflow downloads the original zip, verifies provenance,
-phase status, expected manifest and each staged file, then verifies the installed
-payload. The job uses a read-only token on GitHub-hosted Windows.
+This lane installs a verified Eve bundle on disposable GitHub-hosted Windows
+runners using a read-only token. Manual dispatch verifies the retained lifecycle
+artifact, including provenance, phase status, manifest and staged files.
 
 ## Hosted CPU
 
@@ -12,13 +11,14 @@ four-job matrix. Same-repository pull requests targeting trunk run the smoke
 when this workflow or its harness changes. Apply the sim-full label once the
 smoke passes to run the full matrix. Keep the lane off the required checks.
 
-Run ID `45784796424`, artifact ID `15101085356`, commit
-`22aa01d70a10fc8b52668866ff1c0bd5ac02c751` and manifest SHA-256
-`e0004b05ee119467a037c201ea723159e01adda3615f5a2668cfb05433fe763f` are the
-pull request defaults. That candidate expires on 2026-12-03 at 08:50 UTC and can
-omit paste readiness or retry once after a pre-dispatch paste skip. Other
-candidates must report settled paste readiness and must insert on the first
-attempt in both smoke and full runs.
+Pull request runs download the published `v0.9.0-beta.1` assets. They verify
+commit `9fd6bf0f9fdef32b9217fc5825f669da62f709dd`, manifest SHA-256
+`8044025a18378e2d5e1990b184a358066d971e7d41780f39683c9b90209bd9c7`, and
+each release asset before installation. The verified payload archive supplies
+the manifest used to check installed files. All candidates must report settled
+paste readiness and insert on the first attempt in both smoke and full runs.
+Use `score.py --published-candidate <tag> <commit> <manifest-sha256>` to
+score the evidence from a full pull request run.
 
 For a new candidate, dispatch `installer-lifecycle-ci.yml` on `trunk` with
 `expected_commit` set to the full trunk commit and `retain_candidate=true`.
@@ -60,14 +60,14 @@ uses durations and includes hotkey delivery and observer timing. Full GPU
 editor latency remains open.
 
 The warm-up exercises actual desktop focus, global hotkeys, fake microphone,
-model output, History and Win32 paste. If the hosted desktop cannot establish
-this chain in a legacy full run, the CPU fallback streams the same WAVs to the
-bundled verified server at real-time speed. A warm-up fixture error fails a
-non-legacy full run without bundled replay. Replay yields stop-to-final, accuracy and
-server resource observations. Editor insertion, clipboard, app-side timing
-and resources remain open on the fallback.
-Replay uses a different audio and finalization path, so its timings are
-diagnostic and leave the frozen stop-to-editor rows open.
+model output, History and Win32 paste. A warm-up fixture error fails the run.
+Standalone replay uses a different audio and finalization path, so its timings
+are diagnostic and leave the frozen stop-to-editor rows open.
+
+One corpus job populates the archive cache before the matrix starts. The
+cache key includes the SHA-256 of `sources.json` and the smoke/full mode.
+Every matrix job rechecks each source archive digest before use and keeps
+extracted audio and generated WAVs in its own runner scratch directory.
 
 The first observed final is scored. Insertion, clipboard restoration and
 History are checked independently. Confirmed empty output counts as all

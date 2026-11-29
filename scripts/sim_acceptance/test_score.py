@@ -20,6 +20,21 @@ NEW_CANDIDATE = {
 
 
 class AcceptanceScoreTests(unittest.TestCase):
+    def test_cli_scores_published_pr_evidence_against_its_pins(self):
+        candidate = {"release_tag": "v0.9.0-beta.1", "commit": "ab" * 20, "manifest_sha256": "cd" * 32}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            evidence, report = root / "evidence.json", root / "report.md"
+            evidence.write_text(json.dumps({"candidate": candidate, "config": "close-quiet"}), encoding="utf-8")
+            args = ["score.py", "--output", str(report), "--published-candidate", *candidate.values(), str(evidence)]
+            with patch("sys.argv", args):
+                self.assertEqual(score.main(), 2)
+            self.assertIn("published release `v0.9.0-beta.1`", report.read_text(encoding="utf-8"))
+            with patch("sys.argv", [*args, "--lifecycle-run", "123"]):
+                with self.assertRaises(SystemExit) as caught:
+                    score.main()
+                self.assertEqual(caught.exception.code, 2)
+
     def test_cli_scores_the_new_candidate_across_the_full_hosted_matrix(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

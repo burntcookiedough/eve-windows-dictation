@@ -390,11 +390,14 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
                   f"Lifecycle {lifecycle or 'unverified'}, History {history or 'unverified'}",
                   "PASS" if lifecycle and history else "OPEN"))
     statuses = Counter(row[-1] for row in tests)
+    candidate_source = (f"published release `{expected_candidate['release_tag']}`"
+                        if "release_tag" in expected_candidate
+                        else f"retained run {expected_candidate['run_id']}, artifact {expected_candidate['artifact_id']}")
     out = [
         "# Eve 0.9.0-beta.1 simulated acceptance", "",
         f"**{statuses['PASS']} pass · {statuses['FAIL']} fail · {statuses['OPEN']} open**", "",
-        (f"Candidate commit `{expected_candidate['commit']}`, retained run {expected_candidate['run_id']}, "
-         f"artifact {expected_candidate['artifact_id']}. Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
+        (f"Candidate commit `{expected_candidate['commit']}`, {candidate_source}. "
+         f"Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
         "",
         "| Config or gate | Metric | Frozen limit | Observed | Result |",
         "|---|---|---|---|---|",
@@ -434,13 +437,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="*", type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    add_candidate_argument(parser)
+    candidate_options = parser.add_mutually_exclusive_group()
+    add_candidate_argument(candidate_options)
+    candidate_options.add_argument("--published-candidate", nargs=3, metavar=("TAG", "COMMIT", "MANIFEST_SHA256"),
+                                   help="Expected pins for a verified published release used by a PR")
     parser.add_argument("--lifecycle-run")
     parser.add_argument("--history-run")
     parser.add_argument("--history-evidence", type=Path, help="Original retained History artifact ZIP")
     parser.add_argument("--history-metadata", type=Path, help="GitHub API metadata for the ZIP")
     args = parser.parse_args()
-    expected_candidate = resolve_candidate(parser, args.candidate)
+    if args.published_candidate:
+        tag, commit, manifest_sha256 = args.published_candidate
+        if not (re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag)
+                and re.fullmatch(r"[0-9a-fA-F]{40}", commit)
+                and re.fullmatch(r"[0-9a-fA-F]{64}", manifest_sha256)):
+            parser.error("--published-candidate requires a release tag, a 40-hex commit and a 64-hex manifest digest")
+        if any((args.lifecycle_run, args.history_run, args.history_evidence, args.history_metadata)):
+            parser.error("Lifecycle and History inputs require a retained candidate")
+        expected_candidate = {"release_tag": tag, "commit": commit.lower(),
+                              "manifest_sha256": manifest_sha256.lower()}
+    else:
+        expected_candidate = resolve_candidate(parser, args.candidate)
     if args.lifecycle_run and args.lifecycle_run != expected_candidate["run_id"]:
         raise ValueError("Lifecycle run must match the candidate")
     history_inputs = (args.history_run, args.history_evidence, args.history_metadata)
