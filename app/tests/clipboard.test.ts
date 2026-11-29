@@ -2511,6 +2511,14 @@ describe('persistent paste helper', () => {
 });
 
 describe('buildSendInputScriptContent', () => {
+  test('both helper paths inject only the guarded Ctrl+V batch', () => {
+    for (const script of [buildSendInputScriptContent(), buildPersistentPasteScript()]) {
+      expect(script.match(/\bSendInput\(/g)).toHaveLength(2); // The declaration and the Ctrl+V call.
+      expect(script).not.toContain('VK_MENU');
+      expect(script).toContain('SendInput((uint)inputs.Length, inputs, inputSize)');
+    }
+  });
+
   test('checks the same absolute deadline after focus restoration, immediately before sending Ctrl+V', () => {
     const oneShot = buildSendInputScriptContent();
     const persistent = buildPersistentPasteScript();
