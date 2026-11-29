@@ -93,21 +93,23 @@ describe('processFinalTranscription', () => {
     expect(saved).toHaveLength(1);
   });
 
-  test('keeps auto-copy dispatch pending until the clipboard write resolves', async () => {
+  test('saves the final to History before a pending clipboard write resolves', async () => {
     let finishCopy: ((outcome: ClipboardCopyOutcome) => void) | undefined;
     copyToClipboard.mockImplementationOnce(() => new Promise((resolve) => {
       finishCopy = resolve;
     }));
 
+    const save = mock(() => {});
     let completed = false;
     const dispatch = processFinalTranscription(
       frame,
       { ...settings, autoPaste: false, autoCopy: true },
-      null,
+      { save },
       'quick'
     ).then(() => { completed = true; });
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ text: 'Hello from eve.' }));
     expect(completed).toBe(false);
     finishCopy?.({ kind: 'copied' });
     await dispatch;

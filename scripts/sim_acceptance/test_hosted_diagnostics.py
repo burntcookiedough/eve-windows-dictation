@@ -279,6 +279,23 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(facts, {"exit_path": expected, "close_request_sent": True})
             self.assertEqual(force_stop.call_count, int(expected == "forced-after-timeout"))
 
+    def test_cancellation_accepts_one_saved_final_and_preserves_settled_history(self):
+        before = {"settled": "settled hash"}
+        one_final = {**before, "new": "final hash"}
+        for after, finalizing, accepted, saved in (
+            (before, True, True, False),
+            (before, False, True, False),
+            (one_final, True, True, True),
+            (one_final, False, False, False),
+            ({**one_final, "duplicate": "final hash"}, True, False, False),
+            ({"settled": "changed hash", "new": "final hash"}, True, False, True),
+            ({}, True, False, False),
+        ):
+            with self.subTest(after=after, finalizing=finalizing):
+                facts = hosted.observe_cancellation_history(before, after, finalizing=finalizing)
+                self.assertEqual(facts["history_consistent"], accepted)
+                self.assertEqual(facts["final_saved_before_quit"], saved)
+
     async def test_measured_cdp_disconnect_records_gap_and_continues(self):
         recovered = {"id": "Q02", "output_observed": True}
         capture = AsyncMock(side_effect=[ConnectionClosedError(None, None), (recovered, {})])
@@ -294,7 +311,7 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                        smoke=False, candidate_commit=CANDIDATE["commit"]):
         @asynccontextmanager
         async def app_session(*args, **kwargs):
-            yield (None, None, {"pid": 1}, None, None)
+            yield (None, None, {"pid": 1, "identity": (1, 10.0)}, None, None)
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "scratch"

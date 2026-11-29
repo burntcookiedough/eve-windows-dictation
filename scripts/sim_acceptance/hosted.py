@@ -27,6 +27,7 @@ from scripts.sim_acceptance.replay import (
     get_json,
     has_loopback_listener,
     idle_resources,
+    process_identity,
     run_replay,
     wait_health,
 )
@@ -377,13 +378,18 @@ async def app_session(root, install, clip, *, candidate_commit, trace=True, labe
                 if not owner_file.exists():
                     return None
                 owner = json.loads(owner_file.read_text(encoding="utf-8"))
-                owned = {child.pid for child in psutil.Process(process.pid).children(recursive=True)}
-                if owner["pid"] not in owned:
+                server = next((child for child in psutil.Process(process.pid).children(recursive=True)
+                               if child.pid == owner["pid"]), None)
+                if server is None:
                     return None
-                executable = Path(psutil.Process(owner["pid"]).exe()).resolve()
-                if not executable.is_relative_to(install / "resources/server"):
+                try:
+                    executable = Path(server.exe()).resolve()
+                    identity = process_identity(server)
+                except psutil.NoSuchProcess:
                     return None
-                return owner
+                if not executable.is_relative_to(install / "resources/server") or not server.is_running():
+                    return None
+                return {**owner, "identity": identity}
 
             owner = await poll(server_port, bool, 45, failure="managed-server-ownership-unverified")
             if wait_for_model:
@@ -460,6 +466,17 @@ def history_digest(entries):
     return text_hash(json.dumps(entries, sort_keys=True, separators=(",", ":")))
 
 
+def observe_cancellation_history(before, after, *, finalizing):
+    added = len(after.keys() - before.keys())
+    kept = all(after.get(key) == value for key, value in before.items())
+    return {
+        "settled_history_preserved": kept,
+        "history_entries_added": added,
+        "final_saved_before_quit": finalizing and added == 1,
+        "history_consistent": kept and added <= int(finalizing),
+    }
+
+
 async def recording(main):
     return (await main.eval("window.murmurMain.getRecordingDebugState()"))["recording"]
 
@@ -475,10 +492,10 @@ async def overlay_observer(main, install):
 
 
 async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_trace=True, audit=None,
-                  server_pid=None, app_ready_at=None):
+                  server_identity=None, app_ready_at=None):
     before = await history(main)
     if time_idle:
-        idle = await idle_resources(process.pid, server_pid)
+        idle = await idle_resources(process.pid, server_identity)
     else:
         idle = {}
     await desktop.send("reset")
@@ -502,7 +519,7 @@ async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_
         phase = state["recording"]["state"]
         raise FixtureUnavailable(f"fake-capture-no-first-audio-{phase}") from error
     start = time.perf_counter()
-    sampler = ProcessSamples(process.pid, required_child=server_pid) if mode == "long" else None
+    sampler = ProcessSamples(process.pid, server_identity=server_identity) if mode == "long" else None
     observed_stop = None
     async with sampler.watch() if sampler else nullcontext():
         await asyncio.sleep(clip["duration_s"])
@@ -682,10 +699,17 @@ async def robustness(root, install, desktop, quick, evidence, output):
         scenarios[name] = {"status": status, **fields}
         write_evidence(output, evidence)
 
-    async def recover(label):
+    async def recover(label, *, cancellation_baseline=None):
         async with app_session(root, install, quick, candidate_commit=candidate_commit,
                                label=f"{label}-recovery") as (main, process, _, log, _):
+            # The cancelled dictation is the sole possible new entry before
+            # recovery starts. A final that wins the race with quit saves here.
+            restored = await history(main) if cancellation_baseline is not None else None
             record, _ = await capture(main, process, desktop, log, quick)
+            if restored is not None:
+                record["cancellation_history"] = observe_cancellation_history(
+                    cancellation_baseline, restored, finalizing=label == "cancel-final",
+                )
             return record
 
     def delivered(record):
@@ -933,16 +957,16 @@ async def robustness(root, install, desktop, quick, evidence, output):
             if exit_facts["exit_path"] == "force-stop-unverified":
                 raise FixtureUnavailable("cancellation-force-stop-unverified")
             fault = await desktop.send("read")
-            recovery = await recover(label)
-            kept = recovery["history_before_sha256"] == history_digest(before)
-            ok = kept and not fault["insertions"] and delivered(recovery)
+            recovery = await recover(label, cancellation_baseline=before)
+            history_facts = recovery["cancellation_history"]
+            ok = history_facts["history_consistent"] and not fault["insertions"] and delivered(recovery)
             status = "OPEN"
             if exit_facts.get("close_request_sent"):
                 status = "PASS" if ok and exit_facts.get("exit_path") == "graceful" else "FAIL"
             save(label, status,
                  history_before=len(before), fault_insertions=len(fault["insertions"]),
-                 recovery_insertions=recovery["insertion_count"], settled_history_preserved=kept,
-                 cancellation_phase_reached=injected, **exit_facts)
+                 recovery_insertions=recovery["insertion_count"], cancellation_phase_reached=injected,
+                 **history_facts, **exit_facts)
         except FIXTURE_ERRORS as error:
             failed_exit = exit_facts.get("exit_path") in CANCELLATION_FAILURE_PATHS
             status = "FAIL" if injected and exit_facts.get("close_request_sent") and failed_exit else "OPEN"
@@ -1154,7 +1178,7 @@ async def run(args):
                 async with app_session(root, install, clip, candidate_commit=candidate_commit) as (main, process, owner, log, _):
                     trial, resources = await capture(main, process, desktop, log, clip,
                                                      time_idle=clip["mode"] == "long", audit=audit,
-                                                     server_pid=owner["pid"])
+                                                     server_identity=owner["identity"])
                     evidence["resources"].update(resources)
             except FIXTURE_ERRORS as error:
                 reason = fixture_reason(error)
