@@ -146,6 +146,23 @@ export function getRequiredModifiers(hotkey: Hotkey): ModifierState {
   };
 }
 
+export function includesModifiers(chord: ModifierState, subset: ModifierState): boolean {
+  return (
+    (!subset.ctrl || chord.ctrl) &&
+    (!subset.alt || chord.alt) &&
+    (!subset.shift || chord.shift) &&
+    (!subset.meta || chord.meta)
+  );
+}
+
+export function isHotkeyPrefix(shorter: Hotkey, longer: Hotkey): boolean {
+  if (!isModifierKey(shorter.keycode)) return false;
+  const prefix = getRequiredModifiers(shorter);
+  const full = getRequiredModifiers(longer);
+  return includesModifiers(full, prefix) &&
+    (!isModifierKey(longer.keycode) || !modifiersExactlyMatch(prefix, full));
+}
+
 function modifiersExactlyMatch(actual: ModifierState, expected: ModifierState): boolean {
   return (
     actual.ctrl === expected.ctrl &&

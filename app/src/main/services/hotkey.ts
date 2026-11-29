@@ -11,13 +11,22 @@ import {
   isModifierKey,
   isShiftKeycode,
 } from './keycodes.js';
-import { HotkeyGestureRecognizer } from './hotkey-gesture.js';
-import { captureModifierChord } from './hotkey-gesture.js';
+import {
+  captureModifierChord,
+  getRequiredModifiers,
+  HotkeyGestureRecognizer,
+  includesModifiers,
+  isHotkeyPrefix,
+} from './hotkey-gesture.js';
 import type { KeyEventSnapshot, ModifierState } from './hotkey-gesture.js';
 import { createLogger } from '../lib/logger.js';
 import { isPerfTraceEnabled } from './perf-trace.js';
 
 const log = createLogger('Hotkey');
+
+// The Shift-last trace in #169 took 9.07 ms to complete Long. A 14 ms
+// timer leaves nearly 5 ms of margin and fits into one Windows timer tick.
+const CHORD_GRACE_MS = 14;
 
 // keydownTick is KBDLLHOOKSTRUCT.time from the low-level hook: the GetTickCount
 // value of the keydown itself, on the same clock as foreground-change events.
@@ -36,6 +45,18 @@ let heldShift = false;
 let heldMeta = false;
 const quickRecognizer = new HotkeyGestureRecognizer();
 const longRecognizer = new HotkeyGestureRecognizer();
+let pendingQuick: { timer: ReturnType<typeof setTimeout>; dispatch: () => void } | null = null;
+
+function cancelPendingQuick(): void {
+  if (pendingQuick) clearTimeout(pendingQuick.timer);
+  pendingQuick = null;
+}
+
+function dispatchPendingQuick(): void {
+  const pending = pendingQuick;
+  cancelPendingQuick();
+  pending?.dispatch();
+}
 
 // Current hotkey configuration (read from settings on each key event)
 function getCurrentHotkey(): Hotkey {
@@ -91,31 +112,55 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   callbacks = hotkeyCallbacks;
 
   uIOhook.on('keydown', (e) => {
+    if (!isStarted) return;
     const hotkeyAt = isPerfTraceEnabled() ? performance.now() : undefined;
     const keydownTick = e.time;
     updateHeldModifiers(e, true);
     const snapshot = eventSnapshot(e);
-    const longAction = longRecognizer.keyDown(snapshot, getCurrentLongHotkey());
+    const longHotkey = getCurrentLongHotkey();
+    const longAction = longRecognizer.keyDown(snapshot, longHotkey);
     if (longAction === 'hold-start' || longAction === 'double-tap') {
-      quickRecognizer.reset();
+      if (pendingQuick) {
+        cancelPendingQuick();
+        quickRecognizer.rejectActivePress();
+      } else {
+        quickRecognizer.reset();
+      }
       log.debug('Long hotkey', { keycode: e.keycode });
       if (callbacks?.onLongShortcut(hotkeyAt, keydownTick) === false) longRecognizer.rejectActivePress();
       return;
     }
 
-    const action = quickRecognizer.keyDown(snapshot, getCurrentHotkey());
-    if (action === 'hold-start') {
-      log.debug('Hotkey hold start', { keycode: e.keycode });
-      if (callbacks?.onHoldStart(hotkeyAt, keydownTick) === false) quickRecognizer.rejectActivePress();
-    } else if (action === 'double-tap') {
-      log.debug('Hotkey double tap', { keycode: e.keycode });
-      if (callbacks?.onDoubleTap(hotkeyAt, keydownTick) === false) quickRecognizer.rejectActivePress();
+    if (pendingQuick) {
+      if (!isModifierKey(e.keycode) || !includesModifiers(getRequiredModifiers(longHotkey), snapshot.modifiers)) {
+        dispatchPendingQuick();
+      }
+      return;
+    }
+
+    const quickHotkey = getCurrentHotkey();
+    const action = quickRecognizer.keyDown(snapshot, quickHotkey);
+    if (action !== 'hold-start' && action !== 'double-tap') return;
+
+    // Keep the original input time for tap detection, tracing and foreground verification.
+    const dispatch = () => {
+      const isHold = action === 'hold-start';
+      log.debug(isHold ? 'Hotkey hold start' : 'Hotkey double tap', { keycode: snapshot.keycode });
+      const accepted = isHold ? callbacks?.onHoldStart(hotkeyAt, keydownTick) : callbacks?.onDoubleTap(hotkeyAt, keydownTick);
+      if (accepted === false) quickRecognizer.rejectActivePress();
+    };
+    if (isHotkeyPrefix(quickHotkey, longHotkey)) {
+      pendingQuick = { timer: setTimeout(dispatchPendingQuick, CHORD_GRACE_MS), dispatch };
+    } else {
+      dispatch();
     }
   });
 
   uIOhook.on('keyup', (e) => {
+    if (!isStarted) return;
     updateHeldModifiers(e, false);
     const snapshot = keyUpSnapshot(e);
+    dispatchPendingQuick();
     longRecognizer.keyUp(snapshot);
     const action = quickRecognizer.keyUp(snapshot);
     if (action === 'hold-end') {
@@ -137,9 +182,10 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
 }
 
 export function unregisterHotkey(): void {
+  resetKeyState();
   if (isStarted) {
-    uIOhook.stop();
     isStarted = false;
+    uIOhook.stop();
     log.info('Global keyboard hook stopped');
   }
 }
@@ -148,6 +194,7 @@ export function unregisterHotkey(): void {
  * Reset the key state (useful when hotkey changes while key is held)
  */
 export function resetKeyState(): void {
+  cancelPendingQuick();
   quickRecognizer.reset();
   longRecognizer.reset();
   heldCtrl = false;

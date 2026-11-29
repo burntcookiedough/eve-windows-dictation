@@ -49,6 +49,7 @@ let isRecording = false;
 let recordingSource: 'lab' | 'normal' | null = null;
 let recordingSessionMode: DictationSessionMode = 'quick';
 let isStopping = false;
+let quitCleanupStarted = false;
 let startLongAfterStop: { hotkeyAt: number | undefined; pasteTarget: Promise<ForegroundSnapshot> | null } | null = null;
 let currentRecordingState: RecordingStatePayload = { state: 'idle', isRecording: false, mode: 'quick' };
 let currentConnectionState: ConnectionStatePayload = { status: 'disconnected' };
@@ -370,7 +371,8 @@ async function startRecording(
     if (transcriptionService !== service) return;
     perfTraceManager.completeTrace(serviceTraceId, 'closed');
     recordingPerfTraceId = undefined;
-    const shouldStartLongAfterStop = startLongAfterStop;
+    const queuedLong = startLongAfterStop;
+    startLongAfterStop = null;
     const closedSessionMode = recordingSessionMode;
     const terminalState = recordingTerminalOverride ?? currentRecordingState.state;
 
@@ -397,9 +399,8 @@ async function startRecording(
 
     scheduleOverlayDismiss(sessionGeneration, closedSessionMode, terminalState);
 
-    if (shouldStartLongAfterStop) {
-      startLongAfterStop = null;
-      void startRecording('normal', 'long', shouldStartLongAfterStop.hotkeyAt, undefined, shouldStartLongAfterStop.pasteTarget);
+    if (queuedLong && !quitCleanupStarted) {
+      void startRecording('normal', 'long', queuedLong.hotkeyAt, undefined, queuedLong.pasteTarget);
     }
   });
 
@@ -780,7 +781,6 @@ void app.whenReady()
     app.quit();
   });
 
-let quitCleanupStarted = false;
 app.on('will-quit', async (event) => {
   event.preventDefault();
   if (quitCleanupStarted) return;
