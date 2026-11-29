@@ -1,8 +1,14 @@
 # Eve v0.9.0-beta.1 release plan
 
-The beta candidate uses the existing unsigned Windows web installer path and
-the pinned alpha.5 upgrade and rollback baseline. It reuses the existing optional
-NVIDIA pack. The exact-tag version check also verifies the CTranslate2 wheel pin.
+[v0.9.0-beta.1](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.1) was published as a Windows pre-release on 2026-11-29
+from commit `9fd6bf0f9fdef32b9217fc5825f669da62f709dd`. See the
+[published release notes](../releases/eve-v0.9.0-beta.1-release-notes.md) for
+the verification completed and the checks still pending.
+
+The original plan below used the existing unsigned Windows web installer path
+and the pinned alpha.5 upgrade and rollback baseline. The beta reuses the
+existing optional NVIDIA pack. The exact-tag version check also verifies the
+CTranslate2 wheel pin.
 
 ## Freeze and retain the candidate
 
