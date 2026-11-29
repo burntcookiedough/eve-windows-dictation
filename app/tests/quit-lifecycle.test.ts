@@ -106,7 +106,7 @@ test('no renderer or a destroyed window does not block ordinary quit', () => {
   expect(destroyed.fire()).toBeFalse();
 });
 
-test('main shuts down clipboard paste processes before server cleanup and app exit', async () => {
+function probeMainShutdown(cleanup: () => Promise<unknown>, overrides: Record<string, unknown> = {}) {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const listener = source.statements.find(node => node.getText(source).startsWith("app.on('will-quit'"));
   const script = ts.transpileModule(listener!.getText(source), {
@@ -114,12 +114,85 @@ test('main shuts down clipboard paste processes before server cleanup and app ex
   }).outputText;
   const events: string[] = [];
   let quit!: (event: { preventDefault: () => void }) => Promise<void>;
-  runInNewContext(script, {
+  const context = {
     app: { on: (_: string, handler: typeof quit) => { quit = handler; }, exit: () => events.push('exit') },
     suspendClipboardPaste: () => events.push('helper'),
-    transcriptionService: null, historyService: null,
-    serverManager: { cleanup: async () => events.push('server') },
+    quitCleanupStarted: false,
+    captureSession: { close: () => events.push('capture') },
+    transcriptionService: {
+      stop: () => events.push('stop'),
+      abort: () => { events.push(context.transcriptionService === null ? 'abort detached' : 'abort attached'); },
+    },
+    historyService: { close: () => events.push('history') },
+    serverManager: { cleanup: async () => { events.push('server'); await cleanup(); } },
+    log: { error: () => events.push('error') },
+    ...overrides,
+  };
+  runInNewContext(script, context);
+  return { events, fire: () => quit({ preventDefault: () => events.push('preventDefault') }) };
+}
+
+test('main abandons unfinished transcription before closing History and stopping the server', async () => {
+  let finishCleanup!: () => void;
+  const p = probeMainShutdown(() => new Promise(resolve => { finishCleanup = resolve; }));
+  const quitting = p.fire();
+  expect(p.events).toEqual(['preventDefault', 'helper', 'capture', 'abort detached', 'history', 'server']);
+  await p.fire();
+  finishCleanup();
+  await quitting;
+  expect(p.events.slice(6)).toEqual(['preventDefault', 'exit']);
+});
+
+test('main exits if server cleanup rejects', async () => {
+  const p = probeMainShutdown(() => Promise.reject(new Error('synthetic cleanup failure')));
+  await p.fire();
+  expect(p.events.slice(-3)).toEqual(['server', 'error', 'exit']);
+});
+
+test('a failing early quit step still closes History and stops the server', async () => {
+  const p = probeMainShutdown(async () => {}, {
+    suspendClipboardPaste: () => { throw new Error('synthetic helper failure'); },
   });
-  await quit({ preventDefault: () => events.push('preventDefault') });
-  expect(events).toEqual(['preventDefault', 'helper', 'server', 'exit']);
+  await p.fire();
+  expect(p.events).toEqual(['preventDefault', 'error', 'capture', 'abort detached', 'history', 'server', 'exit']);
+});
+
+test('a failed transcription abort still closes History and stops the server', async () => {
+  const p = probeMainShutdown(async () => {}, {
+    transcriptionService: { abort: () => { throw new Error('synthetic abort failure'); } },
+  });
+  await p.fire();
+  expect(p.events).toEqual(['preventDefault', 'helper', 'capture', 'error', 'history', 'server', 'exit']);
+});
+
+test('an accepted final still reaches the History pipeline if the overlay has closed', async () => {
+  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+  const startRecording = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording');
+  if (!startRecording || !ts.isFunctionDeclaration(startRecording)) throw new Error('Missing startRecording');
+  const listener = startRecording.body!.statements.find(node => node.getText(source).startsWith('service.onFinal('));
+  const script = ts.transpileModule(listener!.getText(source), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const frame = { text: 'synthetic final' };
+  const history = {};
+  const calls: unknown[] = [];
+  let receiveFinal!: (value: typeof frame) => Promise<string>;
+  const service = { onFinal: (handler: typeof receiveFinal) => { receiveFinal = handler; } };
+  runInNewContext(script, {
+    source: 'normal', service, transcriptionService: service, recordingTerminalOverride: null,
+    serviceCapture: null, captureSession: null, isRecording: false, isStopping: true,
+    currentRecordingState: { state: 'processing' }, serviceSessionMode: 'quick', sessionGeneration: 1,
+    overlayWindow: {
+      isDestroyed: () => true,
+      get webContents() { throw new Error('Object has been destroyed'); },
+    },
+    perfTraceManager: { server: () => {}, completeTrace: () => {} }, serviceTraceId: undefined,
+    getSettings: () => ({}), autoPaste: false, pasteTarget: null, historyService: history,
+    processFinalTranscription: async (received: unknown, _settings: unknown, store: unknown) => {
+      calls.push(received, store);
+      return { delivery: { kind: 'saved' } };
+    },
+  });
+  expect(await receiveFinal(frame)).toBe('saved');
+  expect(calls).toEqual([frame, history]);
 });
