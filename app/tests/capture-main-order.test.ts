@@ -209,7 +209,7 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
   }
 });
 
-test('hotkeys signal Busy during finalization and retain startup timestamps when accepted', () => {
+test('hotkeys queue one Long during finalization and retain timestamps when accepted', () => {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
     && ['showRecordingBusy', 'toggleLongRecording'].includes(node.name?.text ?? ''));
@@ -233,21 +233,27 @@ test('hotkeys signal Busy during finalization and retain startup timestamps when
   const events: unknown[] = [];
   const context = {
     isStopping: true, isRecording: false, recordingSessionMode: 'quick', IPC_CHANNELS,
+    startLongAfterStop: null as number | null, captureSession: null as object | null,
     overlayWindow: { isDestroyed: () => false, webContents: { send: (...args: unknown[]) => events.push(args) } },
-    queueLongRecordingAfterStop: (hotkeyAt: number, keydownTick: number) => events.push(['queued', hotkeyAt, keydownTick]),
+    queueLongRecordingAfterStop: (hotkeyAt: number, keydownTick: number) => {
+      context.startLongAfterStop = hotkeyAt;
+      events.push(['queued', hotkeyAt, keydownTick]);
+    },
     startRecording: (...args: unknown[]) => events.push(['started', ...args]),
     stopRecording: () => events.push('stopped'),
     log: { info: () => {} },
     getSetting: () => false,
   };
 
-  const rejected = runInNewContext(script + '\n[quickHotkey(10), toggleLongRecording(20)];', context);
+  const accepted = runInNewContext(script + '\n[quickHotkey(10), toggleLongRecording(20, 201), toggleLongRecording(21, 211)];', context);
   const pulse = [IPC_CHANNELS.STATE_WARNING, { code: 'recording_busy', message: 'Busy' }];
-  expect(events).toEqual([pulse, pulse]);
-  expect(rejected).toEqual([false, false]);
+  expect(events).toEqual([pulse, ['queued', 20, 201], pulse]);
+  expect(accepted).toEqual([false, true, false]);
+  expect(context.startLongAfterStop).toBe(20);
 
   events.length = 0;
   context.isStopping = false;
+  context.startLongAfterStop = null;
   runInNewContext(script + '\nquickHotkey(30, 301); toggleLongRecording(40, 401);', context);
   expect(events).toEqual([['started', 'normal', 'quick', 30, 301], ['started', 'normal', 'long', 40, 401]]);
 
@@ -255,6 +261,14 @@ test('hotkeys signal Busy during finalization and retain startup timestamps when
   context.isRecording = true;
   runInNewContext(script + '\ntoggleLongRecording(50, 501);', context);
   expect(events).toEqual([['queued', 50, 501], 'stopped']);
+
+  events.length = 0;
+  context.startLongAfterStop = null;
+  context.recordingSessionMode = 'long';
+  context.captureSession = {};
+  runInNewContext('toggleLongRecording(60, 601);', context);
+  expect(events).toEqual(['stopped']);
+  expect(context.startLongAfterStop).toBeNull();
 });
 
 test('a queued Long dictation uses the target sampled at its own hotkey', async () => {

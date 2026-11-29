@@ -7,6 +7,10 @@ import ts from 'typescript';
 import { perfTraceManager } from '../src/main/services/perf-trace.js';
 import { buildPersistentPasteScript, PasteAbortCode } from '../src/main/services/paste-helper-script.js';
 import type { ClipboardCopyOutcome } from '../src/main/services/clipboard.js';
+import { CaptureSession } from '../src/main/services/capture-session.js';
+import { isPasteWarmingUp } from '../src/main/services/paste-helper.js';
+import { IPC_CHANNELS } from '../src/shared/constants.js';
+import type { TextFrameFinal } from '../src/shared/protocol.js';
 import { DEFAULT_SETTINGS } from '../src/shared/types.js';
 import type { Settings, TranscriptionEntry } from '../src/shared/types.js';
 
@@ -1534,7 +1538,7 @@ describe('persistent paste helper', () => {
     }
   });
 
-  test('reports busy and missing-window snapshots without queuing another sample', async () => {
+  test('overlapping snapshots each use their own keydown and reply', async () => {
     nextHelper();
     const snapshot = nextHelper(() => {});
     const helper = new PersistentPasteHelper();
@@ -1542,14 +1546,155 @@ describe('persistent paste helper', () => {
       const warming = helper.warmUp();
       snapshot.reply(snapshot.requests[0]!, 'ready');
       await warming;
-      const sampling = helper.foreground(KEYDOWN_TICK);
-      expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'helper_busy' });
+      const first = helper.foreground(KEYDOWN_TICK);
+      const second = helper.foreground(KEYDOWN_TICK + 1);
+      expect(snapshot.requests.slice(1).map(({ keydownTick }) => keydownTick)).toEqual([KEYDOWN_TICK, KEYDOWN_TICK + 1]);
       snapshot.reply(snapshot.requests[1]!, 'foreground', { handle: 0 });
-      expect(await sampling).toEqual({ reason: 'no_hwnd' });
-      expect(snapshot.requests.map(({ type }) => type)).toEqual(['ready', 'foreground']);
+      snapshot.reply(snapshot.requests[2]!, 'foreground', { handle: 23456 });
+      expect(await first).toEqual({ reason: 'no_hwnd' });
+      expect(await second).toEqual({ handle: 23456 });
     } finally {
       helper.shutdown();
     }
+  });
+
+  test.each([false, true])('an overdue foreground reply cannot time out a newer snapshot (timer fired: %s)', async (timerFired) => {
+    nextHelper();
+    const snapshot = nextHelper((request, child) => {
+      if (request.type === 'ready') child.reply(request, 'ready');
+    });
+    const helper = new PersistentPasteHelper();
+    try {
+      await helper.warmUp();
+      const now = performance.now();
+      const clock = spyOn(performance, 'now').mockReturnValue(now);
+      const setRealTimeout = globalThis.setTimeout;
+      let expireFirst!: () => void;
+      const timer = spyOn(globalThis, 'setTimeout').mockImplementationOnce((callback, delay, ...args) => {
+        expireFirst = () => callback(...args);
+        return setRealTimeout(callback, delay, ...args);
+      });
+      try {
+        const first = helper.foreground(KEYDOWN_TICK);
+        clock.mockReturnValue(now + 1000);
+        const second = helper.foreground(KEYDOWN_TICK + 1);
+        expect(types(snapshot)).toEqual(['ready', 'foreground', 'foreground']);
+        if (timerFired) expireFirst();
+        snapshot.reply(snapshot.requests[1]!, 'foreground', { handle: 12345 });
+        snapshot.reply(snapshot.requests[2]!, 'foreground', { handle: 23456 });
+        expect(await first).toEqual({ reason: 'rpc_timeout' });
+        expect(await second).toEqual({ handle: 23456 });
+        expect(snapshot.kill).not.toHaveBeenCalled();
+      } finally {
+        timer.mockRestore();
+        clock.mockRestore();
+      }
+    } finally {
+      helper.shutdown();
+    }
+  });
+
+  test.each(['queued Long', 'Quick'] as const)('%s starting before a Long keydown lets Long paste once into its own window', async (firstMode) => {
+    const source = ts.createSourceFile('index.ts',
+      readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+    const names = ['startRecording', 'stopRecording', 'queueLongRecordingAfterStop', 'toggleLongRecording', 'showRecordingBusy'];
+    const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ''));
+    const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const previousTick = KEYDOWN_TICK;
+    const queuedTick = previousTick + 1;
+    const nextTick = queuedTick + 1;
+    const previousWindow = 12345;
+    const nextWindow = 34567;
+    const paste = nextHelper();
+    const snapshot = nextHelper((request, child) => {
+      if (request.type === 'ready') child.reply(request, 'ready');
+      else if (request.keydownTick === previousTick) child.reply(request, 'foreground', { handle: previousWindow });
+    });
+    await pasteHelper.warmUp();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    const settings = { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw' } as const;
+
+    const services: Service[] = [];
+    const captureCommands: number[] = [];
+    const saved: TranscriptionEntry[] = [];
+    const events: string[] = [];
+    const queuedConnection = Promise.withResolvers<void>();
+    class Service {
+      final!: (frame: TextFrameFinal) => Promise<string | undefined>;
+      close!: () => void;
+      constructor() { services.push(this); }
+      onFinal(callback: Service['final']) { this.final = callback; }
+      onClose(callback: Service['close']) { this.close = callback; }
+      onRecordingState() {}
+      onConnectionState() {}
+      onTranscription() {}
+      onStatus() {}
+      connect() { return services.length === 2 ? queuedConnection.promise : Promise.resolve(); }
+      stop() { events.push('stop'); }
+    }
+    let generation = 0;
+    const context = {
+      IPC_CHANNELS, app: { isPackaged: false }, serverManager: null, mainWindow: null,
+      overlayWindow: {
+        isDestroyed: () => false,
+        webContents: { send: (channel: string, _device: string, _trace: unknown, session: number) => {
+          if (channel === IPC_CHANNELS.COMMAND_START_RECORDING) captureCommands.push(session);
+        } },
+      },
+      isRecording: false, isStopping: false, startLongAfterStop: null, recordingPerfTraceId: undefined,
+      currentRecordingState: { state: 'processing' },
+      recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+      transcriptionService: null, captureSession: null, latestTranscription: null, latestStatus: null,
+      historyService: { save: (entry: TranscriptionEntry) => saved.push(entry) }, LOCAL_SERVER_URL: 'ws://localhost',
+      beginOverlaySession: () => ++generation, isPerfTraceEnabled: () => false,
+      perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
+      autoPasteEnabled: true, getSettings: () => settings, getSetting: () => false,
+      pasteHelper, isPasteWarmingUp, processFinalTranscription, CaptureSession, TranscriptionService: Service,
+      updateConnectionState: () => {}, sendOverlayRecordingState: () => {},
+      updateRecordingState: () => {}, scheduleOverlayDismiss: () => {},
+      positionOverlayOnActiveDisplay: () => {}, showOverlay: () => {}, log: { info: () => {} },
+    };
+    await runInNewContext(script + `\nstartRecording('normal', 'long', 1, ${previousTick});`, context);
+    const previous = services[0]!;
+    const previousFinal = previous.final({ ...syntheticFinal, text: '' });
+    const toggleLong = (at: number, tick: number) => runInNewContext(`toggleLongRecording(${at}, ${tick});`, context);
+    expect(context.isStopping).toBe(true);
+    if (firstMode === 'queued Long') expect(toggleLong(2, queuedTick)).toBe(true);
+    expect(services).toHaveLength(1);
+    await previousFinal;
+    previous.close();
+    if (firstMode === 'Quick') {
+      void runInNewContext(`startRecording('normal', 'quick', 2, ${queuedTick});`, context);
+    }
+    expect(services).toHaveLength(2);
+    expect(context.startLongAfterStop).toBeNull();
+    expect(captureCommands).toEqual([1]);
+
+    expect(toggleLong(3, nextTick)).toBe(true);
+    expect(events).toEqual(['stop']);
+    expect(services).toHaveLength(2);
+    expect(snapshot.requests.slice(1).map(({ keydownTick }) => keydownTick)).toEqual([previousTick, queuedTick, nextTick]);
+    snapshot.reply(snapshot.requests[2]!, 'rejected', { reason: 'focus_changed' });
+    snapshot.reply(snapshot.requests[3]!, 'foreground', { handle: nextWindow });
+    services[1]!.close();
+    queuedConnection.resolve();
+    await settle();
+    expect(services).toHaveLength(3);
+    expect(context.startLongAfterStop).toBeNull();
+    expect(captureCommands).toEqual([1, 3]);
+
+    const next = services[2]!;
+    expect(await next.final(syntheticFinal)).toBe('pasted');
+    next.close();
+    expect(context.isRecording).toBe(false);
+    expect(context.isStopping).toBe(false);
+    expect(saved.map(({ text, sessionMode }) => ({ text, sessionMode }))).toEqual([
+      { text: syntheticFinal.text, sessionMode: 'long' },
+    ]);
+    expect(paste.requests.filter(request => request.type === 'paste').map(request => request.targetWindowHandle)).toEqual([nextWindow]);
+    expect(paste.requests.filter(request => request.type === 'commit')).toHaveLength(1);
   });
 
   test('carries the original snapshot failure through a completed History-and-copy trace', async () => {
