@@ -1,4 +1,4 @@
-"""Verify that corpus download retries discard corrupt completed partials."""
+"""Verify corpus archive reuse and download integrity."""
 
 import hashlib
 import json
@@ -13,6 +13,26 @@ from scripts.sim_acceptance import prepare_corpus
 
 
 class CorpusDownloadTests(unittest.TestCase):
+    def test_restored_archive_with_wrong_digest_is_replaced_before_use(self):
+        correct = b"verified archive"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cached = root / "fixture.zip"
+            cached.write_bytes(b"corrupt cached archive")
+            pin = {"filename": cached.name, "url": "https://example.invalid/fixture.zip",
+                   "sha256": hashlib.sha256(correct).hexdigest()}
+
+            def download(args, **kwargs):
+                partial = Path(args[args.index("--output") + 1])
+                partial.write_bytes(correct)
+                return subprocess.CompletedProcess(args, 0, stdout="200")
+
+            with patch.object(prepare_corpus.subprocess, "run", side_effect=download) as curl:
+                archive = prepare_corpus.source_file(root, pin)
+                self.assertEqual(archive, cached)
+                self.assertEqual(archive.read_bytes(), correct)
+                curl.assert_called_once()
+
     def test_download_only_and_preparation_share_verified_archives(self):
         files = {"test-clean": "clean.tar.gz", "test-other": "other.tar.gz", "noise": "noise.zip"}
         with tempfile.TemporaryDirectory() as temp:

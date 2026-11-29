@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.sim_acceptance import score
-from scripts.sim_acceptance.score import CANDIDATE, assess, render, score_text
+from scripts.sim_acceptance.score import CANDIDATE, ORIGINAL_RETAINED_CANDIDATE, assess, render, score_text
 
 NEW_CANDIDATE = {
     "run_id": "45880000001",
@@ -20,6 +20,23 @@ NEW_CANDIDATE = {
 
 
 class AcceptanceScoreTests(unittest.TestCase):
+    def test_cli_defaults_to_the_published_beta_candidate(self):
+        candidate = {"release_tag": "v0.9.0-beta.1",
+                     "commit": "9fd6bf0f9fdef32b9217fc5825f669da62f709dd",
+                     "manifest_sha256": "8044025a18378e2d5e1990b184a358066d971e7d41780f39683c9b90209bd9c7"}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            evidence, report = root / "evidence.json", root / "report.md"
+            evidence.write_text(json.dumps({"candidate": candidate, "config": "close-quiet"}), encoding="utf-8")
+            args = ["score.py", "--output", str(report), str(evidence)]
+            with patch("sys.argv", args):
+                self.assertEqual(score.main(), 2)
+            self.assertIn("published release `v0.9.0-beta.1`", report.read_text(encoding="utf-8"))
+            with patch("sys.argv", [*args, "--lifecycle-run", "123"]):
+                with self.assertRaises(SystemExit) as caught:
+                    score.main()
+                self.assertEqual(caught.exception.code, 2)
+
     def test_cli_scores_published_pr_evidence_against_its_pins(self):
         candidate = {"release_tag": "v0.9.0-beta.1", "commit": "ab" * 20, "manifest_sha256": "cd" * 32}
         with tempfile.TemporaryDirectory() as temp:
@@ -52,15 +69,15 @@ class AcceptanceScoreTests(unittest.TestCase):
             markdown = report.read_text(encoding="utf-8")
             for pin in NEW_CANDIDATE.values():
                 self.assertIn(pin, markdown)
-            with patch("sys.argv", [*args, "--lifecycle-run", CANDIDATE["run_id"]]):
+            with patch("sys.argv", [*args, "--lifecycle-run", ORIGINAL_RETAINED_CANDIDATE["run_id"]]):
                 with self.assertRaisesRegex(ValueError, "Lifecycle run must match"):
                     score.main()
 
     def test_rejects_evidence_that_does_not_match_the_exact_expected_tuple(self):
         evidence = {"candidate": NEW_CANDIDATE, "config": "close-quiet"}
         with self.assertRaisesRegex(ValueError, "Every evidence file"):
-            render([evidence], None, None)  # Default remains the legacy candidate.
-        mismatches = [{**NEW_CANDIDATE, key: CANDIDATE[key]} for key in NEW_CANDIDATE]
+            render([evidence], None, None)
+        mismatches = [{**NEW_CANDIDATE, key: ORIGINAL_RETAINED_CANDIDATE[key]} for key in NEW_CANDIDATE]
         mismatches.extend((None, {"commit": NEW_CANDIDATE["commit"]}, {**NEW_CANDIDATE, "extra": True}))
         for candidate in mismatches:
             with self.subTest(candidate=candidate):
@@ -159,7 +176,7 @@ class AcceptanceScoreTests(unittest.TestCase):
             self.assertTrue(row.endswith(f"| {status} |"), row)
 
     def test_history_report_binds_verified_zip_to_its_workflow_run(self):
-        for expected in (CANDIDATE, NEW_CANDIDATE):
+        for expected in (ORIGINAL_RETAINED_CANDIDATE, NEW_CANDIDATE):
             with self.subTest(commit=expected["commit"]):
                 self.check_history_candidate(expected)
 
@@ -181,7 +198,7 @@ class AcceptanceScoreTests(unittest.TestCase):
                 "size_in_bytes": artifact.stat().st_size,
             }), encoding="utf-8")
             self.assertEqual(score.verify_history("123", artifact, metadata, expected_candidate=expected), "123")
-            other = NEW_CANDIDATE if expected == CANDIDATE else CANDIDATE
+            other = NEW_CANDIDATE if expected == ORIGINAL_RETAINED_CANDIDATE else ORIGINAL_RETAINED_CANDIDATE
             with self.assertRaisesRegex(ValueError, "passing gate on the retained candidate"):
                 score.verify_history("123", artifact, metadata, expected_candidate=other)
             with self.assertRaisesRegex(ValueError, "History artifact"):

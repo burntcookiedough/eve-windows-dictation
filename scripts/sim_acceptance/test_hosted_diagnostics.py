@@ -20,7 +20,7 @@ from scripts.sim_acceptance.hosted import (
     poll,
     smoke_delivery_issue,
 )
-from scripts.sim_acceptance.score import CANDIDATE
+from scripts.sim_acceptance.score import CANDIDATE, ORIGINAL_RETAINED_CANDIDATE
 
 NEW_CANDIDATE_COMMIT = "a" * 40
 
@@ -83,7 +83,7 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             return skipped if label == "warmup" else delivered
 
         observer = AsyncMock(side_effect=observe)
-        for commit in (CANDIDATE["commit"], NEW_CANDIDATE_COMMIT):
+        for commit in (ORIGINAL_RETAINED_CANDIDATE["commit"], CANDIDATE["commit"]):
             for smoke in (True, False):
                 with self.subTest(commit=commit, smoke=smoke):
                     observer.reset_mock()

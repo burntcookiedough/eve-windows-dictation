@@ -40,6 +40,7 @@ def test_matrix_restores_archive_cache_seeded_by_source_manifest_digest():
     seed, acceptance = jobs["corpus"], jobs["acceptance"]
     hash_step = next(step for step in seed["steps"] if step.get("id") == "corpus-key")
     assert "Get-FileHash -LiteralPath scripts/sim_acceptance/sources.json -Algorithm SHA256" in hash_step["run"]
+    assert '"key=$env:RUNNER_OS-eve-corpus-$env:SMOKE_ONLY-$digest" >> $env:GITHUB_OUTPUT' in hash_step["run"]
     seed_restore = next(step for step in seed["steps"] if step.get("id") == "corpus-cache")
     download = next(step for step in seed["steps"] if step.get("name") == "Download and hash corpus archives")
     save = next(step for step in seed["steps"] if step.get("uses", "").startswith("actions/cache/save@"))

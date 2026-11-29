@@ -17,8 +17,7 @@ commit `9fd6bf0f9fdef32b9217fc5825f669da62f709dd`, manifest SHA-256
 each release asset before installation. The verified payload archive supplies
 the manifest used to check installed files. All candidates must report settled
 paste readiness and insert on the first attempt in both smoke and full runs.
-Use `score.py --published-candidate <tag> <commit> <manifest-sha256>` to
-score the evidence from a full pull request run.
+The offline scorer uses these published pins by default.
 
 For a new candidate, dispatch `installer-lifecycle-ci.yml` on `trunk` with
 `expected_commit` set to the full trunk commit and `retain_candidate=true`.
@@ -116,9 +115,10 @@ Clear `MURMUR_GPU_RUNTIME_DIR` and `MURMUR_GPU_PACK_ID` in that shell.
 ## Offline scoring
 
 Use `score.py --output <report.md> <cpu/gpu evidence files>` to
-render the frozen gate table for the original candidate. For a new candidate,
-pass the same four pins you supplied to the hosted dispatch. Every evidence
-file must match the full tuple.
+render the frozen gate table for published `v0.9.0-beta.1` evidence. Use
+`--published-candidate <tag> <commit> <manifest-sha256>` to score a different
+published release. For a retained candidate, pass the same four pins you
+supplied to the hosted dispatch. Every evidence file must match the full tuple.
 
 ```powershell
 python scripts/sim_acceptance/score.py --output acceptance.md `
@@ -131,7 +131,7 @@ Include `gpu-evidence.json` as another input if you ran the local CUDA replay
 with those pins.
 
 Exit codes are 0 for all rows passed, 1 for at least one failure and 2 for
-open rows with no observed failure. To verify G2,
+open rows with no observed failure. To verify G2 for a retained candidate,
 supply `--lifecycle-run`, `--history-run`, `--history-evidence` pointing to
 the original History artifact ZIP, and `--history-metadata` pointing to the
 GitHub artifact API response. The scorer checks the ZIP digest and run linkage.

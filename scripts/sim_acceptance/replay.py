@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.perf_regression_benchmark import replay_trial
 from scripts.sim_acceptance.owned_process import launch_owned_process
 from scripts.sim_acceptance.score import (
-    CANDIDATE,
+    ORIGINAL_RETAINED_CANDIDATE,
     add_candidate_argument,
     load_clips,
     resolve_candidate,
@@ -266,7 +266,7 @@ def require_test_gpu():
 
 def gpu_owner(args):
     source = args.source.resolve()
-    verify_candidate_source(source, CANDIDATE["commit"])
+    verify_candidate_source(source, ORIGINAL_RETAINED_CANDIDATE["commit"])
     owner = json.loads(args.pid_file.read_text(encoding="utf-8"))
     process = psutil.Process(owner["pid"])
     cwd = Path(process.cwd()).resolve()
@@ -335,7 +335,7 @@ async def watch_gpu_child(launcher, process):
 async def run_gpu(args, *, candidate=None):
     if candidate is None:
         owner, process = await asyncio.to_thread(gpu_owner, args)
-        await observe_gpu(args, CANDIDATE, owner, process, args.output, args.entity_audit)
+        await observe_gpu(args, ORIGINAL_RETAINED_CANDIDATE, owner, process, args.output, args.entity_audit)
         return
     if args.pid_file is not None:
         raise ValueError("--candidate launches its own server and cannot use --pid-file")
