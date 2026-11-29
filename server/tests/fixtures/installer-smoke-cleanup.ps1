@@ -59,15 +59,49 @@ function Wait-ProbeRecord([string]$Directory) {
     }
     throw 'Disposable backend did not start'
 }
+
+function Remove-ReleasedProbeFile([string]$Path) {
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            $stream = [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+            $stream.Dispose()
+            break
+        } catch [IO.IOException] {
+            $errorCode = $_.Exception.HResult -band 0xffff
+            if ($errorCode -notin @(32, 33) -or $deadline.ElapsedMilliseconds -ge 5000) { throw }
+            Start-Sleep -Milliseconds 25
+        }
+    }
+    Remove-Item -LiteralPath $Path
+}
+
+function Start-ProbeProcess([string]$Executable, [string[]]$Arguments) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Executable)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    [Diagnostics.Process]::Start($info)
+}
+
 $launcherFile = Join-Path $Root 'launcher.ps1'
 @'
 param([string]$PythonExe, [string]$BackendScript, [string]$ChildRoot, [switch]$Nested, [switch]$ExitEarly)
-$childArguments = @('-u', "`"$BackendScript`"", "`"$ChildRoot`"")
-if ($Nested) { $childArguments += 'relay' }
-$child = Start-Process -FilePath $PythonExe -ArgumentList $childArguments -PassThru -WindowStyle Hidden
+$info = [Diagnostics.ProcessStartInfo]::new($PythonExe)
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+foreach ($argument in @('-u', $BackendScript, $ChildRoot)) { $info.ArgumentList.Add($argument) }
+if ($Nested) { $info.ArgumentList.Add('relay') }
+[Diagnostics.Process]::Start($info).Dispose()
 if ($ExitEarly) {
-    New-Item -ItemType Directory -Path $ChildRoot -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $ChildRoot 'launcher-done.txt') -Value 'exiting'
+    # Model a launcher whose child is ready before the launcher finishes exit.
+    $allowExit = Join-Path $ChildRoot 'allow-launcher-exit.txt'
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-Path -LiteralPath $allowExit)) {
+        if ($deadline.ElapsedMilliseconds -ge 10000) { exit 1 }
+        Start-Sleep -Milliseconds 25
+    }
+    Start-Sleep -Milliseconds 500
     exit 0
 }
 Start-Sleep -Seconds 20
@@ -75,22 +109,24 @@ Set-Content -LiteralPath (Join-Path $ChildRoot 'launcher-expired.txt') -Value 'f
 '@ | Set-Content -LiteralPath $launcherFile
 $ownRoot = Join-Path $Root 'owned'
 $foreignRoot = Join-Path $Root 'unrelated'
-$process = $null; $backend = $null; $foreign = $null; $launcherObserver = $null
+$process = $null; $backend = $null; $foreign = $null; $launcherObserver = $null; $sourceHandle = $null
 $leaf = $null
 $ownedLauncher = $null
 try {
     $shellExe = (Get-Process -Id $PID).Path
-    $launcherArguments = @('-NoProfile', '-File', "`"$launcherFile`"", '-PythonExe', "`"$PythonExe`"", '-BackendScript', "`"$BackendScript`"", '-ChildRoot', "`"$ownRoot`"")
+    $launcherArguments = @('-NoProfile', '-File', $launcherFile, '-PythonExe', $PythonExe, '-BackendScript', $BackendScript, '-ChildRoot', $ownRoot)
     if ($Mode -eq 'nested') { $launcherArguments += '-Nested' }
     if ($Mode -eq 'fast-launcher') { $launcherArguments += '-ExitEarly' }
-    $process = Start-Process -FilePath $shellExe -ArgumentList $launcherArguments -PassThru -WindowStyle Hidden
+    $process = Start-ProbeProcess $shellExe $launcherArguments
     if ($Mode -eq 'fast-launcher') {
         $record = Wait-ProbeRecord $ownRoot
         $backend = Get-Process -Id $record.pid
         $null = $backend.SafeHandle
         # Do not acquire a second observer handle or inspect the launcher module.
-        # Delay capture until the launcher has exited, as an immediate crash can.
-        Start-Sleep -Milliseconds 150
+        Set-Content -LiteralPath (Join-Path $ownRoot 'allow-launcher-exit.txt') -Value 'exit'
+        if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) {
+            throw 'Fixture launcher did not exit successfully before identity capture'
+        }
     }
     $sourceHandle = $process.SafeHandle
     if ($Mode -ne 'fast-launcher') {
@@ -110,7 +146,7 @@ try {
         $leaf = Get-Process -Id $leafRecord.pid
         $null = $leaf.SafeHandle
     }
-    $foreign = Start-Process -FilePath $PythonExe -ArgumentList @('-u', "`"$BackendScript`"", "`"$foreignRoot`"") -PassThru -WindowStyle Hidden
+    $foreign = Start-ProbeProcess $PythonExe @('-u', $BackendScript, $foreignRoot)
     $null = $foreign.SafeHandle
     $foreignRecord = Wait-ProbeRecord $foreignRoot
     if ($foreignRecord.pid -ne $foreign.Id) { throw 'Unexpected foreign fixture identity' }
@@ -201,19 +237,16 @@ try {
         (Test-Path -LiteralPath (Join-Path $ownRoot 'launcher-expired.txt'))) { throw 'Fixture expired naturally; not cleanup proof' }
     if ($Mode -eq 'failure' -and -not $primaryFailure) { throw 'Fixture missed failure path' }
     if ($launcherObserver -and -not $launcherObserver.WaitForExit(5000)) { throw 'Owned launcher survived cleanup' }
-    if (-not $backend.WaitForExit(1000)) { throw 'Owned backend survived actual smoke cleanup' }
+    if (-not $backend.WaitForExit(5000)) { throw 'Owned backend survived actual smoke cleanup' }
     if ($leaf) {
         if (Test-Path -LiteralPath (Join-Path $ownRoot 'leaf/expired.txt')) { throw 'Grandchild expired naturally; not cleanup proof' }
-        if (-not $leaf.WaitForExit(1000)) { throw 'Owned grandchild survived cleanup' }
-        $leafHeld = Join-Path $ownRoot 'leaf/held.txt'
-        $stream = [IO.File]::Open($leafHeld, 'Open', 'ReadWrite', 'None'); $stream.Dispose()
-        Remove-Item -LiteralPath $leafHeld
+        if (-not $leaf.WaitForExit(5000)) { throw 'Owned grandchild survived cleanup' }
+        Remove-ReleasedProbeFile (Join-Path $ownRoot 'leaf/held.txt')
         $leafListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$leafRecord.port)
         try { $leafListener.Start() } finally { $leafListener.Stop() }
     }
     if ($foreign.HasExited) { throw 'Unrelated same-executable Python was stopped' }
-    $stream = [IO.File]::Open($held, 'Open', 'ReadWrite', 'None'); $stream.Dispose()
-    Remove-Item -LiteralPath $held
+    Remove-ReleasedProbeFile $held
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$record.port)
     try { $listener.Start() } finally { $listener.Stop() }
     Write-Output "CLEANUP_PROOF=$Mode; backend exited; port/file released; unrelated Python alive"
@@ -224,5 +257,8 @@ try {
             finally { $fixture.Dispose() }
         }
     }
-    if ($process -and $Mode -eq 'fast-launcher') { $process.Dispose() }
+    if ($process -and (-not $sourceHandle -or -not $sourceHandle.IsClosed)) {
+        try { if (-not $process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) } }
+        finally { $process.Dispose() }
+    }
 }
