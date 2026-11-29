@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
@@ -60,11 +61,46 @@ def has_loopback_listener(process, port):
         return False
 
 
+ProcessIdentity = tuple[int, float]
+
+
+def process_identity(process) -> ProcessIdentity:
+    return process.pid, process.create_time()
+
+
+def owned_process_tree(root):
+    # The pinned psutil uses this same parent map for Process.children().
+    # One snapshot supplies the edges for both groups.
+    snapshot_started = time.time()
+    by_parent = defaultdict(list)
+    for pid, parent in psutil._ppid_map().items():
+        by_parent[parent].append(pid)
+
+    tree = [(root, process_identity(root), None)]
+    seen = {root.pid}
+    for process, identity, _ in tree:
+        for pid in by_parent[process.pid]:
+            if pid in seen:
+                continue
+            try:
+                child = psutil.Process(pid)
+                child_identity = process_identity(child)
+            except psutil.NoSuchProcess:
+                continue
+            # The child must have existed at snapshot start and belong to
+            # this lifetime of its parent.
+            if not identity[1] <= child_identity[1] <= snapshot_started:
+                continue
+            seen.add(pid)
+            tree.append((child, child_identity, identity))
+    return tree
+
+
 @dataclass(frozen=True, slots=True)
 class ProcessSample:
     stamp: float
-    cpu_by_process: dict[tuple[int, float], float]
-    rss_by_group: dict[str, dict[tuple[int, float], int]]
+    cpu_by_process: dict[ProcessIdentity, float]
+    rss_by_group: dict[str, dict[ProcessIdentity, int]]
 
     @property
     def rss(self) -> int:
@@ -72,12 +108,12 @@ class ProcessSample:
 
 
 class ProcessSamples:
-    def __init__(self, process, required_child=None):
+    def __init__(self, process, server_identity: ProcessIdentity | None = None):
         try:
             self.root = psutil.Process(process) if isinstance(process, int) else process
         except (psutil.Error, OSError):
             self.root = None
-        self.required_child = required_child
+        self.server_identity = server_identity
         self.samples = []
         self.sample_errors = 0
 
@@ -85,24 +121,25 @@ class ProcessSamples:
         try:
             if self.root is None or not self.root.is_running():
                 raise psutil.NoSuchProcess(self.root.pid if self.root else -1)
-            processes = [self.root, *self.root.children(recursive=True)]
-            if self.required_child is None:
-                # Headless replay passes the owned server as the root.
-                server_pids = {process.pid for process in processes}
-            else:
-                server = next((p for p in processes[1:] if p.pid == self.required_child), None)
-                if server is None:
-                    raise psutil.NoSuchProcess(self.required_child)
-                server_pids = {server.pid, *(p.pid for p in server.children(recursive=True))}
+            tree = owned_process_tree(self.root)
+            # Headless replay passes the owned server as the root.
+            server = tree[0][1] if self.server_identity is None else self.server_identity
+            server_processes = set()
             cpu_by_process = {}
             rss_by_group = {"app": {}, "server": {}}
-            for process in processes:
+            for process, identity, parent in tree:
+                if identity == server or parent in server_processes:
+                    server_processes.add(identity)
+                group = "server" if identity in server_processes else "app"
                 with process.oneshot():
-                    identity = (process.pid, process.create_time())
                     cpu = process.cpu_times()
                     cpu_by_process[identity] = cpu.user + cpu.system
-                    group = "server" if process.pid in server_pids else "app"
                     rss_by_group[group][identity] = process.memory_info().rss
+            if server not in server_processes:
+                raise psutil.NoSuchProcess(server[0])
+            for process, _, _ in tree:
+                if not process.is_running():
+                    raise psutil.NoSuchProcess(process.pid)
             self.samples.append(ProcessSample(time.perf_counter(), cpu_by_process, rss_by_group))
         except (psutil.Error, OSError):
             self.sample_errors += 1
@@ -171,6 +208,8 @@ class ProcessSamples:
                     and abs(first.stamp - capture_start - 300) <= SAMPLE_BOUNDARY_TOLERANCE_S):
                 minute5, minute30 = first, last
                 growth = 100 * (minute30.rss - minute5.rss) / minute5.rss
+        identities = sorted({identity for sample in window for identity in sample.cpu_by_process})
+        instance_ids = {identity: index for index, identity in enumerate(identities, start=1)}
         return {
             "long_peak_rss_gib": peak / GIB if peak is not None else None,
             "long_rss_growth_pct": growth,
@@ -179,14 +218,15 @@ class ProcessSamples:
             "long_sample_errors": self.sample_errors,
             "long_rss_window_covered": covered,
             "long_rss_breakdown": {
-                group: summarize_group_rss(group, window, minute5, minute30)
+                group: summarize_group_rss(group, window, minute5, minute30, instance_ids)
                 for group in ("app", "server")
             },
         }
 
 
 def summarize_group_rss(group: str, window: list[ProcessSample],
-                        minute5: ProcessSample | None, minute30: ProcessSample | None):
+                        minute5: ProcessSample | None, minute30: ProcessSample | None,
+                        instance_ids: dict[ProcessIdentity, int]):
     group_peak = None
     process_peaks = {}
     for sample in window:
@@ -202,7 +242,7 @@ def summarize_group_rss(group: str, window: list[ProcessSample],
         "minute5_bytes": sum(first.values()) if first is not None else None,
         "minute30_bytes": sum(last.values()) if last is not None else None,
         "processes": [
-            {"pid": identity[0], "peak_bytes": process_peaks[identity],
+            {"pid": identity[0], "instance_id": instance_ids[identity], "peak_bytes": process_peaks[identity],
              "minute5_bytes": first.get(identity) if first is not None else None,
              "minute30_bytes": last.get(identity) if last is not None else None}
             for identity in sorted(process_peaks)
@@ -210,8 +250,8 @@ def summarize_group_rss(group: str, window: list[ProcessSample],
     }
 
 
-async def idle_resources(process, server_pid=None):
-    samples = ProcessSamples(process, required_child=server_pid)
+async def idle_resources(process, server_identity: ProcessIdentity | None = None):
+    samples = ProcessSamples(process, server_identity=server_identity)
     started = time.perf_counter()
     async with samples.watch():
         await asyncio.sleep(122)

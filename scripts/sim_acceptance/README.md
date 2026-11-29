@@ -88,8 +88,10 @@ the rest of the app tree, with the same measurements for each sampled PID.
 Group peaks use simultaneous readings and include finalization. The minute-30
 reading uses the last sample at or before the observed stop. Endpoint readings
 follow the coverage requirements of the combined growth metric. A process
-absent at a boundary has a null reading. Replay records its owned tree in
-the server group.
+absent at a boundary has a null reading. The numeric `instance_id` uniquely
+identifies a process lifetime within that Long observation even when a PID
+is reused. The sampler verifies the managed server's process lifetime for
+each sample. Replay records its owned tree in the server group.
 
 ## Local headless CUDA
 

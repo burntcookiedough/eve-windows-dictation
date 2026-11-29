@@ -23,6 +23,16 @@ NEW_CANDIDATE = {"run_id": "45880000001", "artifact_id": "15110000002",
                  "commit": "ab" * 20, "manifest_sha256": "cd" * 32}
 
 
+def sample_process(pid, rss, *, created=1.0):
+    process = Mock(pid=pid, rss=rss)
+    process.oneshot.side_effect = nullcontext
+    process.is_running.return_value = True
+    process.create_time.return_value = created
+    process.cpu_times.return_value = SimpleNamespace(user=0, system=0)
+    process.memory_info.side_effect = lambda: SimpleNamespace(rss=process.rss)
+    return process
+
+
 class ReplayTests(unittest.IsolatedAsyncioTestCase):
     def test_replay_cli_selects_explicit_or_legacy_candidate(self):
         argv = ["replay.py", "--source", "candidate", "--manifest", "manifest.json", "--output", "evidence.json"]
@@ -343,9 +353,10 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
 
     def test_long_sampling_requires_continuous_window_and_no_sampler_errors(self):
         samples = replay.ProcessSamples(os.getpid())
-        rss = {"app": {}, "server": {(1, 1.0): replay.GIB}}
-        samples.samples = [replay.ProcessSample(float(second), {}, rss) for second in range(1802)]
-        samples.samples.append(replay.ProcessSample(1803, {}, {"app": {}, "server": {(1, 1.0): 3 * replay.GIB}}))
+        identity = (1, 1.0)
+        rss = {"app": {}, "server": {identity: replay.GIB}}
+        samples.samples = [replay.ProcessSample(float(second), {identity: 0}, rss) for second in range(1802)]
+        samples.samples.append(replay.ProcessSample(1803, {identity: 0}, {"app": {}, "server": {identity: 3 * replay.GIB}}))
         covered = samples.long(0, 1800, 1801)
         self.assertTrue(covered["long_rss_window_covered"])
         self.assertEqual(covered["long_peak_rss_gib"], 1)
@@ -354,27 +365,22 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(uncovered["long_rss_window_covered"])
         self.assertIsNone(uncovered["long_rss_breakdown"]["server"]["minute5_bytes"])
         self.assertIsNone(uncovered["long_rss_breakdown"]["server"]["minute30_bytes"])
-        with patch.object(samples.root, "children", side_effect=psutil.AccessDenied):
+        with patch.object(replay.psutil, "_ppid_map", side_effect=psutil.AccessDenied):
             samples.sample()
         self.assertEqual(samples.long(0, 1800, 1801)["long_sample_errors"], 1)
 
     def test_long_rss_attributes_growth_to_managed_server_tree(self):
-        def process(pid, rss, children=()):
-            return SimpleNamespace(
-                pid=pid, rss=rss, children=lambda *, recursive: list(children),
-                oneshot=nullcontext, is_running=lambda: True, create_time=lambda: 1.0,
-                cpu_times=lambda: SimpleNamespace(user=0, system=0),
-            )
+        app = sample_process(1, 100)
+        renderer = sample_process(2, 25)
+        server = sample_process(3, 50, created=2.0)
+        worker = sample_process(4, 10, created=3.0)
+        stale_worker = sample_process(5, 500)  # Child of an earlier lifetime of PID 3.
+        processes = {process.pid: process for process in (renderer, server, worker, stale_worker)}
+        sampler = replay.ProcessSamples(app, server_identity=(3, 2.0))
 
-        worker = process(4, 10)
-        server = process(3, 50, [worker])
-        renderer = process(2, 25)
-        app = process(1, 100, [renderer, server, worker])
-        for owned in (app, renderer, server, worker):
-            owned.memory_info = lambda owned=owned: SimpleNamespace(rss=owned.rss)
-        sampler = replay.ProcessSamples(app, required_child=server.pid)
-
-        with patch.object(replay.time, "perf_counter", side_effect=range(1802)):
+        with (patch.object(replay.time, "perf_counter", side_effect=range(1802)),
+              patch.object(replay.psutil, "Process", side_effect=processes.__getitem__),
+              patch.object(replay.psutil, "_ppid_map", return_value={2: 1, 3: 1, 4: 3, 5: 3}) as snapshot):
             for second in range(1802):
                 if second == 301:
                     renderer.rss = 5
@@ -383,6 +389,9 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                     server.rss = 150  # Finalization occurs after the growth window.
                 sampler.sample()
 
+        self.assertEqual(snapshot.call_count, 1802)
+        app.children.assert_not_called()
+        server.children.assert_not_called()
         summary = sampler.long(0, 1800, 1801)
         self.assertTrue(summary["long_rss_window_covered"])
         self.assertAlmostEqual(summary["long_rss_growth_pct"], 100 * 20 / 185)
@@ -394,6 +403,51 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(breakdown["server"]["minute30_bytes"], 100)
         self.assertEqual(breakdown["server"]["peak_bytes"], 160)
         self.assertEqual(breakdown["server"]["processes"], [
-            {"pid": 3, "peak_bytes": 150, "minute5_bytes": 50, "minute30_bytes": 90},
-            {"pid": 4, "peak_bytes": 10, "minute5_bytes": 10, "minute30_bytes": 10},
+            {"pid": 3, "instance_id": 3, "peak_bytes": 150, "minute5_bytes": 50, "minute30_bytes": 90},
+            {"pid": 4, "instance_id": 4, "peak_bytes": 10, "minute5_bytes": 10, "minute30_bytes": 10},
         ])
+
+    def test_reused_managed_server_pid_invalidates_long_coverage(self):
+        app = sample_process(1, 100)
+        server = sample_process(2, 50)
+        processes = {2: server}
+        sampler = replay.ProcessSamples(app, server_identity=(2, 1.0))
+
+        with (patch.object(replay.time, "perf_counter", side_effect=range(1802)),
+              patch.object(replay.psutil, "Process", side_effect=processes.__getitem__),
+              patch.object(replay.psutil, "_ppid_map", return_value={2: 1})):
+            for second in range(1802):
+                if second == 1800:
+                    processes[2] = sample_process(2, 200, created=2.0)
+                sampler.sample()
+
+        summary = sampler.long(0, 1800, 1801)
+        self.assertFalse(summary["long_rss_window_covered"])
+        self.assertIsNone(summary["long_rss_growth_pct"])
+        server_rss = summary["long_rss_breakdown"]["server"]
+        self.assertEqual(server_rss["peak_bytes"], 50)
+        self.assertIsNone(server_rss["minute30_bytes"])
+        self.assertEqual(summary["long_sample_errors"], 2)
+
+    def test_rss_evidence_distinguishes_reused_pids(self):
+        app = sample_process(1, 100)
+        server = sample_process(2, 50)
+        renderer = sample_process(3, 25)
+        processes = {2: server, 3: renderer}
+        sampler = replay.ProcessSamples(app, server_identity=(2, 1.0))
+
+        with (patch.object(replay.time, "perf_counter", side_effect=range(1802)),
+              patch.object(replay.psutil, "Process", side_effect=processes.__getitem__),
+              patch.object(replay.psutil, "_ppid_map", return_value={2: 1, 3: 1})):
+            for second in range(1802):
+                if second == 1000:
+                    processes[3] = sample_process(3, 125, created=2.0)
+                sampler.sample()
+
+        summary = sampler.long(0, 1800, 1801)
+        self.assertTrue(summary["long_rss_window_covered"])
+        first, second = (row for row in summary["long_rss_breakdown"]["app"]["processes"]
+                         if row["pid"] == renderer.pid)
+        self.assertNotEqual(first["instance_id"], second["instance_id"])
+        self.assertEqual((first["minute5_bytes"], first["minute30_bytes"]), (25, None))
+        self.assertEqual((second["minute5_bytes"], second["minute30_bytes"]), (None, 125))

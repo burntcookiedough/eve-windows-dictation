@@ -286,7 +286,7 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                        smoke=False, candidate_commit=CANDIDATE["commit"]):
         @asynccontextmanager
         async def app_session(*args, **kwargs):
-            yield (None, None, {"pid": 1}, None, None)
+            yield (None, None, {"pid": 1, "identity": (1, 10.0)}, None, None)
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "scratch"

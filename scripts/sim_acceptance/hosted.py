@@ -27,6 +27,7 @@ from scripts.sim_acceptance.replay import (
     get_json,
     has_loopback_listener,
     idle_resources,
+    process_identity,
     run_replay,
     wait_health,
 )
@@ -377,13 +378,18 @@ async def app_session(root, install, clip, *, candidate_commit, trace=True, labe
                 if not owner_file.exists():
                     return None
                 owner = json.loads(owner_file.read_text(encoding="utf-8"))
-                owned = {child.pid for child in psutil.Process(process.pid).children(recursive=True)}
-                if owner["pid"] not in owned:
+                server = next((child for child in psutil.Process(process.pid).children(recursive=True)
+                               if child.pid == owner["pid"]), None)
+                if server is None:
                     return None
-                executable = Path(psutil.Process(owner["pid"]).exe()).resolve()
-                if not executable.is_relative_to(install / "resources/server"):
+                try:
+                    executable = Path(server.exe()).resolve()
+                    identity = process_identity(server)
+                except psutil.NoSuchProcess:
                     return None
-                return owner
+                if not executable.is_relative_to(install / "resources/server") or not server.is_running():
+                    return None
+                return {**owner, "identity": identity}
 
             owner = await poll(server_port, bool, 45, failure="managed-server-ownership-unverified")
             if wait_for_model:
@@ -475,10 +481,10 @@ async def overlay_observer(main, install):
 
 
 async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_trace=True, audit=None,
-                  server_pid=None, app_ready_at=None):
+                  server_identity=None, app_ready_at=None):
     before = await history(main)
     if time_idle:
-        idle = await idle_resources(process.pid, server_pid)
+        idle = await idle_resources(process.pid, server_identity)
     else:
         idle = {}
     await desktop.send("reset")
@@ -502,7 +508,7 @@ async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_
         phase = state["recording"]["state"]
         raise FixtureUnavailable(f"fake-capture-no-first-audio-{phase}") from error
     start = time.perf_counter()
-    sampler = ProcessSamples(process.pid, required_child=server_pid) if mode == "long" else None
+    sampler = ProcessSamples(process.pid, server_identity=server_identity) if mode == "long" else None
     observed_stop = None
     async with sampler.watch() if sampler else nullcontext():
         await asyncio.sleep(clip["duration_s"])
@@ -1136,7 +1142,7 @@ async def run(args):
                 async with app_session(root, install, clip, candidate_commit=candidate_commit) as (main, process, owner, log, _):
                     trial, resources = await capture(main, process, desktop, log, clip,
                                                      time_idle=clip["mode"] == "long", audit=audit,
-                                                     server_pid=owner["pid"])
+                                                     server_identity=owner["identity"])
                     evidence["resources"].update(resources)
             except FIXTURE_ERRORS as error:
                 reason = fixture_reason(error)
