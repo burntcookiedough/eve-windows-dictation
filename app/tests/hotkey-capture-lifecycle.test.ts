@@ -1,4 +1,8 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+import { DEFAULT_SETTINGS } from '../src/shared/types.js';
 
 type KeyboardEvent = {
   keycode: number;
@@ -45,14 +49,9 @@ mock.module('uiohook-napi', () => ({
   },
 }));
 
+let hotkeys = { hotkey: DEFAULT_SETTINGS.hotkey, longHotkey: DEFAULT_SETTINGS.longHotkey };
 mock.module('../src/main/services/settings.js', () => ({
-  getSetting: (key: string) => ({
-    keycode: 3675,
-    ctrlKey: true,
-    altKey: false,
-    shiftKey: key === 'longHotkey',
-    metaKey: false,
-  }),
+  getSetting: (key: keyof typeof hotkeys) => hotkeys[key],
 }));
 
 const { cancelHotkeyCapture, resetKeyState, setupHotkeyService, startHotkeyCapture, unregisterHotkey } = await import('../src/main/services/hotkey.js');
@@ -82,12 +81,14 @@ test('a tap rejected during delivery cannot seed Long or release Quick', () => {
   try {
     down(29);
     down(3675);
+    down(100); // A non-modifier resolves the prefix while delivery is still busy.
     finalizing = false;
     down(3675); // Auto-repeat while the rejected press is still held.
     up(3675);
     up(29);
     down(29);
     down(3675);
+    down(100);
     expect(events).toEqual(['busy', 'quick']);
   } finally {
     up(3675);
@@ -95,6 +96,242 @@ test('a tap rejected during delivery cannot seed Long or release Quick', () => {
     unregisterHotkey();
     listeners.clear();
     keyUpListeners.clear();
+  }
+});
+
+type HotkeyCallbacks = Parameters<typeof setupHotkeyService>[0];
+
+function dispatchProbe(callbacks: HotkeyCallbacks) {
+  resetKeyState();
+  let now = 1000;
+  const clock = spyOn(Date, 'now').mockImplementation(() => now);
+  const timers = new Map<number, { at: number; fire: () => void }>();
+  let nextTimer = 0;
+  const schedule = spyOn(globalThis, 'setTimeout').mockImplementation((fire, delay = 0) => {
+    const id = ++nextTimer;
+    timers.set(id, { at: now + delay, fire });
+    return id as unknown as ReturnType<typeof setTimeout>;
+  });
+  const cancel = spyOn(globalThis, 'clearTimeout').mockImplementation(id => { timers.delete(Number(id)); });
+  setupHotkeyService(callbacks);
+  return {
+    down: (code: number) => listeners.forEach(listener => listener({ ...keyEvent(code), time: now })),
+    up: (code: number) => keyUpListeners.forEach(listener => listener(keyEvent(code))),
+    advance: (ms: number) => {
+      const end = now + ms;
+      for (const [id, timer] of timers) {
+        if (timer.at > end) continue;
+        now = timer.at;
+        timers.delete(id);
+        timer.fire();
+      }
+      now = end;
+    },
+    close: () => {
+      unregisterHotkey();
+      resetKeyState();
+      schedule.mockRestore();
+      cancel.mockRestore();
+      clock.mockRestore();
+      listeners.clear();
+      keyUpListeners.clear();
+      hotkeys = { hotkey: DEFAULT_SETTINGS.hotkey, longHotkey: DEFAULT_SETTINGS.longHotkey };
+    },
+  };
+}
+
+function recordDispatches() {
+  const events: Array<[string, number, number?]> = [];
+  const probe = dispatchProbe({
+    onHoldStart: (_trace, tick) => { events.push(['quick', Date.now(), tick]); return true; },
+    onHoldEnd: () => { events.push(['release', Date.now()]); },
+    onDoubleTap: (_trace, tick) => { events.push(['double', Date.now(), tick]); return true; },
+    onLongShortcut: (_trace, tick) => { events.push(['long', Date.now(), tick]); return true; },
+  });
+  return { ...probe, events };
+}
+
+test('Ctrl+Win then Shift 9 ms later dispatches only Long, even after a Quick tap', () => {
+  const p = recordDispatches();
+  try {
+    p.down(29);
+    p.down(3675);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual([['quick', 1000, 1000], ['release', 1000]]);
+    p.events.length = 0;
+
+    p.advance(100);
+    p.down(29);
+    p.down(3675);
+    p.advance(9);
+    p.down(42);
+    p.up(42);
+    p.up(3675);
+    p.up(29);
+    p.advance(100);
+    expect(p.events).toEqual([['long', 1109, 1109]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('Ctrl+Win alone dispatches Quick after 14 ms with the original keydown tick', () => {
+  const p = recordDispatches();
+  try {
+    p.down(29);
+    p.down(3675);
+    p.advance(13);
+    expect(p.events).toEqual([]);
+    p.advance(1);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual([['quick', 1014, 1000], ['release', 1014]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('non-modifier keydown or release resolves an incomplete prefix immediately', () => {
+  const p = recordDispatches();
+  try {
+    p.down(29);
+    p.down(3675);
+    p.advance(5);
+    p.down(100);
+    expect(p.events).toEqual([['quick', 1005, 1000]]);
+    p.up(3675);
+    p.up(29);
+    p.advance(500);
+    p.down(29);
+    p.down(3675);
+    p.advance(6);
+    p.up(29);
+    expect(p.events.slice(1)).toEqual([['release', 1005], ['quick', 1511, 1505]]);
+    p.up(3675);
+    p.advance(20);
+    expect(p.events.slice(3)).toEqual([['release', 1511]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('custom hotkeys defer a modifier prefix and dispatch a non-overlapping Quick immediately', () => {
+  const p = recordDispatches();
+  try {
+    hotkeys = {
+      hotkey: { ...DEFAULT_SETTINGS.hotkey, ctrlKey: false, altKey: true },
+      longHotkey: { ...DEFAULT_SETTINGS.longHotkey, keycode: 100, ctrlKey: false, altKey: true, shiftKey: false, metaKey: true },
+    };
+    p.down(56);
+    p.down(3676);
+    p.advance(9);
+    p.down(100);
+    expect(p.events).toEqual([['long', 1009, 1009]]);
+    resetKeyState();
+    hotkeys.longHotkey = DEFAULT_SETTINGS.longHotkey;
+    p.down(56);
+    p.down(3676);
+    expect(p.events.at(-1)).toEqual(['quick', 1009, 1009]);
+  } finally {
+    p.close();
+  }
+});
+
+test('reset and hook shutdown discard pending Quick callbacks', () => {
+  const p = recordDispatches();
+  try {
+    p.down(29);
+    p.down(3675);
+    resetKeyState();
+    p.advance(20);
+    p.down(29);
+    p.down(3675);
+    unregisterHotkey();
+    p.advance(20);
+    expect(p.events).toEqual([]);
+  } finally {
+    p.close();
+  }
+});
+
+function recordingProbe(holdToTalk: boolean) {
+  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+  const functions = source.statements.filter(ts.isFunctionDeclaration);
+  const toggle = functions.find(node => node.name?.text === 'toggleLongRecording')!;
+  const start = functions.find(node => node.name?.text === 'startApplication')!;
+  const register = start.body!.statements.find(node => node.getText(source).startsWith('setupHotkeyService('))!;
+  const script = ts.transpileModule([toggle, register].map(node => node.getText(source)).join('\n'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const events: string[] = [];
+  let callbacks!: HotkeyCallbacks;
+  const state = {
+    isRecording: false,
+    isStopping: false,
+    recordingSessionMode: 'quick',
+    startLongAfterStop: null,
+    setupHotkeyService: (value: HotkeyCallbacks) => { callbacks = value; },
+    getSetting: () => holdToTalk,
+    startRecording: (_source: string, mode: string) => {
+      events.push(`start ${mode}`);
+      state.isRecording = true;
+      state.recordingSessionMode = mode;
+    },
+    stopRecording: () => {
+      events.push(`stop ${state.recordingSessionMode}`);
+      state.isRecording = false;
+      state.isStopping = true;
+    },
+    queueLongRecordingAfterStop: () => { events.push('queue long'); },
+    showRecordingBusy: () => { events.push('busy'); },
+    log: { info: () => {} },
+  };
+  runInNewContext(script, state);
+  return { ...dispatchProbe(callbacks), events, state };
+}
+
+test.each([true, false])('Shift-last Long starts and stops once with holdToTalk=%p', holdToTalk => {
+  const p = recordingProbe(holdToTalk);
+  const long = () => {
+    p.down(29);
+    p.down(3675);
+    p.advance(9);
+    p.down(42);
+    p.up(42);
+    p.up(3675);
+    p.up(29);
+    p.advance(20);
+  };
+  try {
+    long();
+    long();
+    long(); // A gesture during finalization is rejected.
+    expect(p.events).toEqual(['start long', 'stop long', 'busy']);
+    expect(p.state.startLongAfterStop).toBeNull();
+  } finally {
+    p.close();
+  }
+});
+
+test('toggle-mode Quick keeps recording on release and stops on the next Quick gesture', () => {
+  const p = recordingProbe(false);
+  try {
+    p.down(29);
+    p.down(3675);
+    p.advance(300);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual(['start quick']);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual(['start quick', 'stop quick']);
+    expect(p.state.startLongAfterStop).toBeNull();
+  } finally {
+    p.close();
   }
 });
 
