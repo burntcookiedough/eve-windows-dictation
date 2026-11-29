@@ -136,7 +136,6 @@ test('main abandons unfinished transcription before closing History and stopping
   let finishCleanup!: () => void;
   const p = probeMainShutdown(() => new Promise(resolve => { finishCleanup = resolve; }));
   const quitting = p.fire();
-  await settle();
   expect(p.events).toEqual(['preventDefault', 'helper', 'capture', 'abort detached', 'history', 'server']);
   await p.fire();
   finishCleanup();
@@ -156,6 +155,14 @@ test('a failing early quit step still closes History and stops the server', asyn
   });
   await p.fire();
   expect(p.events).toEqual(['preventDefault', 'error', 'capture', 'abort detached', 'history', 'server', 'exit']);
+});
+
+test('a failed transcription abort still closes History and stops the server', async () => {
+  const p = probeMainShutdown(async () => {}, {
+    transcriptionService: { abort: () => { throw new Error('synthetic abort failure'); } },
+  });
+  await p.fire();
+  expect(p.events).toEqual(['preventDefault', 'helper', 'capture', 'error', 'history', 'server', 'exit']);
 });
 
 test('an accepted final still reaches the History pipeline if the overlay has closed', async () => {

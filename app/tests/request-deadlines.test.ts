@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, spyOn, test } from 'bun:test';
 import type { HealthState } from '../src/main/services/server-health';
 
 mock.module('electron', () => ({
@@ -60,13 +60,18 @@ describe('Electron request deadlines', () => {
     const fetchProperty = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
     const request = mock(async () => new Response(null, { status: 200 }));
     globalThis.fetch = request as unknown as typeof fetch;
+    const warnings = spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
       await manager.cleanup();
       expect(request).toHaveBeenCalledTimes(1);
       expect(kill).toHaveBeenCalledWith('SIGTERM');
+      expect(warnings).toHaveBeenCalledWith(expect.stringContaining(
+        'WARN  [ServerManager] Graceful server shutdown did not complete; force killing server process',
+      ));
       expect(waits).toEqual([{ pid, timeout: 2000 }, { pid, timeout: 2000 }]);
       expect(manager.getState().status).toBe('stopped');
     } finally {
+      warnings.mockRestore();
       restoreGlobalProperty('fetch', fetchProperty);
     }
   });
