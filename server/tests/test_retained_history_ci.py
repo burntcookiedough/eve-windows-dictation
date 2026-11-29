@@ -93,7 +93,7 @@ def test_probe_accepts_json_stdout_with_stderr_warning(tmp_path):
     scripts = tmp_path / 'scripts'
     scripts.mkdir()
     (scripts / 'retained-history-probe.mjs').write_text(
-        'if (!process.argv.includes("--expected-version=0.9.0-beta.1")) process.exit(1);\n'
+        'if (!process.argv.includes("--expected-version=0.9.0-beta.2")) process.exit(1);\n'
         'console.error("benign warning");\n'
         'console.log(JSON.stringify({status:"passed",closeRequested:true}));\n',
         encoding='utf-8',
@@ -103,7 +103,7 @@ $ErrorActionPreference = 'Stop'
 . {ps_literal(ROOT / 'scripts/retained-history-ci.ps1')}
 $script:RepoRoot = {ps_literal(tmp_path.as_posix())}
 function Write-Step {{ param($Message) }}
-$result = Invoke-RetainedHistoryProbe -CdpPort 12345 -Phase fixture -InstallDir fixture -ExpectationsPath fixture -ExpectedVersion '0.9.0-beta.1'
+$result = Invoke-RetainedHistoryProbe -CdpPort 12345 -Phase fixture -InstallDir fixture -ExpectationsPath fixture -ExpectedVersion '0.9.0-beta.2'
 if ($result.status -ne 'passed') {{ throw 'Probe result lost' }}
 """
     result = subprocess.run(['pwsh', '-NoProfile', '-Command', command],
@@ -216,7 +216,7 @@ def test_scripts_parse_and_ast_intact():
     ('phase', 'lifecycle evidence is incomplete or unsuccessful'),
 ])
 def test_retained_download_binds_run_archive_and_staged_files(tmp_path, defect, expected):
-    version, commit = '0.9.0-beta.1', 'a' * 40
+    version, commit = '0.9.0-beta.2', 'a' * 40
     repository = 'burntcookiedough/eve-windows-dictation'
     artifact_id, run_id = 123, 456
     manifest_name = f'eve-v{version}-artifact-manifest.json'
@@ -316,7 +316,7 @@ Write-Output 'RETAINED_STAGING_VERIFIED'
         assert expected in result.stdout
 
 
-@pytest.mark.parametrize('version', ['0.9.0-beta.1', '0.8.2-alpha.9'])
+@pytest.mark.parametrize('version', ['0.9.0-beta.2', '0.8.2-alpha.9'])
 def test_history_mode_binds_candidate_version_before_installer_paths(version):
     """The selected artifact determines the version, independently of the harness."""
     command = f"""
@@ -330,7 +330,7 @@ $bindings = @($fn.Body.EndBlock.Statements | Where-Object {{
     $_.Left.VariablePath.UserPath -eq 'script:CandidateVersion'
 }})
 if ($bindings.Count -ne 1) {{ throw 'Expected one retained candidate version binding' }}
-$script:CandidateVersion = '0.9.0-beta.2'
+$script:CandidateVersion = '0.9.0-beta.3'
 $Candidate = @{{ CandidateVersion = '{version}' }}
 Invoke-Expression $bindings[0].Extent.Text
 if ($script:CandidateVersion -cne '{version}') {{ throw 'Retained version inherited harness release' }}
@@ -704,7 +704,7 @@ def test_real_observer_checks_history_and_appearance_persistence(phase, appearan
     settings = {'serverAutoStart': False, 'startMinimized': False}
     if appearance is not None:
         settings['appearance'] = appearance
-    version = '0.9.0-beta.1' if phase.startswith('candidate-') else '0.8.2-alpha.5'
+    version = '0.9.0-beta.2' if phase.startswith('candidate-') else '0.8.2-alpha.5'
     probe = (ROOT / 'scripts/retained-history-probe.mjs').as_uri()
     code = f"""
 import assert from 'node:assert/strict';
@@ -739,7 +739,7 @@ if ({json.dumps(rejection)}) {{
     assert res.returncode == 0, res.stdout + res.stderr
 
 
-@pytest.mark.parametrize('version', ['0.9.0-beta.1', '0.8.2-alpha.9'])
+@pytest.mark.parametrize('version', ['0.9.0-beta.2', '0.8.2-alpha.9'])
 def test_upgrade_observer_uses_search_control_and_requires_seeded_appearance(version):
     """Exercise the actual observer against DOM input events and IPC mutations."""
     probe = (ROOT / 'scripts/retained-history-probe.mjs').as_uri()
@@ -774,7 +774,7 @@ async function exercise(appearance, filterRows=true, installedVersion='{version}
 await exercise('dark');
 await assert.rejects(exercise('light'),/Seeded appearance was not read/);
 await assert.rejects(exercise('dark',true,'0.8.2-alpha.5'),/Installed app version did not match the verified release/);
-if ('{version}' === '0.9.0-beta.1') {{
+if ('{version}' === '0.9.0-beta.2') {{
  await assert.rejects(exercise('dark',false),/Packaged app observation timed out/);
 }}
 """
