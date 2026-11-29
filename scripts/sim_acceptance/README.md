@@ -1,9 +1,8 @@
 # Simulated Windows acceptance
 
-Use this lane for a verified Eve 0.9.0-beta.1 bundle retained by the installer
-lifecycle workflow. The workflow downloads the original zip, verifies provenance,
-phase status, expected manifest and each staged file, then verifies the installed
-payload. The job uses a read-only token on GitHub-hosted Windows.
+This lane installs a verified Eve bundle on disposable GitHub-hosted Windows
+runners using a read-only token. Manual dispatch verifies the retained lifecycle
+artifact, including provenance, phase status, manifest and staged files.
 
 ## Hosted CPU
 
@@ -12,13 +11,13 @@ four-job matrix. Same-repository pull requests targeting trunk run the smoke
 when this workflow or its harness changes. Apply the sim-full label once the
 smoke passes to run the full matrix. Keep the lane off the required checks.
 
-Run ID `45784796424`, artifact ID `15101085356`, commit
-`22aa01d70a10fc8b52668866ff1c0bd5ac02c751` and manifest SHA-256
-`e0004b05ee119467a037c201ea723159e01adda3615f5a2668cfb05433fe763f` are the
-pull request defaults. That candidate expires on 2026-12-03 at 08:50 UTC and can
-omit paste readiness or retry once after a pre-dispatch paste skip. Other
-candidates must report settled paste readiness and must insert on the first
-attempt in both smoke and full runs.
+Pull request runs download the published `v0.9.0-beta.1` assets. They verify
+commit `9fd6bf0f9fdef32b9217fc5825f669da62f709dd`, manifest SHA-256
+`8044025a18378e2d5e1990b184a358066d971e7d41780f39683c9b90209bd9c7`, and
+each release asset before installation. The verified payload archive supplies
+the manifest used to check installed files. All candidates must report settled
+paste readiness and insert on the first attempt in both smoke and full runs.
+The offline scorer uses these published pins by default.
 
 For a new candidate, dispatch `installer-lifecycle-ci.yml` on `trunk` with
 `expected_commit` set to the full trunk commit and `retain_candidate=true`.
@@ -60,14 +59,14 @@ uses durations and includes hotkey delivery and observer timing. Full GPU
 editor latency remains open.
 
 The warm-up exercises actual desktop focus, global hotkeys, fake microphone,
-model output, History and Win32 paste. If the hosted desktop cannot establish
-this chain in a legacy full run, the CPU fallback streams the same WAVs to the
-bundled verified server at real-time speed. A warm-up fixture error fails a
-non-legacy full run without bundled replay. Replay yields stop-to-final, accuracy and
-server resource observations. Editor insertion, clipboard, app-side timing
-and resources remain open on the fallback.
-Replay uses a different audio and finalization path, so its timings are
-diagnostic and leave the frozen stop-to-editor rows open.
+model output, History and Win32 paste. A warm-up fixture error fails the run.
+Standalone replay uses a different audio and finalization path, so its timings
+are diagnostic and leave the frozen stop-to-editor rows open.
+
+One corpus job populates the archive cache before the matrix starts. The
+cache key includes the SHA-256 of `sources.json` and the smoke/full mode.
+Every matrix job rechecks each source archive digest before use and keeps
+extracted audio and generated WAVs in its own runner scratch directory.
 
 The first observed final is scored. Insertion, clipboard restoration and
 History are checked independently. Confirmed empty output counts as all
@@ -81,6 +80,17 @@ server PID. Sampling targets one second, permits at most 2.5 seconds between
 samples and validates each window boundary within two seconds. Sampler errors
 leave coverage unverified. Idle CPU uses same-process-set interval deltas
 across two minutes. Cancellation records the quit request and app exit path.
+
+`resources.long_rss_breakdown` records the Long working-set peak and the
+minute-5 and minute-30 readings in bytes for the managed server subtree and
+the rest of the app tree, with the same measurements for each sampled PID.
+Group peaks use simultaneous readings and include finalization. The minute-30
+reading uses the last sample at or before the observed stop. Endpoint readings
+follow the coverage requirements of the combined growth metric. A process
+absent at a boundary has a null reading. The numeric `instance_id` uniquely
+identifies a process lifetime within that Long observation even when a PID
+is reused. The sampler verifies the managed server's process lifetime for
+each sample. Replay records its owned tree in the server group.
 
 ## Local headless CUDA
 
@@ -116,9 +126,10 @@ Clear `MURMUR_GPU_RUNTIME_DIR` and `MURMUR_GPU_PACK_ID` in that shell.
 ## Offline scoring
 
 Use `score.py --output <report.md> <cpu/gpu evidence files>` to
-render the frozen gate table for the original candidate. For a new candidate,
-pass the same four pins you supplied to the hosted dispatch. Every evidence
-file must match the full tuple.
+render the frozen gate table for published `v0.9.0-beta.1` evidence. Use
+`--published-candidate <tag> <commit> <manifest-sha256>` to score a different
+published release. For a retained candidate, pass the same four pins you
+supplied to the hosted dispatch. Every evidence file must match the full tuple.
 
 ```powershell
 python scripts/sim_acceptance/score.py --output acceptance.md `
@@ -131,7 +142,7 @@ Include `gpu-evidence.json` as another input if you ran the local CUDA replay
 with those pins.
 
 Exit codes are 0 for all rows passed, 1 for at least one failure and 2 for
-open rows with no observed failure. To verify G2,
+open rows with no observed failure. To verify G2 for a retained candidate,
 supply `--lifecycle-run`, `--history-run`, `--history-evidence` pointing to
 the original History artifact ZIP, and `--history-metadata` pointing to the
 GitHub artifact API response. The scorer checks the ZIP digest and run linkage.

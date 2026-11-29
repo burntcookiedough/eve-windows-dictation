@@ -1,4 +1,4 @@
-"""Checks for safe hosted console diagnostics and smoke retry selection."""
+"""Checks for safe hosted console diagnostics and the first-paste gate."""
 
 import asyncio
 import json
@@ -20,20 +20,18 @@ from scripts.sim_acceptance.hosted import (
     poll,
     smoke_delivery_issue,
 )
-from scripts.sim_acceptance.score import CANDIDATE
+from scripts.sim_acceptance.score import CANDIDATE, ORIGINAL_RETAINED_CANDIDATE
 
 NEW_CANDIDATE_COMMIT = "a" * 40
 
 
 class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
-    def test_app_ready_accepts_retained_candidate_without_paste_readiness(self):
+    def test_app_ready_requires_paste_readiness(self):
         owner = {"pid": 123, "port": 456}
         state = {**owner, "status": "running", "engineStatus": {"status": "ready"}}
-        self.assertTrue(hosted.app_ready(state, owner, candidate_commit=CANDIDATE["commit"]))
-        self.assertFalse(hosted.app_ready(state, owner, candidate_commit=NEW_CANDIDATE_COMMIT))
-        self.assertFalse(hosted.app_ready({**state, "pid": 321}, owner, candidate_commit=CANDIDATE["commit"]))
-        self.assertFalse(hosted.app_ready({**state, "engineStatus": {"status": "loading"}}, owner,
-                                          candidate_commit=CANDIDATE["commit"]))
+        self.assertFalse(hosted.app_ready(state, owner))
+        self.assertFalse(hosted.app_ready({**state, "pasteReadiness": "ready",
+                                           "engineStatus": {"status": "loading"}}, owner))
 
     async def test_startup_poll_reports_the_named_fixture(self):
         with self.assertRaises(FixtureUnavailable) as caught:
@@ -73,7 +71,7 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         skipped["paste_helper_request_observed"] = True
         self.assertEqual(smoke_delivery_issue(skipped, True), "warmup-editor-insertion-unobserved")
 
-    async def test_new_candidate_requires_first_paste_in_smoke_and_full_runs(self):
+    async def test_every_candidate_requires_first_paste_in_smoke_and_full_runs(self):
         final = {"final_count": 1, "empty": False, "history_correct": True}
         skipped = {**final, "failed": True, "insertion_count": 0, "insert_matches_final": False,
                    "delivery": "paste_skipped", "paste_helper_request_observed": False}
@@ -85,23 +83,16 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             return skipped if label == "warmup" else delivered
 
         observer = AsyncMock(side_effect=observe)
-        for smoke in (True, False):
-            with self.subTest(smoke=smoke):
-                observer.reset_mock()
-                fallback = AsyncMock()
-                capture = AsyncMock(return_value=({"output_observed": True}, {}))
-                with self.assertRaisesRegex(FixtureUnavailable, "warmup-paste-skipped-before-helper"):
-                    await self.run_stub(smoke=smoke, candidate_commit=NEW_CANDIDATE_COMMIT,
-                                        warmup=observer, fallback=fallback, capture=capture)
-                observer.assert_awaited_once()
-                fallback.assert_not_awaited()
-                capture.assert_not_awaited()
-
-        observer.reset_mock()
-        evidence = await self.run_stub(smoke=True, warmup=observer)
-        self.assertEqual(observer.await_count, 2)
-        self.assertEqual(evidence["warmup"], skipped)
-        self.assertEqual(evidence["smoke_retry"], delivered)
+        for commit in (ORIGINAL_RETAINED_CANDIDATE["commit"], CANDIDATE["commit"]):
+            for smoke in (True, False):
+                with self.subTest(commit=commit, smoke=smoke):
+                    observer.reset_mock()
+                    capture = AsyncMock(return_value=({"output_observed": True}, {}))
+                    with self.assertRaisesRegex(FixtureUnavailable, "warmup-paste-skipped-before-helper"):
+                        await self.run_stub(smoke=smoke, candidate_commit=commit,
+                                            warmup=observer, capture=capture)
+                    observer.assert_awaited_once()
+                    capture.assert_not_awaited()
 
     async def test_new_smoke_accepts_the_first_insertion(self):
         delivered = {"final_count": 1, "empty": False, "history_correct": True, "failed": False,
@@ -177,39 +168,15 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         base = {"status": "running", "pid": 10, "port": 20, "engineStatus": {"status": "ready"}}
         for readiness, expected in (("warming", False), (None, False), ("ready", True),
                                     ("degraded", True), ("off", True), ("unknown", False)):
-            for commit in (CANDIDATE["commit"], NEW_CANDIDATE_COMMIT):
-                with self.subTest(readiness=readiness, commit=commit):
-                    self.assertEqual(hosted.app_ready({**base, "pasteReadiness": readiness}, owner,
-                                                     candidate_commit=commit), expected)
-        self.assertFalse(hosted.app_ready({**base, "pasteReadiness": "ready", "pid": 11}, owner,
-                                          candidate_commit=NEW_CANDIDATE_COMMIT))
+            with self.subTest(readiness=readiness):
+                self.assertEqual(hosted.app_ready({**base, "pasteReadiness": readiness}, owner), expected)
+        self.assertFalse(hosted.app_ready({**base, "pasteReadiness": "ready", "pid": 11}, owner))
 
-    async def test_runtime_warmup_error_requests_bundled_recovery(self):
-        fallback = AsyncMock()
-        result = await self.run_stub(RuntimeError("private diagnostic"), fallback=fallback)
-        fallback.assert_awaited_once()
-        self.assertEqual(result["app_fixture_gap"], "RuntimeError")
-
-    async def test_legacy_full_run_can_continue_after_first_paste_is_skipped(self):
-        skipped = {
-            "final_count": 1, "empty": False, "history_correct": True, "failed": False,
-            "insertion_count": 0, "delivery": "paste_skipped", "paste_helper_request_observed": False,
-        }
-
-        async def observe(_root, _install, _desktop, _clip, evidence, _output, _label, control_key):
-            evidence[control_key] = True
-            return skipped
-
-        warmup = AsyncMock(side_effect=observe)
-        trial = {"output_observed": True}
-        capture = AsyncMock(return_value=(trial, {}))
-        fallback = AsyncMock()
-        result = await self.run_stub(candidate_commit=hosted.LEGACY_PASTE_READINESS_COMMIT,
-                                     warmup=warmup, capture=capture, fallback=fallback)
-        self.assertEqual(result["warmup"], skipped)
-        self.assertEqual(result["trials"], [trial, trial])
-        warmup.assert_awaited_once()
-        fallback.assert_not_awaited()
+    async def test_runtime_warmup_error_stops_the_run(self):
+        capture = AsyncMock()
+        with self.assertRaisesRegex(RuntimeError, "synthetic warmup error"):
+            await self.run_stub(RuntimeError("synthetic warmup error"), capture=capture)
+        capture.assert_not_awaited()
 
     async def test_desktop_timeout_ignores_late_reply_before_next_reset(self):
         responses = asyncio.StreamReader()
@@ -248,18 +215,26 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
               ])),
               patch.object(hosted, "kill_managed_server") as kill,
               patch.object(hosted.asyncio, "sleep", AsyncMock())):
-            self.assertEqual(await hosted.interrupt_download(None, None, None, candidate_commit=CANDIDATE["commit"]), 25)
+            self.assertEqual(await hosted.interrupt_download(None, None, None), 25)
         kill.assert_called_once()
 
     def test_immediate_stop_requires_observed_editor_key_and_app_stop_within_guard(self):
         marks = {"hotkeyAt": 1000, "stopRequestedAt": 1280}
-        quick_key = [("quick", 10.27)]
-        self.assertTrue(hosted.observe_immediate_stop(10, 10.25, quick_key, marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, None, quick_key, marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, [], marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, quick_key, {})["stop_in_window"])
-        late = {**marks, "stopRequestedAt": 1401}
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, quick_key, late)["stop_in_window"])
+        release = [("quick-release", 10.27)]
+        trace = {"hotkeyToStopAcceptedMs": 279, "main": marks}
+        observed = hosted.observe_immediate_stop(10, 10.25, release, trace)
+        self.assertTrue(observed["stop_in_window"])
+        self.assertEqual(observed["app_stop_elapsed_ms"], 279)
+        self.assertTrue(hosted.observe_immediate_stop(10, 10.25, release, {"main": marks})["stop_in_window"])
+        for stopped, keys, timing in (
+            (None, release, trace),
+            (10.25, [("quick", 10.27)], trace),
+            (10.25, release, {}),
+            (10.25, release, {**trace, "hotkeyToStopAcceptedMs": None}),
+            (10.25, release, {**trace, "hotkeyToStopAcceptedMs": 400}),
+        ):
+            with self.subTest(stopped=stopped, keys=keys, timing=timing):
+                self.assertFalse(hosted.observe_immediate_stop(10, stopped, keys, timing)["stop_in_window"])
 
     async def test_app_close_reports_graceful_exit_and_forced_timeout(self):
         browser = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
@@ -299,11 +274,11 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("word_errors", first)
         self.assertEqual(second, recovered)
 
-    async def run_stub(self, warmup_error=None, *, fallback=None, capture=None, warmup=None,
+    async def run_stub(self, warmup_error=None, *, capture=None, warmup=None,
                        smoke=False, candidate_commit=CANDIDATE["commit"]):
         @asynccontextmanager
         async def app_session(*args, **kwargs):
-            yield (None, None, {"pid": 1}, None, None)
+            yield (None, None, {"pid": 1, "identity": (1, 10.0)}, None, None)
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "scratch"
@@ -318,8 +293,15 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                       "reference": "Alice arrived", "entities": [], "sha256": "0" * 64}
                      for clip_id in ("Q01", "Q02")]
             if warmup is None:
-                warmup = AsyncMock(return_value={"final_count": 1, "empty": False, "history_correct": True},
-                                   side_effect=warmup_error)
+                async def delivered(_root, _install, _desktop, _clip, evidence, _output, _label, control_key):
+                    if warmup_error is not None:
+                        raise warmup_error
+                    evidence[control_key] = True
+                    return {"final_count": 1, "empty": False, "history_correct": True, "failed": False,
+                            "insertion_count": 1, "insert_matches_final": True, "clipboard_restored": True,
+                            "stop_to_insert_ms": 100}
+
+                warmup = delivered
             editor_process = SimpleNamespace(returncode=0, wait=AsyncMock())
             with (patch.dict(os.environ, {"RUNNER_TEMP": temp, "GITHUB_SHA": "0" * 40,
                                           "GITHUB_RUN_ID": "123"}),
@@ -327,7 +309,6 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                   patch.object(hosted.asyncio, "create_subprocess_exec",
                                AsyncMock(return_value=editor_process)),
                   patch.object(hosted, "observe_warmup", warmup),
-                  patch.object(hosted, "hosted_replay", fallback or AsyncMock()),
                   patch.object(hosted, "app_session", app_session),
                   patch.object(hosted, "capture", capture or AsyncMock())):
                 await hosted.run(args)

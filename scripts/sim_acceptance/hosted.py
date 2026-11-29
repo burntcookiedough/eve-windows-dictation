@@ -1,4 +1,4 @@
-"""Exercise the retained Eve build on a disposable GitHub-hosted Windows runner."""
+"""Exercise a verified Eve build on a disposable GitHub-hosted Windows runner."""
 from __future__ import annotations
 
 import argparse
@@ -27,11 +27,12 @@ from scripts.sim_acceptance.replay import (
     get_json,
     has_loopback_listener,
     idle_resources,
-    run_replay,
+    process_identity,
     wait_health,
 )
 from scripts.sim_acceptance.score import (
     CANCELLATION_FAILURE_PATHS,
+    immediate_stop_in_window,
     load_clips,
     text_hash,
     trial_record,
@@ -41,7 +42,6 @@ from scripts.validation_harness import normalize_text
 
 HERE = Path(__file__).resolve().parent
 MODEL = "small"
-LEGACY_PASTE_READINESS_COMMIT = "22aa01d70a10fc8b52668866ff1c0bd5ac02c751"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CDP_SCRIPT = """(() => {
   window.eveQaState = { finals: [], editorDuringSpeech: 0, history: [], recording: null, delivery: null };
@@ -58,7 +58,6 @@ CDP_SCRIPT = """(() => {
 })()"""
 LISTENING = {"listening", "transcribing"}
 DESKTOP_COMMAND_TIMEOUT_S = 10
-IMMEDIATE_STOP_WINDOW_MS = 400
 FIXTURE_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
 # Export only complete helper startup records with fixed labels and numeric fields.
 HELPER_CHANNEL_FIELD = r'channel="(?:snapshot|paste)"'
@@ -86,7 +85,7 @@ PASTE_PRE_DISPATCH_REASONS = {
     "clipboard_finalization_timeout", "clipboard_delivery_failed",
 }
 FIXTURE_REASONS = {
-    "bundled-replay-server-exited", "cancellation-force-stop-unverified",
+    "cancellation-force-stop-unverified",
     "cdp-command-error", "cdp-http-unreachable",
     "cdp-websocket-unavailable", "desktop-command-timeout", "desktop-editor-exited", "desktop-reply-invalid",
     "desktop-editor-unavailable", "editor-foreground-unavailable", "editor-no-longer-foreground",
@@ -95,8 +94,7 @@ FIXTURE_REASONS = {
     "managed-server-listener-mismatch", "managed-server-no-longer-owned",
     "managed-server-ownership-unverified", "packaged-model-not-ready", "qa-clipboard-allocation-failed",
     "qa-clipboard-lock-failed", "qa-clipboard-seed-failed", "qa-clipboard-unavailable",
-    "renderer-command-error", "renderer-preload-unavailable", "replay-server-pid-mismatch",
-    "replay-server-listener-mismatch",
+    "renderer-command-error", "renderer-preload-unavailable",
     "sendinput-unavailable", "settings-save-unobserved", "socket-did-not-enter-ready",
     "unexpected-cdp-endpoint", "unknown-desktop-command", "warmup-clipboard-not-restored",
     "warmup-editor-insertion-unobserved", "warmup-editor-insertion-timing-unobserved",
@@ -121,20 +119,18 @@ def fixture_reason(error):
     return type(error).__name__
 
 
-def app_ready(state, owner, *, candidate_commit):
+def app_ready(state, owner):
     """Eve shows Ready: its managed engine is loaded and auto-paste is settled.
 
     `degraded` still counts: Eve reports it after a bounded wait and keeps
     the copy and History fallback, which the trial then observes.
-    The verified legacy candidate predates the readiness field.
     """
     return (bool(state)
             and state.get("status") == "running"
             and state.get("pid") == owner["pid"]
             and state.get("port") == owner["port"]
             and (state.get("engineStatus") or {}).get("status") == "ready"
-            and (state.get("pasteReadiness") in ("ready", "degraded", "off")
-                 or (candidate_commit == LEGACY_PASTE_READINESS_COMMIT and "pasteReadiness" not in state)))
+            and state.get("pasteReadiness") in ("ready", "degraded", "off"))
 
 
 async def poll(observe, condition, seconds, *, failure=None):
@@ -331,7 +327,7 @@ async def close_app(process, browser):
 
 
 @asynccontextmanager
-async def app_session(root, install, clip, *, candidate_commit, trace=True, label=None, wait_for_model=True,
+async def app_session(root, install, clip, *, trace=True, label=None, wait_for_model=True,
                       offline_cache=None, exit_observation=None):
     profile = root / "profile" / "Eve"
     candidate_settings(profile)
@@ -377,13 +373,18 @@ async def app_session(root, install, clip, *, candidate_commit, trace=True, labe
                 if not owner_file.exists():
                     return None
                 owner = json.loads(owner_file.read_text(encoding="utf-8"))
-                owned = {child.pid for child in psutil.Process(process.pid).children(recursive=True)}
-                if owner["pid"] not in owned:
+                server = next((child for child in psutil.Process(process.pid).children(recursive=True)
+                               if child.pid == owner["pid"]), None)
+                if server is None:
                     return None
-                executable = Path(psutil.Process(owner["pid"]).exe()).resolve()
-                if not executable.is_relative_to(install / "resources/server"):
+                try:
+                    executable = Path(server.exe()).resolve()
+                    identity = process_identity(server)
+                except psutil.NoSuchProcess:
                     return None
-                return owner
+                if not executable.is_relative_to(install / "resources/server") or not server.is_running():
+                    return None
+                return {**owner, "identity": identity}
 
             owner = await poll(server_port, bool, 45, failure="managed-server-ownership-unverified")
             if wait_for_model:
@@ -396,7 +397,7 @@ async def app_session(root, install, clip, *, candidate_commit, trace=True, labe
                 # Ready also waits, bounded, for the auto-paste helpers.
                 await poll(
                     lambda: main.eval("window.murmurMain.getServerStatus()"),
-                    lambda state: app_ready(state, owner, candidate_commit=candidate_commit),
+                    lambda state: app_ready(state, owner),
                     30, failure="managed-model-not-ready-in-app",
                 )
             yield main, process, owner, stdout, stderr
@@ -432,7 +433,7 @@ def detect_paste_diagnostics(*logs):
 
 def write_helper_startup_log(root):
     records = []
-    for label in ("tls-interrupt", "warmup", "smoke-relaunch"):
+    for label in ("tls-interrupt", "warmup"):
         launch_records = []
         for stream in ("out", "err"):
             try:
@@ -486,10 +487,10 @@ async def overlay_observer(main, install):
 
 
 async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_trace=True, audit=None,
-                  server_pid=None, app_ready_at=None):
+                  server_identity=None, app_ready_at=None):
     before = await history(main)
     if time_idle:
-        idle = await idle_resources(process.pid, server_pid)
+        idle = await idle_resources(process.pid, server_identity)
     else:
         idle = {}
     await desktop.send("reset")
@@ -513,7 +514,7 @@ async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_
         phase = state["recording"]["state"]
         raise FixtureUnavailable(f"fake-capture-no-first-audio-{phase}") from error
     start = time.perf_counter()
-    sampler = ProcessSamples(process.pid, required_child=server_pid) if mode == "long" else None
+    sampler = ProcessSamples(process.pid, server_identity=server_identity) if mode == "long" else None
     observed_stop = None
     async with sampler.watch() if sampler else nullcontext():
         await asyncio.sleep(clip["duration_s"])
@@ -622,9 +623,9 @@ def kill_managed_server(process, owner):
     server.wait(10)
 
 
-async def interrupt_download(root, install, clip, *, candidate_commit):
+async def interrupt_download(root, install, clip):
     async with app_session(root, install, clip, label="tls-interrupt",
-                           candidate_commit=candidate_commit, wait_for_model=False) as (_, process, owner, _, _):
+                           wait_for_model=False) as (_, process, owner, _, _):
         async def downloading():
             health = await http(owner["port"], "/health")
             state = (health or {}).get("model_download") or {}
@@ -664,33 +665,36 @@ async def abrupt_socket(port, scratch):
     }
 
 
-def observe_immediate_stop(started, stopped, keys, marks):
+def observe_immediate_stop(started, stopped, keys, trace):
     elapsed = (stopped - started) * 1000 if stopped is not None else None
     key_elapsed = next(((stamp - started) * 1000 for key, stamp in keys
-                        if key == "quick" and stopped is not None and stamp >= stopped), None)
-    app_start, app_stop = marks.get("hotkeyAt"), marks.get("stopRequestedAt")
-    app_elapsed = app_stop - app_start if app_start is not None and app_stop is not None else None
-    in_window = all(value is not None and 0 <= value < IMMEDIATE_STOP_WINDOW_MS
-                    for value in (elapsed, key_elapsed, app_elapsed))
-    return {
+                        if key == "quick-release" and stopped is not None and stamp >= stopped), None)
+    app_elapsed = trace.get("hotkeyToStopAcceptedMs")
+    if "hotkeyToStopAcceptedMs" not in trace:
+        # Published beta.1 exports both accept marks on the same main-process clock.
+        marks = trace.get("main", {})
+        app_start, app_stop = marks.get("hotkeyAt"), marks.get("stopRequestedAt")
+        if type(app_start) in (int, float) and type(app_stop) in (int, float):
+            app_elapsed = app_stop - app_start
+    observation = {
         "stop_sent": stopped is not None,
         "stop_key_observed": key_elapsed is not None,
-        "stop_elapsed_ms": round(elapsed, 3) if elapsed is not None else None,
-        "app_stop_elapsed_ms": round(app_elapsed, 3) if app_elapsed is not None else None,
-        "stop_in_window": in_window,
+        "stop_elapsed_ms": elapsed,
+        "stop_key_elapsed_ms": key_elapsed,
+        "app_stop_elapsed_ms": app_elapsed if type(app_elapsed) in (int, float) else None,
     }
+    return {**observation, "stop_in_window": immediate_stop_in_window(observation)}
 
 
 async def robustness(root, install, desktop, quick, evidence, output):
     scenarios = evidence["robustness"]
-    candidate_commit = evidence["candidate"]["commit"]
 
     def save(name, status, **fields):
         scenarios[name] = {"status": status, **fields}
         write_evidence(output, evidence)
 
     async def recover(label, *, cancellation_baseline=None):
-        async with app_session(root, install, quick, candidate_commit=candidate_commit,
+        async with app_session(root, install, quick,
                                label=f"{label}-recovery") as (main, process, _, log, _):
             # The cancelled dictation is the sole possible new entry before
             # recovery starts. A final that wins the race with quit saves here.
@@ -708,46 +712,60 @@ async def robustness(root, install, desktop, quick, evidence, output):
                 and record["history_correct"] and not record["live_partial_count"])
 
     async def microphone_scenario(label, clip, missing=False):
-        async with app_session(root, install, clip, candidate_commit=candidate_commit,
+        async with app_session(root, install, clip,
                                label=label) as (main, _, _, stdout, _):
             before = await history(main)
+            immediate = label == "immediate-stop"
             if missing:
                 await main.eval("window.murmurMain.updateSetting('selectedDeviceId','qa-unavailable-device')")
+            if immediate:
+                # Two short presses within the guard are interpreted as a Long double-tap.
+                await main.eval("window.murmurMain.updateSetting('holdToTalk',true)")
             try:
                 await desktop.send("reset")
-                started = await desktop.send("key", mode="quick")
-                await asyncio.sleep(5 if label == "silence" else .25)
-                was_listening = (await recording(main))["state"] in LISTENING
-                stopped = await desktop.send("key", mode="quick") if was_listening else None
+                if immediate:
+                    try:
+                        started = await desktop.send("key", mode="quick", phase="down")
+                        await asyncio.sleep(.25)
+                        was_listening = (await recording(main))["state"] in LISTENING
+                    finally:
+                        stopped = await desktop.send("key", mode="quick", phase="up")
+                else:
+                    started = await desktop.send("key", mode="quick")
+                    await asyncio.sleep(5 if label == "silence" else .25)
+                    was_listening = (await recording(main))["state"] in LISTENING
+                    stopped = await desktop.send("key", mode="quick") if was_listening else None
                 await poll(lambda: recording(main), lambda state: state["state"] == "idle", 25)
                 after = await history(main)
                 attempt = await desktop.send("read")
                 state = await main.eval("window.eveQaState")
                 timing = {}
-                if label == "immediate-stop":
+                if immediate:
                     try:
                         traces = read_perf(stdout)
                     except OSError:
                         traces = []
-                    marks = next((trace["main"] for trace in reversed(traces)
+                    trace = next((trace for trace in reversed(traces)
                                   if trace["status"] in {"complete", "closed"}), {})
-                    timing = observe_immediate_stop(started, stopped, attempt["keys"], marks)
+                    timing = observe_immediate_stop(started, stopped, attempt["keys"], trace)
             finally:
                 if missing:
                     await main.eval("window.murmurMain.updateSetting('selectedDeviceId','default')")
+                if immediate:
+                    await main.eval("window.murmurMain.updateSetting('holdToTalk',false)")
         recovery = await recover(label)
         ok = (before == after and not attempt["insertions"] and delivered(recovery)
               and recovery["history_before_sha256"] == history_digest(before)
               and state["recording"] is not None)
         status = "PASS" if ok else "FAIL"
-        if label == "immediate-stop" and not timing["stop_in_window"]:
+        if immediate and not timing["stop_in_window"]:
             status = "OPEN"
         save(label, status, fault_insertions=len(attempt["insertions"]),
              recovery_insertions=recovery["insertion_count"], history_unchanged=before == after,
              listening_at_check=was_listening, **timing)
 
     async def paste_safety(label):
-        async with app_session(root, install, quick, candidate_commit=candidate_commit, label=label) as (main, _, _, _, _):
+        async with app_session(root, install, quick, label=label) as (main, _, _, _, _):
             before = await history(main)
             if label == "focus-safety":
                 await main.eval("window.murmurMain.updateSetting('autoCopy',true)")
@@ -790,7 +808,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
         label = "mic-lost"
         injected = False
         try:
-            async with app_session(root, install, quick, candidate_commit=candidate_commit,
+            async with app_session(root, install, quick,
                                    label=label) as (main, _, owner, _, _):
                 before = await history(main)
                 async with overlay_observer(main, install) as overlay:
@@ -856,7 +874,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
     for trace in (False, True):
         label = "canary-on" if trace else "canary-off"
         try:
-            async with app_session(root, install, quick, candidate_commit=candidate_commit,
+            async with app_session(root, install, quick,
                                    trace=trace, label=label) as session:
                 main, process, _, stdout, stderr = session
                 record, _ = await capture(main, process, desktop, stdout, quick, use_trace=trace)
@@ -886,7 +904,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
         label = f"crash-{mode}-{phase}"
         injected = False
         try:
-            async with app_session(root, install, quick, candidate_commit=candidate_commit,
+            async with app_session(root, install, quick,
                                    label=label) as (main, process, owner, _, _):
                 before = await history(main)
                 await desktop.send("reset")
@@ -917,7 +935,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
         exit_facts = {}
         injected = False
         try:
-            async with app_session(root, install, quick, candidate_commit=candidate_commit, label=label,
+            async with app_session(root, install, quick, label=label,
                                    exit_observation=exit_facts) as (main, _, _, _, _):
                 before = await history(main)
                 await desktop.send("reset")
@@ -951,7 +969,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
     for label in ("socket-abort", "health-reload", "model-unavailable"):
         try:
             missing = label == "model-unavailable"
-            async with app_session(root, install, quick, candidate_commit=candidate_commit,
+            async with app_session(root, install, quick,
                                    label=label, wait_for_model=not missing,
                                    offline_cache=root / "missing-model" if missing else None
                                    ) as (main, _, owner, _, _):
@@ -989,52 +1007,8 @@ async def robustness(root, install, desktop, quick, evidence, output):
             save(label, "OPEN", observation=type(error).__name__)
 
 
-async def hosted_replay(root, install, clips, evidence, output, audit):
-    server = install / "resources/server"
-    env = runtime_environment(root)
-    pid_file = root / "replay.pid"
-    env.update({
-        "PYTHONPATH": str(server / ".venv/Lib/site-packages"), "PYTHONUTF8": "1",
-        "MURMUR_APP_BUILD_ID": "0.9.0-beta.1",
-        "MURMUR_HOST": "127.0.0.1", "MURMUR_PORT": "0",
-        "MURMUR_PID_FILE": str(pid_file), "MURMUR_SETTINGS_FILE": str(root / "replay-settings.json"),
-        "MURMUR_WHISPER_MODEL": MODEL,
-    })
-    evidence["method"] = "retained-cpu-replay"
-    write_evidence(output, evidence)
-    process = None
-    try:
-        try:
-            process = start_process([str(server / ".runtime/python.exe"), str(server / "src/main.py")],
-                                    server, env, root / "replay.out.log", root / "replay.err.log")
-
-            async def replay_owner():
-                exit_code = process.poll()
-                if exit_code is not None:
-                    evidence["replay_startup_exit_code"] = exit_code
-                    raise FixtureUnavailable("bundled-replay-server-exited")
-                return json.loads(pid_file.read_text(encoding="utf-8")) if pid_file.exists() else None
-
-            owner = await poll(replay_owner, bool, 30)
-            if owner["pid"] != process.pid:
-                raise FixtureUnavailable("replay-server-pid-mismatch")
-            owned = psutil.Process(process.pid)
-            await wait_health(owner["port"], "cpu", MODEL, 720)
-            if not await asyncio.to_thread(has_loopback_listener, owned, owner["port"]):
-                raise FixtureUnavailable("replay-server-listener-mismatch")
-        except (*FIXTURE_ERRORS, psutil.Error) as error:
-            evidence["replay_startup_gap"] = fixture_reason(error)
-            write_evidence(output, evidence)
-            return
-        await run_replay(owner["port"], owned, clips, evidence, output, audit)
-    finally:
-        if process is not None:
-            stop_owned_tree(process)
-
-
 async def observe_warmup(root, install, desktop, clip, evidence, output, label, control_key):
-    async with app_session(root, install, clip, candidate_commit=evidence["candidate"]["commit"],
-                           label=label) as (main, process, _, log, _):
+    async with app_session(root, install, clip, label=label) as (main, process, _, log, _):
         app_ready_at = time.perf_counter()
         await desktop.send("reset")
         probe = await desktop.send("probe-paste")
@@ -1073,8 +1047,6 @@ def smoke_delivery_issue(record, native_control):
 async def run(args):
     root, install = args.root.resolve(), args.install.resolve()
     candidate = args.candidate
-    candidate_commit = candidate["commit"]
-    require_warmup_delivery = args.smoke or candidate_commit != LEGACY_PASTE_READINESS_COMMIT
     runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
     if (root == runner_temp or not root.is_relative_to(runner_temp)
             or install == root or not install.is_relative_to(root)):
@@ -1103,7 +1075,7 @@ async def run(args):
         interrupted_bytes = None
         if args.config == "close-quiet" and not args.smoke:
             try:
-                interrupted_bytes = await interrupt_download(root, install, clips[0], candidate_commit=candidate_commit)
+                interrupted_bytes = await interrupt_download(root, install, clips[0])
             except (FixtureUnavailable, TimeoutError, ConnectionClosed, RuntimeError) as error:
                 evidence["robustness"]["tls-retry"] = {
                     "status": "OPEN", "observation": type(error).__name__,
@@ -1116,21 +1088,10 @@ async def run(args):
             evidence["warmup"] = warmup
             write_evidence(args.output, evidence)
             validate_warmup_capture(warmup)
-            if require_warmup_delivery:
-                issue = smoke_delivery_issue(warmup, evidence[native_control])
-                if (candidate_commit == LEGACY_PASTE_READINESS_COMMIT
-                        and issue == "warmup-paste-skipped-before-helper"):
-                    print(f"Hosted smoke [{issue}]. Rechecking after one relaunch.", flush=True)
-                    retry_control = "smoke_retry_control_paste_observed"
-                    retry = await observe_warmup(root, install, desktop, clips[0], evidence,
-                                                 args.output, "smoke-relaunch", retry_control)
-                    evidence["smoke_retry"] = retry
-                    write_evidence(args.output, evidence)
-                    validate_warmup_capture(retry)
-                    issue = smoke_delivery_issue(retry, evidence[retry_control])
-                if issue is not None:
-                    raise FixtureUnavailable(issue)
-            if interrupted_bytes and not warmup["failed"] and smoke_delivery_issue(warmup, True) is None:
+            issue = smoke_delivery_issue(warmup, evidence[native_control])
+            if issue is not None:
+                raise FixtureUnavailable(issue)
+            if interrupted_bytes:
                 evidence["robustness"]["tls-retry"] = {
                     "status": "PASS",
                     "method": "process interrupted during HTTPS model preparation",
@@ -1142,19 +1103,15 @@ async def run(args):
             reason = fixture_reason(error)
             evidence["app_fixture_gap"] = reason
             write_evidence(args.output, evidence)
-            if require_warmup_delivery:
-                raise
-            print(f"Packaged editor fixture unavailable [{reason}]. Running bundled replay.", flush=True)
-            await hosted_replay(root, install, clips, evidence, args.output, audit)
-            return
+            raise
         if args.smoke:
             return
         for clip in clips:
             try:
-                async with app_session(root, install, clip, candidate_commit=candidate_commit) as (main, process, owner, log, _):
+                async with app_session(root, install, clip) as (main, process, owner, log, _):
                     trial, resources = await capture(main, process, desktop, log, clip,
                                                      time_idle=clip["mode"] == "long", audit=audit,
-                                                     server_pid=owner["pid"])
+                                                     server_identity=owner["identity"])
                     evidence["resources"].update(resources)
             except FIXTURE_ERRORS as error:
                 reason = fixture_reason(error)
