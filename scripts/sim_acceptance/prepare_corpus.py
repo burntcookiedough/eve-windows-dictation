@@ -258,22 +258,33 @@ def write_wav(path, signal):
     return digest(path)
 
 
-def prepare(root, config=None, smoke=False):
+def require_scratch(root):
     if root.is_relative_to(Path(__file__).resolve().parents[2]):
         raise ValueError("Corpus cache must be outside the repository")
     root.mkdir(parents=True, exist_ok=True)
+
+
+def source_archives(root, config, smoke):
+    require_scratch(root)
     pins = json.loads(SOURCES.read_text(encoding="utf-8"))
+    names = ["test-clean"] if smoke else ["test-clean", "test-other"]
+    if config is None or config.endswith("-moderate"):
+        names.append("noise")
+    return {name: source_file(root, pins[name]) for name in names}
+
+
+def prepare(root, config=None, smoke=False, *, archives=None):
+    require_scratch(root)
+    sources = source_archives(archives if archives is not None else root, config, smoke)
     audio_root = root / "public-flac"
     audio_root.mkdir(exist_ok=True)
     splits = ("test-clean",) if smoke else ("test-clean", "test-other")
     rows = [
         row for split in splits
-        for row in speech_index(source_file(root, pins[split]), split, audio_root)
+        for row in speech_index(sources[split], split, audio_root)
     ]
     configs = (config,) if config else CONFIGS
-    noise = demand_noise(source_file(root, pins["noise"])) if any(
-        name.endswith("-moderate") for name in configs
-    ) else None
+    noise = demand_noise(sources["noise"]) if "noise" in sources else None
     quick = choose_quick(rows, splits, 1 if smoke else 10)
     manifest = []
     clips = [
@@ -304,12 +315,20 @@ def prepare(root, config=None, smoke=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--archives", type=Path, help="Separate scratch directory for verified source archives")
     parser.add_argument("--config", choices=CONFIGS)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--download-only", action="store_true", help="Populate --root with source archives only")
     args = parser.parse_args()
     if args.smoke and args.config != "close-quiet":
         parser.error("--smoke requires --config close-quiet")
-    prepare(args.root.resolve(), args.config, args.smoke)
+    if args.download_only:
+        if args.archives is not None:
+            parser.error("--download-only stores the archives under --root")
+        source_archives(args.root.resolve(), args.config, args.smoke)
+    else:
+        prepare(args.root.resolve(), args.config, args.smoke,
+                archives=args.archives.resolve() if args.archives else None)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,11 @@ from scripts.validation_harness import normalize_text
 CONFIGS = ("far-quiet", "far-moderate", "close-moderate", "close-quiet", "gpu-close-quiet")
 IMMEDIATE_STOP_WINDOW_MS = 400
 CANDIDATE = {
+    "release_tag": "v0.9.0-beta.1",
+    "commit": "9fd6bf0f9fdef32b9217fc5825f669da62f709dd",
+    "manifest_sha256": "8044025a18378e2d5e1990b184a358066d971e7d41780f39683c9b90209bd9c7",
+}
+ORIGINAL_RETAINED_CANDIDATE = {
     "run_id": "45784796424",
     "artifact_id": "15101085356",
     "commit": "22aa01d70a10fc8b52668866ff1c0bd5ac02c751",
@@ -28,7 +33,7 @@ CANDIDATE = {
 
 def add_candidate_argument(parser):
     parser.add_argument("--candidate", nargs=4, metavar=("RUN_ID", "ARTIFACT_ID", "COMMIT", "MANIFEST_SHA256"),
-                        help="Expected pins from the verified retained candidate (default: original candidate)")
+                        help="Expected pins from the verified retained candidate")
 
 
 def resolve_candidate(parser, pins):
@@ -399,11 +404,14 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
                   f"Lifecycle {lifecycle or 'unverified'}, History {history or 'unverified'}",
                   "PASS" if lifecycle and history else "OPEN"))
     statuses = Counter(row[-1] for row in tests)
+    candidate_source = (f"published release `{expected_candidate['release_tag']}`"
+                        if "release_tag" in expected_candidate
+                        else f"retained run {expected_candidate['run_id']}, artifact {expected_candidate['artifact_id']}")
     out = [
         "# Eve 0.9.0-beta.1 simulated acceptance", "",
         f"**{statuses['PASS']} pass · {statuses['FAIL']} fail · {statuses['OPEN']} open**", "",
-        (f"Candidate commit `{expected_candidate['commit']}`, retained run {expected_candidate['run_id']}, "
-         f"artifact {expected_candidate['artifact_id']}. Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
+        (f"Candidate commit `{expected_candidate['commit']}`, {candidate_source}. "
+         f"Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
         "",
         "| Config or gate | Metric | Frozen limit | Observed | Result |",
         "|---|---|---|---|---|",
@@ -413,7 +421,7 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
     return "\n".join(out) + "\n", statuses
 
 
-def verify_history(run_id, artifact, metadata_path, *, expected_candidate=CANDIDATE):
+def verify_history(run_id, artifact, metadata_path, *, expected_candidate=ORIGINAL_RETAINED_CANDIDATE):
     metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
     workflow_run = metadata.get("workflow_run") or {}
     if (not re.fullmatch(r"[1-9][0-9]*", run_id)
@@ -443,16 +451,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="*", type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    add_candidate_argument(parser)
+    candidate_options = parser.add_mutually_exclusive_group()
+    add_candidate_argument(candidate_options)
+    candidate_options.add_argument("--published-candidate", nargs=3, metavar=("TAG", "COMMIT", "MANIFEST_SHA256"),
+                                   help=f"Expected pins for a verified published release (default: {CANDIDATE['release_tag']})")
     parser.add_argument("--lifecycle-run")
     parser.add_argument("--history-run")
     parser.add_argument("--history-evidence", type=Path, help="Original retained History artifact ZIP")
     parser.add_argument("--history-metadata", type=Path, help="GitHub API metadata for the ZIP")
     args = parser.parse_args()
-    expected_candidate = resolve_candidate(parser, args.candidate)
+    if args.published_candidate:
+        tag, commit, manifest_sha256 = args.published_candidate
+        if not (re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag)
+                and re.fullmatch(r"[0-9a-fA-F]{40}", commit)
+                and re.fullmatch(r"[0-9a-fA-F]{64}", manifest_sha256)):
+            parser.error("--published-candidate requires a release tag, a 40-hex commit and a 64-hex manifest digest")
+        expected_candidate = {"release_tag": tag, "commit": commit.lower(),
+                              "manifest_sha256": manifest_sha256.lower()}
+    else:
+        expected_candidate = resolve_candidate(parser, args.candidate)
+    history_inputs = (args.history_run, args.history_evidence, args.history_metadata)
+    if "release_tag" in expected_candidate and (args.lifecycle_run or any(history_inputs)):
+        parser.error("Lifecycle and History inputs require a retained candidate")
     if args.lifecycle_run and args.lifecycle_run != expected_candidate["run_id"]:
         raise ValueError("Lifecycle run must match the candidate")
-    history_inputs = (args.history_run, args.history_evidence, args.history_metadata)
     if any(history_inputs) and not all(history_inputs):
         raise ValueError("History run, downloaded ZIP, and artifact metadata are required together")
     history = verify_history(*history_inputs, expected_candidate=expected_candidate) if all(history_inputs) else None

@@ -127,7 +127,7 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
 
     def test_gpu_owner_rejects_mismatched_or_dirty_candidate_source(self):
         args = SimpleNamespace(source=Path("candidate"))
-        for head, status in ((NEW_CANDIDATE["commit"], ""), (score.CANDIDATE["commit"], " M source.py")):
+        for head, status in ((NEW_CANDIDATE["commit"], ""), (score.ORIGINAL_RETAINED_CANDIDATE["commit"], " M source.py")):
             with (self.subTest(head=head, dirty=bool(status)),
                   patch.object(replay.subprocess, "check_output", side_effect=[str(args.source.resolve()), head, status]),
                   self.assertRaisesRegex(ValueError, "clean verified candidate source commit")):
@@ -302,7 +302,8 @@ with boundary, (root / "launcher.log").open("wb") as out:
             for command in (["python", str(outside)], ["python", str(outside), str(entry_point)],
                             ["python", "-m", "src.main", str(entry_point)]):
                 with (self.subTest(command=command),
-                      patch.object(replay.subprocess, "check_output", side_effect=[str(source), score.CANDIDATE["commit"], ""]),
+                      patch.object(replay.subprocess, "check_output",
+                                   side_effect=[str(source), score.ORIGINAL_RETAINED_CANDIDATE["commit"], ""]),
                       patch.object(replay.psutil, "Process", return_value=process),
                       patch.object(replay, "has_loopback_listener") as listener):
                     process.cmdline.return_value = command
