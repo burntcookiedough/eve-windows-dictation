@@ -59,6 +59,7 @@ interface HelperConnection {
   child: ChildProcessByStdio<Writable, Readable, Readable>;
   startedAt: number;
   requests: Map<number, PendingRequest>;
+  lastExpiredForegroundId?: number;
   output: string;
   ready: boolean;
   startupFailed?: boolean;
@@ -243,8 +244,8 @@ export class PersistentPasteHelper {
       if (this.connections.snapshot !== connection) return { reason: 'helper_absent' };
       if (!connection.ready || performance.now() >= waitUntil) return { reason: 'helper_unready' };
     }
-    if (connection.requests.size > 0) return { reason: 'helper_busy' };
     try {
+      // The helper reads requests in order and verifies each original keydown.
       const response = this.request('snapshot', 'foreground', SNAPSHOT_TIMEOUT_MS, { keydownTick });
       if (!this.connections.paste) void this.warmChannel('paste', true).catch(() => {});
       const handle = await response;
@@ -327,7 +328,7 @@ export class PersistentPasteHelper {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const expiresAt = performance.now() + timeoutMs;
-      const timeout = setTimeout(() => this.disconnect(connection, 'Paste helper request timed out', true), timeoutMs);
+      const timeout = setTimeout(() => this.timeoutRequest(connection, id), timeoutMs);
       const { perfTraceId, authorize, targetWindowHandle, clipboardSequence, deadlineUnixMs, keydownTick } = fields ?? {};
       connection.requests.set(id, { type, timeout, expiresAt, perfTraceId, authorize, resolve, reject });
       if (perfTraceId) perfTraceManager.mark(perfTraceId, 'pasteHelperRequestSentAt');
@@ -336,6 +337,20 @@ export class PersistentPasteHelper {
         deadlineUnixMs: type === 'foreground' ? Date.now() + timeoutMs : deadlineUnixMs,
       });
     });
+  }
+
+  private timeoutRequest(connection: HelperConnection, id: number): void {
+    const pending = connection.requests.get(id);
+    if (!pending) return;
+    if (pending.type !== 'foreground' || connection.requests.size === 1) {
+      this.disconnect(connection, 'Paste helper request timed out', true);
+      return;
+    }
+    // A late snapshot cannot invalidate a newer request on the same tracker.
+    connection.requests.delete(id);
+    connection.lastExpiredForegroundId = Math.max(connection.lastExpiredForegroundId ?? 0, id);
+    clearTimeout(pending.timeout);
+    pending.reject(new PasteHelperUnavailableError('Foreground snapshot expired', false, true));
   }
 
   private start(channel: HelperChannel): HelperConnection {
@@ -414,12 +429,16 @@ export class PersistentPasteHelper {
     }
     if (!response || typeof response !== 'object') return false;
     const { id, type, handle, sequence, code, error, reason } = response as Record<string, unknown>;
-    if (typeof id !== 'number') return false;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return false;
     const pending = connection.requests.get(id);
-    if (!pending) return false;
+    if (!pending) {
+      // The serial snapshot helper can still reply to a request whose timer fired.
+      return connection.channel === 'snapshot' && id <= (connection.lastExpiredForegroundId ?? 0)
+        && (type === 'foreground' || type === 'rejected' || type === 'expired');
+    }
 
     if (performance.now() >= pending.expiresAt) {
-      this.disconnect(connection, 'Paste helper request timed out', true);
+      this.timeoutRequest(connection, id);
       return true;
     }
     if (pending.type === 'paste' && type === 'prepared') {

@@ -466,6 +466,17 @@ def history_digest(entries):
     return text_hash(json.dumps(entries, sort_keys=True, separators=(",", ":")))
 
 
+def observe_cancellation_history(before, after, *, finalizing):
+    added = len(after.keys() - before.keys())
+    kept = all(after.get(key) == value for key, value in before.items())
+    return {
+        "settled_history_preserved": kept,
+        "history_entries_added": added,
+        "final_saved_before_quit": finalizing and added == 1,
+        "history_consistent": kept and added <= int(finalizing),
+    }
+
+
 async def recording(main):
     return (await main.eval("window.murmurMain.getRecordingDebugState()"))["recording"]
 
@@ -684,10 +695,17 @@ async def robustness(root, install, desktop, quick, evidence, output):
         scenarios[name] = {"status": status, **fields}
         write_evidence(output, evidence)
 
-    async def recover(label):
+    async def recover(label, *, cancellation_baseline=None):
         async with app_session(root, install, quick, candidate_commit=candidate_commit,
                                label=f"{label}-recovery") as (main, process, _, log, _):
+            # The cancelled dictation is the sole possible new entry before
+            # recovery starts. A final that wins the race with quit saves here.
+            restored = await history(main) if cancellation_baseline is not None else None
             record, _ = await capture(main, process, desktop, log, quick)
+            if restored is not None:
+                record["cancellation_history"] = observe_cancellation_history(
+                    cancellation_baseline, restored, finalizing=label == "cancel-final",
+                )
             return record
 
     def delivered(record):
@@ -921,16 +939,16 @@ async def robustness(root, install, desktop, quick, evidence, output):
             if exit_facts["exit_path"] == "force-stop-unverified":
                 raise FixtureUnavailable("cancellation-force-stop-unverified")
             fault = await desktop.send("read")
-            recovery = await recover(label)
-            kept = recovery["history_before_sha256"] == history_digest(before)
-            ok = kept and not fault["insertions"] and delivered(recovery)
+            recovery = await recover(label, cancellation_baseline=before)
+            history_facts = recovery["cancellation_history"]
+            ok = history_facts["history_consistent"] and not fault["insertions"] and delivered(recovery)
             status = "OPEN"
             if exit_facts.get("close_request_sent"):
                 status = "PASS" if ok and exit_facts.get("exit_path") == "graceful" else "FAIL"
             save(label, status,
                  history_before=len(before), fault_insertions=len(fault["insertions"]),
-                 recovery_insertions=recovery["insertion_count"], settled_history_preserved=kept,
-                 cancellation_phase_reached=injected, **exit_facts)
+                 recovery_insertions=recovery["insertion_count"], cancellation_phase_reached=injected,
+                 **history_facts, **exit_facts)
         except FIXTURE_ERRORS as error:
             failed_exit = exit_facts.get("exit_path") in CANCELLATION_FAILURE_PATHS
             status = "FAIL" if injected and exit_facts.get("close_request_sent") and failed_exit else "OPEN"

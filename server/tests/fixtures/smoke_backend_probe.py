@@ -10,7 +10,8 @@ import time
 root = Path(sys.argv[1])
 root.mkdir(parents=True, exist_ok=True)
 if len(sys.argv) > 2 and sys.argv[2] == 'relay':
-    subprocess.Popen([sys.executable, __file__, str(root / 'leaf')])
+    subprocess.Popen([sys.executable, __file__, str(root / 'leaf')],
+                     creationflags=subprocess.CREATE_NO_WINDOW)
 with (root / 'held.txt').open('w') as held, socket.socket() as listener:
     listener.bind(('127.0.0.1', 0))
     listener.listen()

@@ -124,8 +124,10 @@ capture and never returns a window that became foreground after the keydown.
 The helper also rejects a keydown older than two seconds, and one that happened
 before its tracker was installed. The foreground helper handles only readiness
 and capture requests, so clipboard sequence queries and paste commits cannot
-delay a capture. Eve accepts a reply within 100 ms and keeps that result for the
-session, including when a Long dictation waits for a Quick dictation to finish.
+delay a capture. Overlapping captures are processed in request order, with each
+request verified against its own keydown and given its own 100 ms deadline.
+Eve keeps each result for its session, including when a Long dictation waits
+for the previous dictation to finish.
 
 If the foreground helper is missing at keydown, Eve starts it. If it is still
 starting, Eve records audio while waiting up to 1.5 seconds for its handshake,
@@ -139,13 +141,13 @@ deadline for the guarded paste or configured copy fallback.
 
 Completed performance traces include an allowlisted `pastePreDispatchReason`
 when a foreground capture or clipboard preflight prevents dispatch. Capture
-reasons from Eve are `helper_absent`, `helper_unready`, `helper_busy`,
-`rpc_timeout`, and `no_hwnd`. Reasons from the foreground helper are
-`focus_changed`, `tracker_unready`, `tracker_unavailable`, and
-`keydown_unverified`. Clipboard reasons identify the failing preflight step,
-such as `paste_helper_not_ready`, `clipboard_sequence_unavailable`, or
-`clipboard_ownership_changed`. The
-field contains only a reason code or null.
+reasons from Eve are `helper_absent`, `helper_unready`, `rpc_timeout`, and
+`no_hwnd`. Older builds could also report `helper_busy`. Reasons from the
+foreground helper are `focus_changed`, `tracker_unready`,
+`tracker_unavailable`, and `keydown_unverified`. Clipboard reasons identify
+the failing preflight step, such as `paste_helper_not_ready`,
+`clipboard_sequence_unavailable`, or `clipboard_ownership_changed`.
+The field contains only a reason code or null.
 For the explicit editor, from `app/` run `bun run dev:vite` and open
 `http://127.0.0.1:5173/app/fixtures/isolated-editor-observer.html` (use the configured
 port if different). Focus its empty textarea before the scripted dictation paste.
