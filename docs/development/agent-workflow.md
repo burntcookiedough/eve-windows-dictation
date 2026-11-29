@@ -36,21 +36,31 @@ work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
   `-m <message>` pair may also precede the commit SHA.
 - `git push origin refs/tags/<tag>` pushes one full tag ref. The local tag must
   be annotated. `push.followTags` and `remote.origin.mirror` must be unset or
-  false, `remote.origin.push` must be unset, and no command in the chain may
-  set a `GIT_*` variable. Force, deletion, wildcard, short-name, and mixed
-  branch/tag pushes remain blocked. Push a branch named like a tag by its
-  `refs/heads/` name.
-- `gh release create <tag> ... --draft` (or the `gh release new` alias)
-  creates a draft release. A later `--draft=false` or any other draft variant
-  blocks the command.
-- `gh release upload <tag> <files...>` adds assets without `--clobber`.
+  false, and `remote.origin.push` must be unset. Force, deletion, wildcard,
+  short-name, and mixed branch/tag pushes remain blocked. Push a branch named
+  like a tag by its `refs/heads/` name.
+- `gh release create <tag> ... --draft --verify-tag` (or the `gh release new`
+  alias) creates a draft release for a tag that already exists on GitHub.
+  `--target` is allowed only with a 40-hex commit, which `release.yml` requires
+  as the draft target. A later `--draft=false`, `--verify-tag=false`, or other
+  variant blocks the command.
+- `gh release upload <tag> <files...>` adds assets without `--clobber`, only
+  when `gh release view <tag> --json isDraft` reports a draft. Any `gh` error
+  blocks the upload.
 
-These commands must use literal words: no variables, command substitution,
-splatting, unquoted globs, or `cmd /c` wrappers. Quote arguments that contain
-spaces or backslashes. The guard blocks other tag mutations and direct GitHub
-release publishing, editing, release deletion, and asset deletion or
-replacement. Publish approved drafts through the protected `release.yml`
-workflow.
+Release commands always target the current checkout: `--repo`, `-R`, and
+`GH_REPO` are blocked. They must also run without an earlier directory or branch
+change, or a `GIT_*`, `GH_*`, or `env:` variable change, in the same command.
+Arguments must be literal words: no variables, command substitution, splatting,
+unquoted globs, or `cmd /c` wrappers. Backslashes, backticks, and curly quotes
+are blocked even inside quotes, so write paths with forward slashes. Quote
+arguments that contain spaces.
+
+The guard blocks other tag mutations, direct GitHub release publishing and
+editing, release deletion, asset deletion or replacement, mutating `gh api`
+calls on releases, tags, or refs, `gh alias set`, and Git aliases set through
+`-c` or `git config`. Publish approved drafts through the protected
+`release.yml` workflow.
 
 ## Final integration
 

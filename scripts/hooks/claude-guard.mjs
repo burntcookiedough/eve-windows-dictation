@@ -4,45 +4,79 @@ import { readFileSync } from 'node:fs';
 const releaseTag = /^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const fullSha = /^[\da-f]{40}$/i;
 const tagPushMessage = 'Publishing Git tags requires git push origin refs/tags/<release-tag> with exactly one ref.';
+const releaseMessage = 'GitHub release changes require gh release create <release-tag> --draft --verify-tag'
+  + ' [--target <40-hex-commit>], or gh release upload <release-tag> <files> to an existing draft'
+  + ' without --clobber, and no --repo. Publish through release.yml.';
+const environmentMessage = 'Run release commands without changing Git or GitHub CLI environment variables'
+  + ' in the same command.';
+
+// Bash and PowerShell quote differently, for example `\"` and curly quotes, so every
+// command is checked under both rules. Comments start only after whitespace or `;&|`.
+const quotes = { single: "'‘’‚‛", double: '"“”„' };
+const grammars = {
+  bash: {
+    separator: '[\\n;&|(){}`]',
+    comment: '(?<![^\\s;&|])#[^\\r\\n]*',
+    part: `'[^']*'|"(?:\\\\[\\s\\S]|[^"\\\\])*"|\\\\[\\s\\S]|[^\\s;&|(){}'"\`\\\\]`,
+    clean: /'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g,
+    unquote: (single, double, escaped) => single ?? escaped ?? double.replace(/\\([\\"$`\n])/g, '$1'),
+  },
+  pwsh: {
+    separator: '[\\n;&|(){}]',
+    comment: `(?<![^\\s;&|])(?:<#[\\s\\S]*?#>|#[^\\r\\n]*)`,
+    part: `[${quotes.single}](?:[${quotes.single}]{2}|[^${quotes.single}])*[${quotes.single}]`
+      + `|[${quotes.double}](?:\`[\\s\\S]|[${quotes.double}]{2}|[^${quotes.double}\`])*[${quotes.double}]`
+      + `|\`[\\s\\S]|[^\\s;&|(){}\`${quotes.single}${quotes.double}]`,
+    clean: new RegExp(`[${quotes.single}]((?:[${quotes.single}]{2}|[^${quotes.single}])*)[${quotes.single}]`
+      + `|[${quotes.double}]((?:\`[\\s\\S]|[${quotes.double}]{2}|[^${quotes.double}\`])*)[${quotes.double}]`
+      + '|`([\\s\\S])', 'g'),
+    unquote: (single, double, escaped) => escaped
+      ?? single?.replace(new RegExp(`[${quotes.single}]{2}`, 'g'), "'")
+      ?? double.replace(/`([\s\S])/g, '$1').replace(new RegExp(`[${quotes.double}]{2}`, 'g'), '"'),
+  },
+};
 
 // Each word list also carries its raw tokens and the separator that ended it, so
 // allowlisted release commands can reject expansions the tokenizer cannot see.
-function* shellCommands(command) {
-  const tokens = command.replace(/(?:\\|`)\r?\n/g, '')
-    .match(/<#[\s\S]*?#>|#[^\r\n]*|(?:'[^']*'|"(?:\\"|[^"])*"|[^\s;&|()'"{}])+|[\n;&|(){}]/g) ?? [];
+function* shellCommands(command, mode) {
+  const grammar = grammars[mode];
+  const pattern = new RegExp(`(?<comment>${grammar.comment})|(?<separator>${grammar.separator})`
+    + `|(?<word>(?:${grammar.part})+)`, 'g');
   let words = [];
   let raw = [];
   const finish = (terminator) => Object.assign(words, { raw, terminator });
-  for (const token of tokens) {
-    if (token.startsWith('#') || token.startsWith('<#')) {
-      continue;
-    } else if (/^[\n;&|(){}]$/.test(token)) {
-      if (words.length) yield finish(token);
+  for (const { groups } of command.replace(/(?:\\|`)\r?\n/g, '').matchAll(pattern)) {
+    if (groups.comment !== undefined) continue;
+    if (groups.separator !== undefined) {
+      if (words.length) yield finish(groups.separator);
       words = [];
       raw = [];
     } else {
-      raw.push(token);
-      words.push(token.replace(/'([^']*)'|"((?:\\"|[^"])*)"/g,
-        (_, single, double) => single ?? double.replace(/\\"/g, '"')));
+      raw.push(groups.word);
+      words.push(groups.word.replace(grammar.clean, (_, single, double, escaped) =>
+        grammar.unquote(single, double, escaped)));
     }
   }
   if (words.length) yield finish('');
 }
 
-// A literal word has no variables, splatting, globs, redirection, escapes, or array
-// syntax in unquoted text, and no expansion inside double quotes.
+// A literal word has no escapes or curly quotes anywhere, no expansion inside double
+// quotes, and only plain characters outside quotes.
 function isLiteralWord(raw) {
-  return (raw.match(/'[^']*'|"(?:\\"|[^"])*"|[^'"]+/g) ?? []).every((part) => {
+  if (/[\\`‘’‚‛“”„]/.test(raw)) return false;
+  return (raw.match(/'[^']*'|"[^"]*"|[^'"]+/g) ?? []).every((part) => {
     if (part.startsWith("'")) return true;
-    if (part.startsWith('"')) return !/[$`%]/.test(part);
+    if (part.startsWith('"')) return !/[$%]/.test(part);
     return /^[\w./:=+#-]+$/.test(part);
   });
 }
 
-// An allowlisted release command must be plain: outside cmd.exe, which ignores
-// single quotes; not continued by a subexpression; and built from literal words.
-function isLiteralCommand(words, context) {
-  return !context.cmd && !['(', '{'].includes(words.terminator) && words.raw.every(isLiteralWord);
+// An allowlisted release command must be plain: outside cmd.exe, which ignores single
+// quotes; after no directory, branch, or environment change in the same command; not
+// continued by a subexpression; and built from literal words.
+function isPlainReleaseCommand(words, context, changedBefore) {
+  return !context.cmd && !changedBefore && !context.environment
+    && !['(', '{'].includes(words.terminator) && words.raw.every(isLiteralWord);
 }
 
 function isTrunk(ref) {
@@ -93,20 +127,17 @@ function ghCommandIndex(args, start) {
 }
 
 function allowsGitHubRelease(operation, operands) {
-  if (!['create', 'new', 'upload'].includes(operation)) return false;
   const [name, ...args] = operands;
   if (!releaseTag.test(name ?? '')) return false;
 
   // `gh release new` is an alias of `gh release create`.
   const create = operation !== 'upload';
-  const valueOptions = create ? new Set([
-    '--repo', '-R', '--discussion-category', '--notes', '-n', '--notes-file', '-F',
-    '--notes-start-tag', '--target', '--title', '-t',
-  ]) : new Set(['--repo', '-R']);
-  const createSwitch = /^(?:--(?:fail-on-no-commits|generate-notes|latest|notes-from-tag|prerelease|verify-tag)|-p)(?:=.*)?$/;
-  // Redirection targets and escaped token boundaries can change which flags reach gh.
-  const ambiguousToken = /^\d*[<>]|[\\`]$/;
+  const valueOptions = new Set(create ? [
+    '--discussion-category', '--notes', '-n', '--notes-file', '-F', '--notes-start-tag', '--title', '-t',
+  ] : []);
+  const createSwitch = /^(?:--(?:fail-on-no-commits|generate-notes|latest|notes-from-tag|prerelease)|-p)(?:=.*)?$/;
   let draft = false;
+  let verifyTag = false;
   let hasFile = false;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
@@ -114,12 +145,16 @@ function allowsGitHubRelease(operation, operands) {
       hasFile ||= index + 1 < args.length;
       break;
     }
-    if (ambiguousToken.test(arg) || arg.startsWith('$')) return false;
     if (create && arg === '--draft') {
       draft = true;
+    } else if (create && arg === '--verify-tag') {
+      verifyTag = true;
+    } else if (create && (arg === '--target' || arg.startsWith('--target='))) {
+      // release.yml requires the exact commit as the draft target, never a branch.
+      const target = arg === '--target' ? args[++index] : arg.slice('--target='.length);
+      if (!fullSha.test(target ?? '')) return false;
     } else if (valueOptions.has(arg)) {
-      const value = args[++index];
-      if (value === undefined || ambiguousToken.test(value)) return false;
+      if (args[++index] === undefined) return false;
     } else if (valueOptions.has(arg.split('=')[0])
       || (arg.startsWith('-') && valueOptions.has(arg.slice(0, 2)))) {
       continue;
@@ -131,7 +166,76 @@ function allowsGitHubRelease(operation, operands) {
       hasFile ||= arg.length > 0;
     }
   }
-  return create ? draft : hasFile;
+  return create ? draft && verifyTag : hasFile;
+}
+
+const draftReleases = new Map();
+
+// Fails closed: any gh error, timeout, or non-draft answer blocks the upload.
+function isDraftRelease(program, tag, cwd) {
+  const key = `${cwd}\n${tag}`;
+  if (!draftReleases.has(key)) {
+    // Tests point this at a stub so they need no network access.
+    const override = process.env.CLAUDE_GUARD_GH_COMMAND;
+    const [command, ...prefix] = override ? JSON.parse(override) : [program];
+    const result = spawnSync(command, [...prefix, 'release', 'view', tag, '--json', 'isDraft', '--jq', '.isDraft'], {
+      cwd,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 20000,
+      env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
+    });
+    draftReleases.set(key, result.status === 0 && result.stdout.trim() === 'true');
+  }
+  return draftReleases.get(key);
+}
+
+function blockedGitHubOperation(words, cwd, context, changedBefore) {
+  const [program, ...args] = words;
+  const top = ghCommandIndex(args, 0);
+  const subcommand = ghCommandIndex(args, top + 1);
+  if (args[top] === 'alias' && ['set', 'import'].includes(args[subcommand])) {
+    return 'GitHub CLI aliases can hide release changes. Run the full gh command instead.';
+  }
+  if (args[top] === 'api') {
+    const rest = args.slice(top + 1);
+    let method;
+    let body = false;
+    for (let index = 0; index < rest.length; index++) {
+      const arg = rest[index];
+      if (arg === '-X' || arg === '--method') {
+        method = rest[++index] ?? '';
+      } else if (arg.startsWith('--method=')) {
+        method = arg.slice('--method='.length);
+      } else if (arg.startsWith('-X')) {
+        method = arg.slice(2).replace(/^=/, '');
+      } else if (/^-[fF]|^--(?:raw-field|field|input)(?:=|$)/.test(arg)) {
+        body = true;
+      }
+    }
+    method = (method ?? (body ? 'POST' : 'GET')).toUpperCase();
+    // Unquoted `{owner}` placeholders or subexpressions split the command, so its later
+    // flags are unknown; check the whole command text for the path.
+    if (['(', '{'].includes(words.terminator)) method = 'UNKNOWN';
+    const target = rest.includes('graphql') ? /mutation/i : /releases|git\/(?:refs|tags)/i;
+    if (!['GET', 'HEAD'].includes(method) && target.test(context.text)) {
+      return 'Mutating gh api calls on releases, tags, or refs are blocked. Publish through release.yml.';
+    }
+    return;
+  }
+  if (args[top] !== 'release') return;
+  const operation = args[subcommand];
+  if (!['create', 'new', 'upload', 'delete', 'delete-asset', 'edit'].includes(operation)) return;
+  if (context.environment) return environmentMessage;
+  // Release commands always target the repository of the current checkout.
+  if (!isPlainReleaseCommand(words, context, changedBefore) || words.some((word) => /^(?:--repo|-R)/.test(word))
+    || !['create', 'new', 'upload'].includes(operation)
+    || !allowsGitHubRelease(operation, args.slice(subcommand + 1))) {
+    return releaseMessage;
+  }
+  if (operation === 'upload' && !isDraftRelease(program, args[subcommand + 1], cwd)) {
+    return 'Assets can only be added to an existing draft release. gh release view <tag> must report a draft.';
+  }
 }
 
 function commandName(program) {
@@ -141,20 +245,13 @@ function commandName(program) {
 function blockedOperation(words, cwd, context) {
   const [program, ...args] = words;
   const executable = commandName(program);
-  if (['cd', 'chdir', 'sl', 'set-location', 'pushd', 'push-location'].includes(executable)) {
+  const changedBefore = context.changed;
+  if (['cd', 'chdir', 'sl', 'set-location', 'pushd', 'push-location', 'popd', 'pop-location']
+    .includes(executable)) {
     context.changed = true;
     return;
   }
-  if (executable === 'gh') {
-    const release = ghCommandIndex(args, 0);
-    if (args[release] !== 'release') return;
-    const subcommand = ghCommandIndex(args, release + 1);
-    const operation = args[subcommand];
-    if (!['create', 'new', 'upload', 'delete', 'delete-asset', 'edit'].includes(operation)) return;
-    if (isLiteralCommand(words, context)
-      && allowsGitHubRelease(operation, args.slice(subcommand + 1))) return;
-    return 'GitHub release changes require a release-tag create with --draft or upload without --clobber. Publish through release.yml.';
-  }
+  if (executable === 'gh') return blockedGitHubOperation(words, cwd, context, changedBefore);
   if (executable !== 'git') return;
 
   const globalArgs = [];
@@ -166,13 +263,21 @@ function blockedOperation(words, cwd, context) {
     }
   }
   const [operation, ...operands] = args;
-  const contextChangedBeforeCommand = context.changed;
+  // Aliases and included config can run any Git command under another name.
+  const aliasKey = /^(?:--config-env=)?(?:alias|include|includeif)\./i;
+  if (globalArgs.some((arg) => aliasKey.test(arg))) {
+    return 'Git aliases can hide protected operations. Run the full git command instead.';
+  }
+  if (operation === 'config' && operands.some((arg) => aliasKey.test(arg))
+    && !operands.some((arg) => ['--get', '--get-all', '--get-regexp', '-l', '--list', 'get', 'list'].includes(arg))) {
+    return 'Git aliases can hide protected operations. Run the full git command instead.';
+  }
   if (globalArgs.includes('-C') || operation === 'switch'
     || (operation === 'checkout' && operands[0] !== '--')) {
     context.changed = true;
   }
   if (operation === 'tag' && !isTagListing(operands)
-    && !(isLiteralCommand(words, context) && isAnnotatedReleaseTag(operands))) {
+    && !(isPlainReleaseCommand(words, context, changedBefore) && isAnnotatedReleaseTag(operands))) {
     return 'Git tag changes require git tag -a <release-tag> <40-hex-commit> -m <message>.';
   }
   if (operation !== 'push' && operation !== 'reset') return;
@@ -198,11 +303,11 @@ function blockedOperation(words, cwd, context) {
     const [remote, ref] = operands;
     if (operands.length === 2 && remote === 'origin' && ref.startsWith('refs/tags/')
       && releaseTag.test(ref.slice('refs/tags/'.length))) {
-      if (contextChangedBeforeCommand) {
+      if (changedBefore) {
         return 'Run git push as its own command after changing branches or directories.';
       }
-      if (context.gitEnvironment) return 'Push a release tag without Git environment overrides.';
-      if (!isLiteralCommand(words, context)) return tagPushMessage;
+      if (context.environment) return environmentMessage;
+      if (!isPlainReleaseCommand(words, context, changedBefore)) return tagPushMessage;
       const unsetOrFalse = (key) => {
         const result = runGit('config', '--type=bool', '--get', key);
         return result.status === 1 || (result.status === 0 && result.stdout.trim() === 'false');
@@ -243,7 +348,7 @@ function blockedOperation(words, cwd, context) {
     }
     const implicit = refs.length === 0;
     const destinations = refs.map((ref) => ref.split(':')[1]);
-    if (contextChangedBeforeCommand && (implicit || destinations.some((ref) => !ref))) {
+    if (changedBefore && (implicit || destinations.some((ref) => !ref))) {
       return 'Run git push as its own command after changing branches or directories.';
     }
     if (refs.some((ref) => isTrunk(ref.split(':').at(-1)))) {
@@ -273,46 +378,57 @@ function blockedOperation(words, cwd, context) {
     }
   } else if (!operands.includes('--hard')) {
     return;
-  } else if (contextChangedBeforeCommand) {
+  } else if (changedBefore) {
     return 'Run git reset --hard as its own command after changing branches or directories.';
   } else if (isTrunk(readRef('symbolic-ref', '--quiet', '--short', 'HEAD'))) {
     return 'Hard resets on trunk are blocked.';
   }
 }
 
-function findBlockedOperation(command, cwd, context = { changed: false }) {
-  for (const tokens of shellCommands(command)) {
+// Git and GitHub CLI variables, PowerShell's env: drive, .NET environment calls, and
+// commands that set or load variables all count as environment changes.
+const environmentWord = /(?:^|\W)(?:GIT|GH)_\w|(?:^|\W)env:|\[environment\]/i;
+const environmentCommands = ['export', 'declare', 'typeset', 'readonly', 'local', 'set', 'setx', 'unset',
+  'source', '.', 'set-item', 'si', 'new-item', 'ni'];
+
+function findBlockedOperation(command, cwd, context) {
+  for (const tokens of shellCommands(command, context.mode)) {
     let start = 0;
     while (start < tokens.length) {
       const token = tokens[start];
       if (!/^[A-Za-z_]\w*=/.test(token) && token !== '--'
-        && !['env', 'sudo', 'command', 'exec'].includes(commandName(token))) break;
+        && !['env', 'sudo', 'command', 'exec', 'builtin', 'nohup', 'time'].includes(commandName(token))) break;
       start++;
-    }
-    // Inline, exported, or PowerShell-assigned Git variables can redirect config and refs.
-    if (tokens.raw.some((token) => /^(?:\$env:)?GIT_\w*(?:=|$)/i.test(token))) {
-      context.gitEnvironment = true;
     }
     const words = Object.assign(tokens.slice(start), {
       raw: tokens.raw.slice(start),
       terminator: tokens.terminator,
     });
+    if (tokens.some((token) => environmentWord.test(token))
+      || (words.length && environmentCommands.includes(commandName(words[0])))) {
+      context.environment = true;
+    }
     if (!words.length) continue;
 
     const [program, ...args] = words;
     const executable = commandName(program);
-    let commandFlag = -1;
+    let script;
     if (executable === 'bash' || executable === 'sh') {
-      commandFlag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
-    } else if (executable === 'cmd') {
-      commandFlag = args.findIndex((arg) => arg.toLowerCase() === '/c');
-    } else if (executable === 'powershell' || executable === 'pwsh') {
-      commandFlag = args.findIndex((arg) => /^-(?:c|command)$/i.test(arg));
+      const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
+      if (flag !== -1) script = args[flag + 1];
+    } else {
+      let nestedArgs;
+      if (executable === 'cmd') {
+        const flag = args.findIndex((arg) => arg.toLowerCase() === '/c');
+        if (flag !== -1) nestedArgs = args.slice(flag + 1);
+      } else if (executable === 'powershell' || executable === 'pwsh') {
+        const flag = args.findIndex((arg) => /^-(?:c|command)$/i.test(arg));
+        if (flag !== -1) nestedArgs = args.slice(flag + 1);
+      } else if (['eval', 'iex', 'invoke-expression'].includes(executable)) {
+        nestedArgs = args.filter((arg) => !/^-command$/i.test(arg));
+      }
+      if (nestedArgs?.length) script = nestedArgs.join(' ');
     }
-    const nestedArgs = commandFlag === -1 ? [] : args.slice(commandFlag + 1);
-    const script = ['bash', 'sh'].includes(executable) || nestedArgs.length < 2
-      ? nestedArgs[0]
-      : nestedArgs.join(' ');
     let message;
     if (script) {
       const outerCmd = context.cmd;
@@ -326,11 +442,18 @@ function findBlockedOperation(command, cwd, context = { changed: false }) {
   }
 }
 
+function findBlockedCommand(command, cwd) {
+  for (const mode of ['bash', 'pwsh']) {
+    const message = findBlockedOperation(command, cwd, { changed: false, mode, text: command });
+    if (message) return message;
+  }
+}
+
 try {
   const input = JSON.parse(readFileSync(0, 'utf8'));
   const command = input.tool_input?.command;
   if (typeof command === 'string') {
-    const message = findBlockedOperation(command, input.cwd);
+    const message = findBlockedCommand(command, input.cwd);
     if (message) {
       console.error(message);
       process.exitCode = 2;

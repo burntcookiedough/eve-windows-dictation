@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -8,10 +8,24 @@ import { fileURLToPath } from 'node:url';
 
 const guard = fileURLToPath(new URL('./claude-guard.mjs', import.meta.url));
 
+// A gh stand-in for `gh release view <tag> --json isDraft --jq .isDraft`: v1.2.3 and
+// v1.2.3-beta.2 are drafts, v0.1.0-beta.1 is published, and anything else is missing.
+const ghStubDir = mkdtempSync(join(tmpdir(), 'eve-claude-guard-gh-'));
+const ghStub = join(ghStubDir, 'gh-stub.mjs');
+writeFileSync(ghStub, `
+const [command, view, tag, ...rest] = process.argv.slice(2);
+if (command !== 'release' || view !== 'view' || rest.join(' ') !== '--json isDraft --jq .isDraft') process.exit(2);
+const state = { 'v1.2.3': 'true', 'v1.2.3-beta.2': 'true', 'v0.1.0-beta.1': 'false' }[tag];
+if (!state) { console.error('release not found'); process.exit(1); }
+console.log(state);
+`);
+after(() => rmSync(ghStubDir, { recursive: true, force: true }));
+
 function runGuard(cwd, command) {
   return spawnSync(process.execPath, [guard], {
     input: JSON.stringify({ cwd, tool_input: { command } }),
     encoding: 'utf8',
+    env: { ...process.env, CLAUDE_GUARD_GH_COMMAND: JSON.stringify([process.execPath, ghStub]) },
   });
 }
 
@@ -255,6 +269,9 @@ function expectBlocked(commands, message) {
   }
 }
 
+const releaseBlocked = /GitHub release changes require/;
+const environmentBlocked = /without changing Git or GitHub CLI environment variables/;
+
 test('allows annotated release tags with a full SHA and an explicit message', () => {
   expectAllowed([
     `git tag -a v1.2.3 ${sha} -m release`,
@@ -266,6 +283,7 @@ test('allows annotated release tags with a full SHA and an explicit message', ()
     `bash -c "git tag -a v1.2.3 ${sha} -m release"`,
     `pwsh -Command "git tag -a v1.2.3 ${sha} -m 'Eve beta'"`,
     `git tag -a v1.2.3 ${sha} -m 'Costs $5, (beta)'`,
+    `git tag -a v1.2.3 ${sha} -m "Eve's release, fixes #123"`,
   ]);
 });
 
@@ -309,6 +327,15 @@ test('blocks other Git tag mutations', () => {
     `git tag -a v1.2.3 ${sha} -m release (echo -f)`,
     `git tag -a v1.2.3 ${sha} -m release,-f`,
     `cmd /c git tag -a v1.2.3 ${sha} -m 'a -f b'`,
+    // Backslashes and curly quotes change token boundaries between shells.
+    `git tag -a v1.2.3 ${sha} -m 'C:\\path'`,
+    `git tag -a v1.2.3 ${sha} -m ‘release’`,
+    // Directory and environment changes earlier in the chain.
+    `cd ../other; git tag -a v1.2.3 ${sha} -m release`,
+    `popd; git tag -a v1.2.3 ${sha} -m release`,
+    `$env:GIT_DIR = 'x'; git tag -a v1.2.3 ${sha} -m release`,
+    // A `#` that does not follow whitespace or a separator is not a comment in Bash.
+    'echo {#; git tag -d v1.0.0',
   ], /Git tag changes require/);
 });
 
@@ -321,6 +348,7 @@ test('allows one full annotated release tag ref to origin', () => {
     `git tag -a v1.2.3 ${sha} -m release && git push origin refs/tags/v1.2.3`,
     'git status; git push origin refs/tags/v1.2.3',
     'bash -c "git push origin refs/tags/v1.2.3"',
+    'git push origin refs/tags/v1.2.3 # publish the beta tag',
     // A branch named like a tag is pushed by its full branch ref.
     'git push origin refs/heads/v9.9.9',
   ]);
@@ -358,11 +386,18 @@ test('blocks tag push options, alternate refspecs, and mixed pushes', () => {
     'git push origin "refs/tags/$TAG"',
     'git push origin refs/tags/v1.2.3 (echo --tags)',
     'cmd /c git push origin refs/tags/v1.2.3',
+    'git push origin "refs/tags/v1.2.3\\"',
   ], /Publishing Git tags/);
   expectBlocked([
     'git push --force origin refs/tags/v1.2.3',
     'git push origin +refs/tags/v1.2.3',
     'git -C . push --force-with-lease origin "refs/tags/v1.2.3"',
+    // The tokenizer must not hide these behind a comment or an escaped quote.
+    'echo }#; git push --force origin trunk',
+    'git push origin "x\\\\" trunk:trunk --force "y"',
+    'echo `git push --force origin trunk`',
+    'eval "git push --force origin trunk"',
+    'iex "git push --force origin trunk"',
   ], /Force pushes/);
   expectBlocked([
     'git -c push.followTags=true push origin refs/tags/v1.2.3',
@@ -380,11 +415,18 @@ test('blocks tag push options, alternate refspecs, and mixed pushes', () => {
   expectBlocked([
     'GIT_CONFIG_COUNT=1 git push origin refs/tags/v1.2.3',
     'export GIT_DIR=../other.git; git push origin refs/tags/v1.2.3',
+    'export "GIT_DIR"=/x; git push origin refs/tags/v1.2.3',
     '$env:GIT_CONFIG_COUNT = 1; git push origin refs/tags/v1.2.3',
+    'Set-Item env:GIT_DIR C:\\x; git push origin refs/tags/v1.2.3',
+    'New-Item -Path env:GIT_DIR -Value x; git push origin refs/tags/v1.2.3',
+    "[Environment]::SetEnvironmentVariable('GIT_DIR', 'x'); git push origin refs/tags/v1.2.3",
     'set GIT_CONFIG_PARAMETERS=x && git push origin refs/tags/v1.2.3',
-  ], /without Git environment overrides/);
+    'source ./release.env; git push origin refs/tags/v1.2.3',
+  ], environmentBlocked);
   expectBlocked([
     'cd ../other && git push origin refs/tags/v1.2.3',
+    'builtin cd /x && git push origin refs/tags/v1.2.3',
+    'popd; git push origin refs/tags/v1.2.3',
     'git -C ../other status; git push origin refs/tags/v1.2.3',
     'git switch trunk && git push origin refs/tags/v1.2.3',
   ], /Run git push as its own command/);
@@ -393,20 +435,23 @@ test('blocks tag push options, alternate refspecs, and mixed pushes', () => {
   ], /Pushes to trunk/);
 });
 
-test('allows GitHub draft creation and additive asset uploads for release tags', () => {
+test('allows GitHub draft creation and additive uploads to draft releases', () => {
   expectAllowed([
-    'gh release create v1.2.3 --draft',
-    'gh release new v1.2.3 --draft',
+    'gh release create v1.2.3 --draft --verify-tag',
+    'gh release new v1.2.3 --verify-tag --draft',
+    `gh release create v1.2.3 --draft --verify-tag --target ${sha}`,
+    `gh release create v1.2.3 --draft --verify-tag --target=${sha}`,
     'gh release create "v1.2.3-beta.2" "Eve installer.exe" --draft --verify-tag --prerelease',
-    'gh release create v1.2.3-rc.1 --notes "Test; verify & promote" --latest=false --draft',
-    'gh release --repo "owner/repo" create v1.2.3-alpha.4 -F "release notes.md" -t"Eve Alpha" --draft',
-    'gh release create v1.2.3 --draft --notes \'Costs $5, (beta)\'',
-    'gh release upload v1.2.3 "Eve installer.exe#Windows installer" checksums.txt --repo owner/repo',
-    'gh release upload v1.2.3-beta.2 -Rowner/repo artifact.exe',
-    'gh release upload v1.2.3 "C:\\dist\\Eve Setup.exe" dist/latest.yml',
+    'gh release create v1.2.3-rc.1 --notes "Test; verify & promote" --latest=false --draft --verify-tag',
+    'gh release create v1.2.3-alpha.4 -F "release notes.md" -t"Eve Alpha" --draft --verify-tag',
+    'gh release create v1.2.3 --draft --verify-tag --notes \'Costs $5, (beta)\'',
+    'gh release create v1.2.3 --draft --verify-tag --notes "Eve\'s beta, fixes #123"',
+    'gh release upload v1.2.3 "Eve installer.exe#Windows installer" checksums.txt',
+    'gh release upload v1.2.3-beta.2 artifact.exe',
+    'gh release upload v1.2.3 "C:/dist/Eve Setup.exe" dist/latest.yml',
     'gh release upload v1.2.3 -- --clobber',
-    'gh release create v1.2.3 --draft && gh release upload v1.2.3 "release asset.zip"',
-    'bash -c "gh release create v1.2.3 --draft"',
+    'gh release create v1.2.3 --draft --verify-tag && gh release upload v1.2.3 "release asset.zip"',
+    'bash -c "gh release create v1.2.3 --draft --verify-tag"',
   ]);
 });
 
@@ -414,38 +459,60 @@ test('blocks publishing releases and replacing or deleting assets', () => {
   expectBlocked([
     'gh release create v1.2.3',
     'gh release new v1.2.3',
-    'gh release create v1.2.3 --prerelease',
-    'gh release create "refs/tags/v1.2.3" --draft',
-    'gh release create v1.2.3-preview.4 --draft',
-    'gh release create --draft v1.2.3',
-    'gh release create v1.2.3 --notes "--draft"',
-    'gh release create v1.2.3 -t --draft',
-    'gh release create v1.2.3 --notes=--draft',
-    'gh release create v1.2.3 -- --draft',
-    'gh release create v1.2.3 --draft=false',
-    'gh release create v1.2.3 -d',
-    'gh release create v1.2.3 --draft --draft=false',
-    'gh release new v1.2.3 --draft --draft=false',
-    'gh release create v1.2.3 --draft -d=false',
-    'gh release create v1.2.3 --draft -pd=false',
-    'gh release create v1.2.3 # --draft',
-    'gh release create v1.2.3 <# --draft #>',
-    'gh release create v1.2.3 artifact\\ --draft',
-    'gh release create v1.2.3 --notes > --draft note',
+    'gh release create v1.2.3 --draft',
+    'gh release create v1.2.3 --verify-tag',
+    'gh release create v1.2.3 --prerelease --verify-tag',
+    'gh release create "refs/tags/v1.2.3" --draft --verify-tag',
+    'gh release create v1.2.3-preview.4 --draft --verify-tag',
+    'gh release create --draft --verify-tag v1.2.3',
+    'gh release create v1.2.3 --verify-tag --notes "--draft"',
+    'gh release create v1.2.3 --verify-tag -t --draft',
+    'gh release create v1.2.3 --verify-tag --notes=--draft',
+    'gh release create v1.2.3 --verify-tag -- --draft',
+    'gh release create v1.2.3 --verify-tag --draft=false',
+    'gh release create v1.2.3 --verify-tag -d',
+    'gh release create v1.2.3 --verify-tag --draft --draft=false',
+    'gh release new v1.2.3 --verify-tag --draft --draft=false',
+    'gh release create v1.2.3 --verify-tag --draft -d=false',
+    'gh release create v1.2.3 --verify-tag --draft -pd=false',
+    'gh release create v1.2.3 --draft --verify-tag=false',
+    'gh release create v1.2.3 --draft --verify-tag --verify-tag=false',
+    // A branch target creates the tag at that branch's head if it is missing.
+    'gh release create v1.2.3 --draft --verify-tag --target trunk',
+    'gh release create v1.2.3 --draft --verify-tag --target=trunk',
+    `gh release create v1.2.3 --draft --verify-tag --target ${sha.slice(0, 12)}`,
+    'gh release create v1.2.3 --verify-tag # --draft',
+    'gh release create v1.2.3 --verify-tag <# --draft #>',
+    'gh release create v1.2.3 --verify-tag artifact\\ --draft',
+    'gh release create v1.2.3 --verify-tag --notes > --draft note',
     'gh release -R release create v1.2.3',
     'gh --repo release release create v1.2.3',
     // Expansions and splatting can add --draft=false after the literal --draft.
-    'gh release create v1.2.3 --draft $(echo --draft=false)',
-    'gh release create v1.2.3 --draft --notes $NOTES',
-    'gh release create v1.2.3 --draft --notes "$NOTES"',
-    'gh release create v1.2.3 --draft @flags',
-    'gh release create v1.2.3 --draft (Get-Flags)',
-    'gh release create v1.2.3 --draft notes.md,--draft=false',
-    'gh release create v1.2.3 --draft *',
-    'gh release create v1.2.3 --draft {--draft=false,x}',
-    'cmd /c gh release create v1.2.3 --draft \'x --draft=false\'',
+    'gh release create v1.2.3 --draft --verify-tag $(echo --draft=false)',
+    'gh release create v1.2.3 --draft --verify-tag --notes $NOTES',
+    'gh release create v1.2.3 --draft --verify-tag --notes "$NOTES"',
+    'gh release create v1.2.3 --draft --verify-tag @flags',
+    'gh release create v1.2.3 --draft --verify-tag (Get-Flags)',
+    'gh release create v1.2.3 --draft --verify-tag notes.md,--draft=false',
+    'gh release create v1.2.3 --draft --verify-tag *',
+    'gh release create v1.2.3 --draft --verify-tag {--draft=false,x}',
+    'cmd /c gh release create v1.2.3 --draft --verify-tag \'x --draft=false\'',
+    // PowerShell has no \" escape, Bash reads \\ as one backslash, and PowerShell
+    // treats curly quotes as quotes.
+    'gh release create v1.2.3 --draft --verify-tag --notes "\\" --draft=false --notes x #"',
+    'gh release create v1.2.3 --draft --verify-tag --notes "x\\\\" --draft=false --notes "y"',
+    'gh release upload v1.2.3 "a\\\\" --clobber "b"',
+    'gh release create v1.2.3 --draft --verify-tag --notes \'a’ --draft=false --notes ‘b\'',
+    'gh release create v1.2.3 --draft --verify-tag --notes “a” --draft=false',
+    'echo }#; gh release delete v1.0.0 --yes',
+    // Releases always target the current checkout's repository.
+    'gh release upload v1.2.3 x.exe --repo someone/else',
+    'gh release upload v1.2.3 x.exe --repo=someone/else',
+    'gh release upload v1.2.3 x.exe -Rsomeone/else',
+    'gh --repo someone/else release create v1.2.3 --draft --verify-tag',
+    'gh -R someone/else release upload v1.2.3 x.exe',
+    'cd ../other; gh release create v1.2.3 --draft --verify-tag',
     'gh release upload v1.2.3',
-    'gh release upload v1.2.3 --repo owner/repo',
     'gh release upload refs/tags/v1.2.3 artifact.exe',
     'gh release upload v1.2.3 artifact.exe --clobber',
     'gh release upload v1.2.3 artifact.exe "--clobber=true"',
@@ -454,6 +521,65 @@ test('blocks publishing releases and replacing or deleting assets', () => {
     'gh release delete v1.2.3 --yes',
     'gh release delete-asset v1.2.3 artifact.exe --yes',
     'gh release edit v1.2.3 --draft=false',
-    'gh release create v1.2.3 --draft; gh release upload v1.2.3 file.zip --clobber',
-  ], /GitHub release changes require/);
+    'gh release create v1.2.3 --draft --verify-tag; gh release upload v1.2.3 file.zip --clobber',
+  ], releaseBlocked);
+  expectBlocked([
+    'GH_REPO=someone/else gh release create v1.2.3 --draft --verify-tag',
+    '$env:GH_REPO = "someone/else"; gh release upload v1.2.3 x.exe',
+    "$env:GIT_DIR='x'; gh release create v1.2.3 --draft --verify-tag",
+  ], environmentBlocked);
+  expectBlocked([
+    'gh release upload v0.1.0-beta.1 extra.exe',
+    'gh release upload v1.2.3-rc.1 extra.exe',
+  ], /existing draft release/);
+});
+
+test('blocks GitHub API release mutations and aliases', () => {
+  expectBlocked([
+    'gh api -X PATCH repos/o/r/releases/1 -F draft=false',
+    'gh api repos/o/r/releases/1 --method=PATCH -f draft=false',
+    'gh api --method patch repos/o/r/releases/1 --input body.json',
+    'gh api -XDELETE repos/o/r/git/refs/tags/v1.0.0',
+    'gh api repos/o/r/git/refs -f ref=refs/tags/v1.0.0 -f sha=abc',
+    'gh api repos/o/r/releases/1/assets/2 -X DELETE',
+    'gh api repos/{owner}/{repo}/releases/1 -X PATCH -F draft=false',
+    'gh api graphql -f query=\'mutation { deleteRef(input: {refId: "x"}) { clientMutationId } }\'',
+  ], /Mutating gh api calls/);
+  expectBlocked([
+    "gh alias set pub 'release edit v1.0.0 --draft=false'; gh pub",
+    'gh alias import aliases.yml',
+  ], /GitHub CLI aliases/);
+  expectBlocked([
+    "git -c alias.t='tag -d v1.0.0' t",
+    'git -c include.path=release.cfg status',
+    'git --config-env=alias.t=ALIAS t',
+    'git config alias.pub "push --force origin trunk"',
+    "git config --global alias.t 'tag -d v1.0.0'",
+    "git config set alias.t 'tag -d v1.0.0'",
+  ], /Git aliases/);
+});
+
+test('allows ordinary commands near the release rules', () => {
+  expectAllowed([
+    'git commit -m "fix #123"',
+    'git commit -m "Eve\'s release"',
+    "git commit -m 'C:\\path'",
+    'git status # git push --force origin trunk',
+    'echo hi;# git tag -d v1.0.0',
+    'git commit -m "Document GIT_DIR and GH_REPO"',
+    'gh pr create --title "Fix GIT_DIR handling" --body "Uses $env:GIT_DIR"',
+    'gh api repos/o/r/releases',
+    "gh api repos/o/r/releases --jq '.[].tag_name'",
+    'gh api -X GET repos/o/r/git/refs/tags',
+    'gh api repos/o/r/git/refs/tags -X GET -f per_page=100',
+    "gh api graphql -f query='query { viewer { login } }'",
+    'gh api -X PATCH repos/o/r/issues/1 -f state=closed',
+    'gh alias list',
+    'git config --get alias.st',
+    'git config user.name',
+    'git -c core.quotePath=false status',
+    'gh release view v1.2.3',
+    'gh release list',
+    'gh release download v1.2.3',
+  ]);
 });
