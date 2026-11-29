@@ -145,7 +145,7 @@ function allowsGitHubRelease(operation, operands) {
       hasFile ||= index + 1 < args.length;
       break;
     }
-    if (create && arg === '--draft') {
+    if (create && (arg === '--draft' || arg === '-d')) {
       draft = true;
     } else if (create && arg === '--verify-tag') {
       verifyTag = true;
@@ -171,13 +171,14 @@ function allowsGitHubRelease(operation, operands) {
 
 const draftReleases = new Map();
 
-// Fails closed: any gh error, timeout, or non-draft answer blocks the upload.
-function isDraftRelease(program, tag, cwd) {
+// Fails closed: any gh error, timeout, or non-draft answer blocks the upload. It always
+// runs gh from PATH, never the program the command names, which could be a wrapper.
+function isDraftRelease(tag, cwd) {
   const key = `${cwd}\n${tag}`;
   if (!draftReleases.has(key)) {
     // Tests point this at a stub so they need no network access.
     const override = process.env.CLAUDE_GUARD_GH_COMMAND;
-    const [command, ...prefix] = override ? JSON.parse(override) : [program];
+    const [command, ...prefix] = override ? JSON.parse(override) : ['gh'];
     const result = spawnSync(command, [...prefix, 'release', 'view', tag, '--json', 'isDraft', '--jq', '.isDraft'], {
       cwd,
       encoding: 'utf8',
@@ -190,50 +191,127 @@ function isDraftRelease(program, tag, cwd) {
   return draftReleases.get(key);
 }
 
+// REST paths for releases, release assets, refs, and tag objects.
+const releaseOrRefPath = /(?:^|\/)(?:releases|git\/(?:refs|tags))(?:[/?#]|$)/i;
+// GraphQL mutation fields that change refs or releases. Other mutations, such as
+// resolveReviewThread, stay allowed even when their text mentions releases.
+const releaseOrRefMutation = /\b(?:createRef|updateRefs?|deleteRef|\w+Release\w*)\s*(?:#[^\n]*\n\s*)*\(/;
+const apiMessage = 'Mutating gh api calls on releases, tags, or refs are blocked. Publish through release.yml.';
+
+// Shell expansion outside single quotes, or PowerShell splatting, makes a word unknown.
+function isDynamicWord(raw) {
+  return /[$`]/.test(raw.replace(/'[^']*'/g, '')) || raw.startsWith('@');
+}
+
+// Parses `gh api` like pflag, including combined short flags such as -iXDELETE, and
+// blocks only mutations whose release or ref target is known or cannot be determined.
+function blockedGitHubApi(words, top, context) {
+  const args = words.slice(1);
+  const raw = words.raw.slice(1);
+  const valueShort = 'XHfFqtp';
+  const valueLong = ['--method', '--header', '--field', '--raw-field', '--input', '--jq', '--template',
+    '--preview', '--hostname', '--cache'];
+  const switchLong = ['--include', '--paginate', '--silent', '--slurp', '--verbose'];
+  // Unquoted `{owner}` placeholders or subexpressions split the command, so its later
+  // words are unknown. Fall back to the whole command text with quotes removed.
+  if (['(', '{'].includes(words.terminator)) {
+    return /releases|git\/(?:refs|tags)|mutation/i.test(context.text.replace(/['"]/g, '')) ? apiMessage : undefined;
+  }
+  let unknown = false;
+  let method;
+  let methodDynamic = false;
+  let body = false;
+  let queryUnknown = false;
+  const queries = [];
+  const positional = [];
+  const take = (flag, value, index) => {
+    if (flag === 'X' || flag === '--method') {
+      method = value;
+      methodDynamic ||= isDynamicWord(raw[index]);
+    } else if (['f', 'F', '--field', '--raw-field'].includes(flag)) {
+      body = true;
+      if (/^query=/.test(value)) {
+        queries.push(value.slice('query='.length));
+        // gh reads `-F key=@file` from a file, so its query text is unknown.
+        queryUnknown ||= isDynamicWord(raw[index])
+          || (['F', '--field'].includes(flag) && value.startsWith('query=@'));
+      }
+    } else if (flag === '--input') {
+      body = true;
+      queryUnknown = true;
+    }
+  };
+  for (let index = top + 1; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--') {
+      positional.push(...args.slice(index + 1).map((_, offset) => index + 1 + offset));
+      break;
+    }
+    if (arg.startsWith('--')) {
+      const [name, ...inline] = arg.split('=');
+      if (switchLong.includes(name)) continue;
+      if (!valueLong.includes(name)) {
+        unknown = true;
+        continue;
+      }
+      if (inline.length) take(name, inline.join('='), index);
+      else take(name, args[++index] ?? '', index);
+    } else if (arg.length > 1 && arg.startsWith('-')) {
+      for (let char = 1; char < arg.length; char++) {
+        if (arg[char] === 'i') continue;
+        if (!valueShort.includes(arg[char])) {
+          unknown = true;
+          break;
+        }
+        const inline = arg.slice(char + 1).replace(/^=/, '');
+        if (inline) take(arg[char], inline, index);
+        else take(arg[char], args[++index] ?? '', index);
+        break;
+      }
+    } else {
+      positional.push(index);
+    }
+  }
+  method = method === undefined ? (body ? 'POST' : 'GET') : method.toUpperCase();
+  if (!unknown && !methodDynamic && ['GET', 'HEAD'].includes(method)) return;
+
+  if (unknown || positional.length !== 1 || isDynamicWord(raw[positional[0]])) return apiMessage;
+  let endpoint;
+  try {
+    endpoint = decodeURIComponent(args[positional[0]]);
+  } catch {
+    return apiMessage;
+  }
+  endpoint = endpoint.replace(/\\/g, '/').replace(/\/(?:\.\/)+/g, '/').replace(/\/{2,}/g, '/');
+  if (/^\/?graphql$/i.test(endpoint)) {
+    if (queryUnknown || queries.some((query) => /\bmutation\b/.test(query) && releaseOrRefMutation.test(query))) {
+      return apiMessage;
+    }
+    return;
+  }
+  if (releaseOrRefPath.test(endpoint)) return apiMessage;
+}
+
 function blockedGitHubOperation(words, cwd, context, changedBefore) {
-  const [program, ...args] = words;
+  const args = words.slice(1);
   const top = ghCommandIndex(args, 0);
   const subcommand = ghCommandIndex(args, top + 1);
   if (args[top] === 'alias' && ['set', 'import'].includes(args[subcommand])) {
     return 'GitHub CLI aliases can hide release changes. Run the full gh command instead.';
   }
-  if (args[top] === 'api') {
-    const rest = args.slice(top + 1);
-    let method;
-    let body = false;
-    for (let index = 0; index < rest.length; index++) {
-      const arg = rest[index];
-      if (arg === '-X' || arg === '--method') {
-        method = rest[++index] ?? '';
-      } else if (arg.startsWith('--method=')) {
-        method = arg.slice('--method='.length);
-      } else if (arg.startsWith('-X')) {
-        method = arg.slice(2).replace(/^=/, '');
-      } else if (/^-[fF]|^--(?:raw-field|field|input)(?:=|$)/.test(arg)) {
-        body = true;
-      }
-    }
-    method = (method ?? (body ? 'POST' : 'GET')).toUpperCase();
-    // Unquoted `{owner}` placeholders or subexpressions split the command, so its later
-    // flags are unknown; check the whole command text for the path.
-    if (['(', '{'].includes(words.terminator)) method = 'UNKNOWN';
-    const target = rest.includes('graphql') ? /mutation/i : /releases|git\/(?:refs|tags)/i;
-    if (!['GET', 'HEAD'].includes(method) && target.test(context.text)) {
-      return 'Mutating gh api calls on releases, tags, or refs are blocked. Publish through release.yml.';
-    }
-    return;
-  }
+  if (args[top] === 'api') return blockedGitHubApi(words, top, context);
   if (args[top] !== 'release') return;
   const operation = args[subcommand];
   if (!['create', 'new', 'upload', 'delete', 'delete-asset', 'edit'].includes(operation)) return;
   if (context.environment) return environmentMessage;
-  // Release commands always target the repository of the current checkout.
-  if (!isPlainReleaseCommand(words, context, changedBefore) || words.some((word) => /^(?:--repo|-R)/.test(word))
+  // Release commands always target the repository of the current checkout, so they take
+  // no global flags such as --repo or -R before the subcommand.
+  if (!isPlainReleaseCommand(words, context, changedBefore) || top !== 0 || subcommand !== 1
     || !['create', 'new', 'upload'].includes(operation)
     || !allowsGitHubRelease(operation, args.slice(subcommand + 1))) {
     return releaseMessage;
   }
-  if (operation === 'upload' && !isDraftRelease(program, args[subcommand + 1], cwd)) {
+  if (operation === 'upload' && !isDraftRelease(args[subcommand + 1], cwd)) {
     return 'Assets can only be added to an existing draft release. gh release view <tag> must report a draft.';
   }
 }

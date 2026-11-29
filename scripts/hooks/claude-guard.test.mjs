@@ -439,6 +439,12 @@ test('allows GitHub draft creation and additive uploads to draft releases', () =
   expectAllowed([
     'gh release create v1.2.3 --draft --verify-tag',
     'gh release new v1.2.3 --verify-tag --draft',
+    'gh release create v1.2.3 -d --verify-tag',
+    // Flag-like text inside a value is not a flag.
+    'gh release create v1.2.3 --draft --verify-tag --notes "--repo and --draft=false are not used"',
+    'gh release create v1.2.3 --draft --verify-tag -t "-R is not a repo here"',
+    // The draft check runs gh from PATH even when the command names another binary.
+    './tools/gh release upload v1.2.3 x.exe',
     `gh release create v1.2.3 --draft --verify-tag --target ${sha}`,
     `gh release create v1.2.3 --draft --verify-tag --target=${sha}`,
     'gh release create "v1.2.3-beta.2" "Eve installer.exe" --draft --verify-tag --prerelease',
@@ -470,7 +476,6 @@ test('blocks publishing releases and replacing or deleting assets', () => {
     'gh release create v1.2.3 --verify-tag --notes=--draft',
     'gh release create v1.2.3 --verify-tag -- --draft',
     'gh release create v1.2.3 --verify-tag --draft=false',
-    'gh release create v1.2.3 --verify-tag -d',
     'gh release create v1.2.3 --verify-tag --draft --draft=false',
     'gh release new v1.2.3 --verify-tag --draft --draft=false',
     'gh release create v1.2.3 --verify-tag --draft -d=false',
@@ -531,6 +536,7 @@ test('blocks publishing releases and replacing or deleting assets', () => {
   expectBlocked([
     'gh release upload v0.1.0-beta.1 extra.exe',
     'gh release upload v1.2.3-rc.1 extra.exe',
+    './gh release upload v0.1.0-beta.1 extra.exe',
   ], /existing draft release/);
 });
 
@@ -544,6 +550,32 @@ test('blocks GitHub API release mutations and aliases', () => {
     'gh api repos/o/r/releases/1/assets/2 -X DELETE',
     'gh api repos/{owner}/{repo}/releases/1 -X PATCH -F draft=false',
     'gh api graphql -f query=\'mutation { deleteRef(input: {refId: "x"}) { clientMutationId } }\'',
+    // Combined short flags, quote splicing, encoded paths, and full URLs.
+    'gh api -iXDELETE repos/o/r/releases/123',
+    'gh api -iX DELETE repos/o/r/releases/123',
+    "gh api -X DELETE repos/o/r/rel''eases/123",
+    `gh api -X POST repos/o/r/git/re''fs -f ref=refs/tags/v9.9.9 -f sha=${sha}`,
+    "gh api -X 'DEL''ETE' repos/o/r/releases/1",
+    'gh api -X DELETE repos/o/r/rel%65ases/1',
+    'gh api -X DELETE repos/o/r//releases/1',
+    'gh api -X DELETE repos/o/r/./releases/1',
+    'gh api --method=DELETE https://api.github.com/repos/o/r/releases/1',
+    'gh api --method DELETE -- repos/o/r/releases/1',
+    'gh api -X POST repos/o/r/git/tags -f tag=v9.9.9 -f object=abc',
+    "gh api graphql -f query='mut''ation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { x: createRef(input: {}) { ref { name } } }'",
+    "gh api graphql -f query='mutation { updateRefs(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { deleteRef # note\n (input: {}) { clientMutationId } }'",
+    // Unknown query text, methods, endpoints, or flags in a mutating call.
+    'gh api graphql -F query=@q.graphql',
+    'gh api graphql --field=query=@q.graphql',
+    'gh api graphql --input query.json',
+    'gh api graphql -f query="$QUERY"',
+    'gh api -X $METHOD repos/o/r/releases/1',
+    'gh api -X DELETE $RELEASE_URL',
+    'gh api -X DELETE @endpoint',
+    'gh api -X DELETE repos/o/r/releases/1 --unknown-flag',
+    'gh api -Z repos/o/r/releases/1',
   ], /Mutating gh api calls/);
   expectBlocked([
     "gh alias set pub 'release edit v1.0.0 --draft=false'; gh pub",
@@ -574,6 +606,17 @@ test('allows ordinary commands near the release rules', () => {
     'gh api repos/o/r/git/refs/tags -X GET -f per_page=100',
     "gh api graphql -f query='query { viewer { login } }'",
     'gh api -X PATCH repos/o/r/issues/1 -f state=closed',
+    'gh api -iX GET repos/o/r/releases',
+    'gh api repos/o/r/releases --paginate --jq \'.[].tag_name\'',
+    "gh api graphql -f query='query { repository(owner: \"o\", name: \"r\") { releases(first: 1) { nodes { tagName } } } }'",
+    // Review-thread and issue-comment mutations stay allowed, even when they mention
+    // releases or refs.
+    "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"PRRT_x\"}) { thread { isResolved } } }'",
+    "gh api graphql -f query='mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) { comment { id } } }' -f id=PRRT_x -f body=\"Fixed before the next release (refs/tags/v1.2.3)\"",
+    'gh api -X POST repos/o/r/issues/1/comments -f body="see the releases page"',
+    'gh api repos/o/r/issues/1/comments -f body="git/refs and releases are ready"',
+    'gh api -X POST repos/o/r/issues/1/comments -f body="$BODY"',
+    'gh api -X POST repos/o/r/pulls/1/comments/2/replies -f body="Moved to the release checklist"',
     'gh alias list',
     'git config --get alias.st',
     'git config user.name',

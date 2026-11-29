@@ -42,8 +42,9 @@ work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
 - `gh release create <tag> ... --draft --verify-tag` (or the `gh release new`
   alias) creates a draft release for a tag that already exists on GitHub.
   `--target` is allowed only with a 40-hex commit, which `release.yml` requires
-  as the draft target. A later `--draft=false`, `--verify-tag=false`, or other
-  variant blocks the command.
+  as the draft target. `-d` works as `--draft`. A later `--draft=false`,
+  `--verify-tag=false`, combined short flags such as `-dp`, or other variants
+  block the command.
 - `gh release upload <tag> <files...>` adds assets without `--clobber`, only
   when `gh release view <tag> --json isDraft` reports a draft. Any `gh` error
   blocks the upload.
@@ -57,9 +58,12 @@ are blocked even inside quotes, so write paths with forward slashes. Quote
 arguments that contain spaces.
 
 The guard blocks other tag mutations, direct GitHub release publishing and
-editing, release deletion, asset deletion or replacement, mutating `gh api`
-calls on releases, tags, or refs, `gh alias set`, and Git aliases set through
-`-c` or `git config`. Publish approved drafts through the protected
+editing, release deletion, asset deletion or replacement, `gh alias set`, and
+Git aliases set through `-c` or `git config`. It also blocks mutating `gh api`
+calls to `releases`, `git/refs`, or `git/tags` paths, and GraphQL mutations
+that create, update, or delete refs or releases. A mutating call whose method,
+path, or query comes from a variable or file is also blocked. Other mutations,
+such as issue comments and `resolveReviewThread`, stay allowed. Publish approved drafts through the protected
 `release.yml` workflow.
 
 ## Final integration
