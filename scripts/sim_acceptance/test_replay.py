@@ -228,6 +228,52 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                     except psutil.NoSuchProcess:
                         pass
 
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object launch boundary")
+    def test_owned_launcher_dies_if_parent_exits_at_creation_boundary(self):
+        parent_code = """
+import os
+from pathlib import Path
+import sys
+from unittest.mock import patch
+from scripts.sim_acceptance import owned_process
+
+root = Path(sys.argv[1])
+
+def interrupt_after_creation(create):
+    def launch(*args, **kwargs):
+        child = create(*args, **kwargs)
+        (root / "child.pid").write_text(str(child.pid), encoding="ascii")
+        os._exit(73)
+    return launch
+
+# Kill before the launch context can touch the returned PID or run a finally.
+if hasattr(owned_process, "create_windows_process"):
+    original = owned_process.create_windows_process
+    boundary = patch.object(owned_process, "create_windows_process", interrupt_after_creation(original))
+else:
+    original = owned_process.psutil.Popen
+    boundary = patch.object(owned_process.psutil, "Popen", interrupt_after_creation(original))
+with boundary, (root / "launcher.log").open("wb") as out:
+    command = [sys.executable, "-c", "import time; time.sleep(60)"]
+    with owned_process.launch_owned_process(command, cwd=root, env=os.environ.copy(), stdout=out):
+        raise AssertionError("launch was not interrupted")
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run([sys.executable, "-c", parent_code, temp],
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 73, result.stderr)
+            pid = int((Path(temp) / "child.pid").read_text(encoding="ascii"))
+            try:
+                child = psutil.Process(pid)
+            except psutil.NoSuchProcess:
+                return  # The job was already drained.
+            try:
+                child.wait(timeout=3)
+            except psutil.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+                self.fail("The launcher survived hard parent exit at process creation")
+
     def test_gpu_owner_rejects_entry_points_outside_the_candidate_checkout(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
