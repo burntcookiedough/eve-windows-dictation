@@ -1643,7 +1643,7 @@ describe('persistent paste helper', () => {
           if (channel === IPC_CHANNELS.COMMAND_START_RECORDING) captureCommands.push(session);
         } },
       },
-      isRecording: false, isStopping: false, startLongAfterStop: null, recordingPerfTraceId: undefined,
+      isRecording: false, isStopping: false, quitCleanupStarted: false, startLongAfterStop: null, recordingPerfTraceId: undefined,
       currentRecordingState: { state: 'processing' },
       recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
       transcriptionService: null, captureSession: null, latestTranscription: null, latestStatus: null,
