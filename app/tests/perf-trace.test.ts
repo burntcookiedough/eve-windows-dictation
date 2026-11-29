@@ -70,6 +70,16 @@ describe('passive correlated diagnostics', () => {
     });
     expect(JSON.stringify(loggedTraces)).not.toContain('-23456');
   });
+
+  it('exports elapsed time from the starting hotkey to main accepting stop', () => {
+    manager.startTrace('quick');
+    manager.mark('quick', 'hotkeyAt', 1000);
+    expect(manager.getRecentTraces()[0]!.hotkeyToStopAcceptedMs).toBeNull();
+    manager.mark('quick', 'stopRequestedAt', 1255);
+    manager.mark('quick', 'stopDispatchedAt', 1450);
+    manager.completeTrace('quick', 'closed');
+    expect(loggedTraces.at(-1)!.hotkeyToStopAcceptedMs).toBe(255);
+  });
   it('keeps overlapping callbacks in their own sessions and missing stages null', () => {
     manager.startTrace('old'); manager.startTrace('new');
     manager.mark('old', 'finalReceivedAt', 100); manager.output('old', 'history', 4, 104);

@@ -253,13 +253,21 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
 
     def test_immediate_stop_requires_observed_editor_key_and_app_stop_within_guard(self):
         marks = {"hotkeyAt": 1000, "stopRequestedAt": 1280}
-        quick_key = [("quick", 10.27)]
-        self.assertTrue(hosted.observe_immediate_stop(10, 10.25, quick_key, marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, None, quick_key, marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, [], marks)["stop_in_window"])
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, quick_key, {})["stop_in_window"])
-        late = {**marks, "stopRequestedAt": 1401}
-        self.assertFalse(hosted.observe_immediate_stop(10, 10.25, quick_key, late)["stop_in_window"])
+        release = [("quick-release", 10.27)]
+        trace = {"hotkeyToStopAcceptedMs": 279, "main": marks}
+        observed = hosted.observe_immediate_stop(10, 10.25, release, trace)
+        self.assertTrue(observed["stop_in_window"])
+        self.assertEqual(observed["app_stop_elapsed_ms"], 279)
+        self.assertTrue(hosted.observe_immediate_stop(10, 10.25, release, {"main": marks})["stop_in_window"])
+        for stopped, keys, timing in (
+            (None, release, trace),
+            (10.25, [("quick", 10.27)], trace),
+            (10.25, release, {}),
+            (10.25, release, {**trace, "hotkeyToStopAcceptedMs": None}),
+            (10.25, release, {**trace, "hotkeyToStopAcceptedMs": 400}),
+        ):
+            with self.subTest(stopped=stopped, keys=keys, timing=timing):
+                self.assertFalse(hosted.observe_immediate_stop(10, stopped, keys, timing)["stop_in_window"])
 
     async def test_app_close_reports_graceful_exit_and_forced_timeout(self):
         browser = SimpleNamespace(send=AsyncMock(), close=AsyncMock())

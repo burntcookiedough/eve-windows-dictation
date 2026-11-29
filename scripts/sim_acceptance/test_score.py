@@ -148,6 +148,18 @@ class AcceptanceScoreTests(unittest.TestCase):
             with self.subTest(commit=expected["commit"]):
                 self.check_history_candidate(expected)
 
+    def test_immediate_stop_scores_numeric_app_timing_even_with_a_claimed_pass(self):
+        for measured, status in ((280, "PASS"), (None, "OPEN"), (400, "OPEN"), (True, "OPEN")):
+            with self.subTest(measured=measured):
+                observation = {"status": "PASS", "stop_in_window": True,
+                               "stop_sent": True, "stop_key_observed": True,
+                               "stop_elapsed_ms": 250, "stop_key_elapsed_ms": 260,
+                               "app_stop_elapsed_ms": measured}
+                evidence = {"candidate": CANDIDATE, "robustness": {"immediate-stop": observation}}
+                report, _ = render([evidence], None, None)
+                row = next(line for line in report.splitlines() if "Immediate stop and next Quick" in line)
+                self.assertTrue(row.endswith(f"| {status} |"), row)
+
     def check_history_candidate(self, expected):
         with tempfile.TemporaryDirectory() as temp:
             artifact = Path(temp) / "history.zip"
