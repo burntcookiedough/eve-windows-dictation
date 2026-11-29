@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -343,13 +343,57 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
 
     def test_long_sampling_requires_continuous_window_and_no_sampler_errors(self):
         samples = replay.ProcessSamples(os.getpid())
-        samples.samples = [(float(second), replay.GIB, {}) for second in range(1802)]
-        samples.samples.append((1803, 3 * replay.GIB, {}))
+        rss = {"app": {}, "server": {(1, 1.0): replay.GIB}}
+        samples.samples = [replay.ProcessSample(float(second), {}, rss) for second in range(1802)]
+        samples.samples.append(replay.ProcessSample(1803, {}, {"app": {}, "server": {(1, 1.0): 3 * replay.GIB}}))
         covered = samples.long(0, 1800, 1801)
         self.assertTrue(covered["long_rss_window_covered"])
         self.assertEqual(covered["long_peak_rss_gib"], 1)
-        samples.samples = [row for row in samples.samples if not 600 < row[0] < 630]
-        self.assertFalse(samples.long(0, 1800, 1801)["long_rss_window_covered"])
+        samples.samples = [row for row in samples.samples if not 600 < row.stamp < 630]
+        uncovered = samples.long(0, 1800, 1801)
+        self.assertFalse(uncovered["long_rss_window_covered"])
+        self.assertIsNone(uncovered["long_rss_breakdown"]["server"]["minute5_bytes"])
+        self.assertIsNone(uncovered["long_rss_breakdown"]["server"]["minute30_bytes"])
         with patch.object(samples.root, "children", side_effect=psutil.AccessDenied):
             samples.sample()
         self.assertEqual(samples.long(0, 1800, 1801)["long_sample_errors"], 1)
+
+    def test_long_rss_attributes_growth_to_managed_server_tree(self):
+        def process(pid, rss, children=()):
+            return SimpleNamespace(
+                pid=pid, rss=rss, children=lambda *, recursive: list(children),
+                oneshot=nullcontext, is_running=lambda: True, create_time=lambda: 1.0,
+                cpu_times=lambda: SimpleNamespace(user=0, system=0),
+            )
+
+        worker = process(4, 10)
+        server = process(3, 50, [worker])
+        renderer = process(2, 25)
+        app = process(1, 100, [renderer, server, worker])
+        for owned in (app, renderer, server, worker):
+            owned.memory_info = lambda owned=owned: SimpleNamespace(rss=owned.rss)
+        sampler = replay.ProcessSamples(app, required_child=server.pid)
+
+        with patch.object(replay.time, "perf_counter", side_effect=range(1802)):
+            for second in range(1802):
+                if second == 301:
+                    renderer.rss = 5
+                    server.rss = 90
+                if second == 1801:
+                    server.rss = 150  # Finalization occurs after the growth window.
+                sampler.sample()
+
+        summary = sampler.long(0, 1800, 1801)
+        self.assertTrue(summary["long_rss_window_covered"])
+        self.assertAlmostEqual(summary["long_rss_growth_pct"], 100 * 20 / 185)
+        self.assertEqual(summary["long_peak_rss_gib"], 265 / replay.GIB)
+        breakdown = summary["long_rss_breakdown"]
+        self.assertEqual(breakdown["app"]["minute5_bytes"], 125)
+        self.assertEqual(breakdown["app"]["minute30_bytes"], 105)
+        self.assertEqual(breakdown["server"]["minute5_bytes"], 60)
+        self.assertEqual(breakdown["server"]["minute30_bytes"], 100)
+        self.assertEqual(breakdown["server"]["peak_bytes"], 160)
+        self.assertEqual(breakdown["server"]["processes"], [
+            {"pid": 3, "peak_bytes": 150, "minute5_bytes": 50, "minute30_bytes": 90},
+            {"pid": 4, "peak_bytes": 10, "minute5_bytes": 10, "minute30_bytes": 10},
+        ])
