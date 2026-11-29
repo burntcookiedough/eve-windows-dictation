@@ -359,7 +359,8 @@ async function startRecording(
     if (delivery.kind === 'skipped_unsafe') {
       if (delivery.copied) return result.historyFailed ? 'history_failed' : 'copied_not_pasted';
       if (!result.entryWithGroup) return 'failed';
-      return delivery.reason === 'foreground_changed' ? 'saved' : 'paste_skipped';
+      return delivery.reason === 'foreground_changed' || delivery.reason === 'clipboard_sequence_unavailable'
+        ? 'saved' : 'paste_skipped';
     }
     if (delivery.kind !== 'failed' && result.historyFailed) return 'history_failed';
     return delivery.kind;

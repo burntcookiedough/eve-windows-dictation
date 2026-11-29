@@ -117,14 +117,14 @@ public class NativePaste {
           }
           bool activationRequested = SetForegroundWindow(target);
           if (!activationRequested && GetForegroundWindow() != target) {
-            throw new InvalidOperationException("Could not focus target window before paste.");
+            return ${PasteAbortCode.ForegroundChanged};
           }
           if (!WaitForForeground(target)) {
-            throw new InvalidOperationException("Target window is not foreground before paste.");
+            return ${PasteAbortCode.ForegroundChanged};
           }
         }
       } else {
-        throw new InvalidOperationException("Target window no longer exists before paste.");
+        return ${PasteAbortCode.ForegroundChanged};
       }
     }
 
