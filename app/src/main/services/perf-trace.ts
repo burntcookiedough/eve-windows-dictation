@@ -65,6 +65,7 @@ export interface ClientPerfTrace {
     readyToCaptureReadyObserved: number | null;
     hotkeyToFirstAudioSent: number | null;
   };
+  hotkeyToStopAcceptedMs: number | null;
   historyCommitMs: number | null;
   clipboardWriteMs: number | null;
   pastePreDispatchReason: PastePreDispatchReason | null;
@@ -74,7 +75,7 @@ export interface ClientPerfTrace {
   actualInsertionObservedAt: null;
 }
 
-type SessionTrace = Omit<ClientPerfTrace, 'startupSpansMs'>;
+type SessionTrace = Omit<ClientPerfTrace, 'startupSpansMs' | 'hotkeyToStopAcceptedMs'>;
 
 /** Session-scoped passive diagnostics; old asynchronous callbacks cannot mutate a newer trace. */
 class PerfTraceManager {
@@ -191,6 +192,7 @@ class PerfTraceManager {
         readyToCaptureReadyObserved: elapsed(main.wsReadyAt, main.captureReadyObservedAt),
         hotkeyToFirstAudioSent: elapsed(main.hotkeyAt, main.firstAudioSentAt),
       },
+      hotkeyToStopAcceptedMs: elapsed(main.hotkeyAt, main.stopRequestedAt),
     };
   }
 

@@ -33,6 +33,7 @@ from scripts.sim_acceptance.replay import (
 )
 from scripts.sim_acceptance.score import (
     CANCELLATION_FAILURE_PATHS,
+    immediate_stop_in_window,
     load_clips,
     text_hash,
     trial_record,
@@ -59,7 +60,6 @@ CDP_SCRIPT = """(() => {
 })()"""
 LISTENING = {"listening", "transcribing"}
 DESKTOP_COMMAND_TIMEOUT_S = 10
-IMMEDIATE_STOP_WINDOW_MS = 400
 FIXTURE_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
 # Export only complete helper startup records with fixed labels and numeric fields.
 HELPER_CHANNEL_FIELD = r'channel="(?:snapshot|paste)"'
@@ -670,21 +670,25 @@ async def abrupt_socket(port, scratch):
     }
 
 
-def observe_immediate_stop(started, stopped, keys, marks):
+def observe_immediate_stop(started, stopped, keys, trace):
     elapsed = (stopped - started) * 1000 if stopped is not None else None
     key_elapsed = next(((stamp - started) * 1000 for key, stamp in keys
-                        if key == "quick" and stopped is not None and stamp >= stopped), None)
-    app_start, app_stop = marks.get("hotkeyAt"), marks.get("stopRequestedAt")
-    app_elapsed = app_stop - app_start if app_start is not None and app_stop is not None else None
-    in_window = all(value is not None and 0 <= value < IMMEDIATE_STOP_WINDOW_MS
-                    for value in (elapsed, key_elapsed, app_elapsed))
-    return {
+                        if key == "quick-release" and stopped is not None and stamp >= stopped), None)
+    app_elapsed = trace.get("hotkeyToStopAcceptedMs")
+    if "hotkeyToStopAcceptedMs" not in trace:
+        # Published beta.1 exports both accept marks on the same main-process clock.
+        marks = trace.get("main", {})
+        app_start, app_stop = marks.get("hotkeyAt"), marks.get("stopRequestedAt")
+        if type(app_start) in (int, float) and type(app_stop) in (int, float):
+            app_elapsed = app_stop - app_start
+    observation = {
         "stop_sent": stopped is not None,
         "stop_key_observed": key_elapsed is not None,
-        "stop_elapsed_ms": round(elapsed, 3) if elapsed is not None else None,
-        "app_stop_elapsed_ms": round(app_elapsed, 3) if app_elapsed is not None else None,
-        "stop_in_window": in_window,
+        "stop_elapsed_ms": elapsed,
+        "stop_key_elapsed_ms": key_elapsed,
+        "app_stop_elapsed_ms": app_elapsed if type(app_elapsed) in (int, float) else None,
     }
+    return {**observation, "stop_in_window": immediate_stop_in_window(observation)}
 
 
 async def robustness(root, install, desktop, quick, evidence, output):
@@ -717,36 +721,50 @@ async def robustness(root, install, desktop, quick, evidence, output):
         async with app_session(root, install, clip, candidate_commit=candidate_commit,
                                label=label) as (main, _, _, stdout, _):
             before = await history(main)
+            immediate = label == "immediate-stop"
             if missing:
                 await main.eval("window.murmurMain.updateSetting('selectedDeviceId','qa-unavailable-device')")
+            if immediate:
+                # Two short presses within the guard are interpreted as a Long double-tap.
+                await main.eval("window.murmurMain.updateSetting('holdToTalk',true)")
             try:
                 await desktop.send("reset")
-                started = await desktop.send("key", mode="quick")
-                await asyncio.sleep(5 if label == "silence" else .25)
-                was_listening = (await recording(main))["state"] in LISTENING
-                stopped = await desktop.send("key", mode="quick") if was_listening else None
+                if immediate:
+                    try:
+                        started = await desktop.send("key", mode="quick", phase="down")
+                        await asyncio.sleep(.25)
+                        was_listening = (await recording(main))["state"] in LISTENING
+                    finally:
+                        stopped = await desktop.send("key", mode="quick", phase="up")
+                else:
+                    started = await desktop.send("key", mode="quick")
+                    await asyncio.sleep(5 if label == "silence" else .25)
+                    was_listening = (await recording(main))["state"] in LISTENING
+                    stopped = await desktop.send("key", mode="quick") if was_listening else None
                 await poll(lambda: recording(main), lambda state: state["state"] == "idle", 25)
                 after = await history(main)
                 attempt = await desktop.send("read")
                 state = await main.eval("window.eveQaState")
                 timing = {}
-                if label == "immediate-stop":
+                if immediate:
                     try:
                         traces = read_perf(stdout)
                     except OSError:
                         traces = []
-                    marks = next((trace["main"] for trace in reversed(traces)
+                    trace = next((trace for trace in reversed(traces)
                                   if trace["status"] in {"complete", "closed"}), {})
-                    timing = observe_immediate_stop(started, stopped, attempt["keys"], marks)
+                    timing = observe_immediate_stop(started, stopped, attempt["keys"], trace)
             finally:
                 if missing:
                     await main.eval("window.murmurMain.updateSetting('selectedDeviceId','default')")
+                if immediate:
+                    await main.eval("window.murmurMain.updateSetting('holdToTalk',false)")
         recovery = await recover(label)
         ok = (before == after and not attempt["insertions"] and delivered(recovery)
               and recovery["history_before_sha256"] == history_digest(before)
               and state["recording"] is not None)
         status = "PASS" if ok else "FAIL"
-        if label == "immediate-stop" and not timing["stop_in_window"]:
+        if immediate and not timing["stop_in_window"]:
             status = "OPEN"
         save(label, status, fault_insertions=len(attempt["insertions"]),
              recovery_insertions=recovery["insertion_count"], history_unchanged=before == after,
