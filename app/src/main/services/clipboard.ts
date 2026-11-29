@@ -56,7 +56,8 @@ function ensureSendInputScript(): string {
 }
 
 export type ClipboardCopyOutcome = { kind: 'copied' } | { kind: 'failed' };
-export type PasteSkipReason = 'no_target' | 'paste_unavailable' | 'clipboard_changed' | 'foreground_changed' | 'superseded' | 'expired';
+export type PasteSkipReason = 'no_target' | 'paste_unavailable' | 'clipboard_changed' | 'clipboard_sequence_unavailable'
+  | 'foreground_changed' | 'superseded' | 'expired';
 export type ClipboardPasteOutcome =
   | { kind: 'pasted' }
   | { kind: 'skipped_unsafe'; reason: PasteSkipReason; copied: boolean }
@@ -403,13 +404,18 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
         const helperChanged = () => pasteHelper.pasteConnectionGeneration !== helperGeneration || pasteHelper.pasteWarmup !== undefined;
         const baselineSequence = await pasteHelper.clipboardSequence().catch(() => null);
         if (isSuperseded()) return skip('superseded');
+        if (!isClipboardSequence(baselineSequence)) {
+          return skip('clipboard_sequence_unavailable', false, 'clipboard_sequence_unavailable');
+        }
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
-        if (!isClipboardSequence(baselineSequence)) return skip('clipboard_changed', false, 'clipboard_sequence_unavailable');
         const snapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
         if (isSuperseded()) return skip('superseded');
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
         const currentSequence = await pasteHelper.clipboardSequence().catch(() => null);
         if (isSuperseded()) return skip('superseded');
+        if (!isClipboardSequence(currentSequence)) {
+          return skip('clipboard_sequence_unavailable', false, 'clipboard_sequence_unavailable');
+        }
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
         if (currentSequence !== baselineSequence) return skip('clipboard_changed', false, 'clipboard_ownership_changed');
         baselineSnapshot = activePasteSequence?.ownedSequence === baselineSequence
@@ -447,6 +453,9 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       }
       if (isSuperseded()) return skip('superseded');
       const sequenceUnavailable = clipboardSequence === null;
+      if (sequenceUnavailable && options.restoreClipboard) {
+        log.warn('Skipped clipboard restoration because the post-write sequence was unavailable');
+      }
       if (!sequenceUnavailable) {
         await delay(PASTE_FOCUS_SETTLE_DELAY_MS);
         if (options.perfTraceId) perfTraceManager.mark(options.perfTraceId, 'pasteSettleCompletedAt');
@@ -464,7 +473,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
         return skip('clipboard_changed', false, 'clipboard_ownership_changed');
       }
       if (sequenceUnavailable) {
-        return skip('clipboard_changed', !options.restoreClipboard, 'clipboard_sequence_unavailable');
+        return skip('clipboard_changed', true, 'clipboard_sequence_unavailable');
       }
 
       let authorizationFailure: PastePreDispatchReason = 'paste_not_authorized';

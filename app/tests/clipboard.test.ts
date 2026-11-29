@@ -1785,6 +1785,57 @@ describe('persistent paste helper', () => {
     confidence: 1, audio_duration: 1, transcription_time: 0.5,
   } as const;
 
+  test('keeps History and preserves the clipboard if either baseline sequence is unavailable', async () => {
+    const paste = await readyPasteHelper();
+    const baseline = 'Synthetic baseline';
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': baseline })], baseline);
+    clipboardWriteText.mockClear();
+    sequenceRead.mockResolvedValueOnce(null).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
+    const saved = process.env.MURMUR_PERF_TRACE;
+    process.env.MURMUR_PERF_TRACE = '1';
+    try {
+      for (const stage of ['before baseline read', 'after baseline read']) {
+        const traceId = perfTraceManager.startTrace(stage)!.correlationId;
+        const save = mock(() => {});
+        const { delivery } = await processFinalTranscription(syntheticFinal, {
+          ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true, dictationMode: 'raw',
+        }, { save }, 'quick', 12345, traceId);
+
+        expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_sequence_unavailable', copied: false });
+        expect(save).toHaveBeenCalledTimes(1);
+        perfTraceManager.completeTrace(traceId);
+        const trace = perfTraceManager.getRecentTraces().find(trace => trace.correlationId === traceId);
+        expect(trace?.pastePreDispatchReason).toBe('clipboard_sequence_unavailable');
+      }
+      expect(types(paste)).toEqual(['ready']);
+      expect(clipboardWriteText).not.toHaveBeenCalled();
+      expect(clipboardText).toBe(baseline);
+    } finally {
+      perfTraceManager.clear();
+      if (saved === undefined) delete process.env.MURMUR_PERF_TRACE;
+      else process.env.MURMUR_PERF_TRACE = saved;
+    }
+  });
+
+  test('reports a copy when the sequence becomes unavailable only after a restore-enabled write', async () => {
+    const paste = await readyPasteHelper();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    clipboardWriteText.mockClear();
+    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
+    const save = mock(() => {});
+    const { delivery } = await processFinalTranscription(syntheticFinal, {
+      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true,
+      clipboardRestoreDelayMs: 1, dictationMode: 'raw',
+    }, { save }, 'quick', 12345);
+
+    expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: true });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(types(paste)).toEqual(['ready']);
+    await Bun.sleep(850);
+    expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text]]);
+    expect(clipboardText).toBe(syntheticFinal.text);
+  });
+
   test('keeps History and the copy when the captured target disappears before commit', async () => {
     const paste = await readyPasteHelper((request, helper) => {
       if (request.type === 'paste') helper.reply(request, 'prepared');

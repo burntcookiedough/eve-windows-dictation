@@ -436,9 +436,11 @@ one atomic write. An unreadable baseline aborts the paste before replacing it;
 when restoration is disabled, old payloads are not read for preservation.
 
 Eve samples the Windows clipboard sequence on both sides of the baseline read
-and skips the write if the sequence changed. A successful dictation write can
-still be restored after cancellation or foreground refusal. The delayed restore
-requires the post-write sequence and matching text, formats, and payload hashes.
+and skips the write if the sequence changed or is unavailable. A successful
+dictation write can still be restored after cancellation or foreground refusal.
+The delayed restore requires the post-write sequence and matching text, formats,
+and payload hashes. If the post-write sequence is unavailable, Eve skips paste
+and restoration and reports a copy when read-back confirms the dictation.
 Electron does not provide a compare-and-swap for the final check and write.
 Native format round trips and actual editor insertion still require isolated
 Windows product validation. Clipboard contents are retained only in memory.
