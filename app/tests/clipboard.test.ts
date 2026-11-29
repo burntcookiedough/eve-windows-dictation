@@ -1299,6 +1299,52 @@ describe('persistent paste helper', () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
+  test('the first hotkey waits for a warming helper and pastes into its keydown target once', async () => {
+    const paste = nextHelper();
+    const readyRequest = Promise.withResolvers<HelperRequest>();
+    const snapshot = nextHelper((request, helper) => {
+      if (request.type === 'ready') readyRequest.resolve(request);
+      if (request.type === 'foreground') helper.reply(request, 'foreground', { handle: 23456 });
+    });
+
+    const warming = pasteHelper.warmUp();
+    const target = pasteHelper.foreground(KEYDOWN_TICK);
+    snapshot.reply(await readyRequest.promise, 'ready');
+    await warming;
+    const result = await processFinalTranscription({
+      frame: 'text', type: 'final', text: 'First synthetic dictation',
+      confidence: 1, audio_duration: 1, transcription_time: 0.5,
+    }, { ...DEFAULT_SETTINGS, autoPaste: true }, null, 'quick', target);
+
+    expect(result.delivery).toEqual({ kind: 'pasted' });
+    expect(snapshot.requests.at(-1)).toMatchObject({ type: 'foreground', keydownTick: KEYDOWN_TICK });
+    expect(paste.requests.map(({ type }) => type)).toEqual(['ready', 'paste', 'commit']);
+    expect(paste.requests[1]?.targetWindowHandle).toBe(23456);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  test('recovers a failed startup snapshot helper before the first hotkey', async () => {
+    nextHelper();
+    const failed = nextHelper(() => {});
+    const replacement = nextHelper();
+    const helper = new PersistentPasteHelper();
+    const ready = Promise.withResolvers<void>();
+    helper.onReadinessChange(readiness => {
+      if (readiness === 'ready') ready.resolve();
+    });
+    try {
+      const startup = helper.warmUp();
+      failed.crash();
+      await expect(startup).rejects.toThrow();
+      await Promise.race([ready.promise, Bun.sleep(1500)]);
+      expect(helper.readiness()).toBe('ready');
+      expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ handle: 12345 });
+      expect(replacement.requests.map(({ type }) => type)).toEqual(['ready', 'foreground']);
+    } finally {
+      helper.shutdown();
+    }
+  });
+
   for (const operation of ['commit', 'sequence'] as const) {
     test(`captures the hotkey window while the paste helper waits for ${operation}`, async () => {
       const pending = Promise.withResolvers<HelperRequest>();
@@ -1343,15 +1389,32 @@ describe('persistent paste helper', () => {
     });
   }
 
-  test('reports absent, warming, busy, and missing-window snapshots without queuing another sample', async () => {
+  test('starts missing helpers but rejects the original keydown if its tracker was installed later', async () => {
+    nextHelper();
+    const snapshot = nextHelper((request, helper) => {
+      if (request.type === 'ready') return;
+      helper.reply(request, 'rejected', { reason: 'tracker_unready' });
+    });
+    const helper = new PersistentPasteHelper();
+    try {
+      const target = helper.foreground(KEYDOWN_TICK);
+      expect(types(snapshot)).toEqual(['ready']);
+      snapshot.reply(snapshot.requests[0]!, 'ready');
+      expect(await target).toEqual({ reason: 'tracker_unready' });
+      expect(snapshot.requests[1]).toMatchObject({ type: 'foreground', keydownTick: KEYDOWN_TICK });
+    } finally {
+      helper.shutdown();
+    }
+  });
+
+  test('reports busy and missing-window snapshots without queuing another sample', async () => {
     nextHelper();
     const snapshot = nextHelper(() => {});
     const helper = new PersistentPasteHelper();
     try {
-      expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'helper_absent' });
-      expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'helper_unready' });
-      expect(snapshot.requests.map(({ type }) => type)).toEqual(['ready']);
+      const warming = helper.warmUp();
       snapshot.reply(snapshot.requests[0]!, 'ready');
+      await warming;
       const sampling = helper.foreground(KEYDOWN_TICK);
       expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'helper_busy' });
       snapshot.reply(snapshot.requests[1]!, 'foreground', { handle: 0 });
@@ -1644,12 +1707,13 @@ describe('persistent paste helper', () => {
     expect(snapshot.kill).toHaveBeenCalledTimes(1);
   });
 
-  test('a hotkey before the replacement snapshot helper is ready falls back without sampling', async () => {
+  test('a replacement snapshot helper still verifies the original keydown before returning a target', async () => {
     nextHelper();
     const snapshot = nextHelper();
     let readyRequest: HelperRequest | undefined;
     const replacement = nextHelper((request, helper) => {
       if (request.type === 'ready') readyRequest = request;
+      else if (request.keydownTick === KEYDOWN_TICK) helper.reply(request, 'rejected', { reason: 'tracker_unready' });
       else helper.reply(request, 'foreground', { handle: 23456 });
     });
     const helper = new PersistentPasteHelper();
@@ -1657,10 +1721,10 @@ describe('persistent paste helper', () => {
       await helper.warmUp();
       snapshot.crash();
       expect(types(replacement)).toEqual(['ready']);
-      expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'helper_unready' });
+      const target = helper.foreground(KEYDOWN_TICK);
       expect(types(replacement)).toEqual(['ready']);
       replacement.reply(readyRequest!, 'ready');
-      await settle();
+      expect(await target).toEqual({ reason: 'tracker_unready' });
       expect(await helper.foreground(KEYDOWN_TICK + 1)).toEqual({ handle: 23456 });
       expect(replacement.requests.at(-1)).toMatchObject({ type: 'foreground', keydownTick: KEYDOWN_TICK + 1 });
     } finally {
@@ -1920,6 +1984,7 @@ describe('persistent paste helper', () => {
       expect(helper.readiness()).toBe('degraded');
       expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'helper_unready' });
       expect(types(snapshot)).toEqual(['ready']);
+      expect(snapshot.kill).not.toHaveBeenCalled();
       snapshot.reply(snapshotReady!, 'ready');
       await settle();
       expect(helper.readiness()).toBe('ready');
@@ -1929,14 +1994,16 @@ describe('persistent paste helper', () => {
     }
   });
 
-  test('a helper that exits before ready degrades readiness at once', async () => {
+  test('a helper that exits before ready can retry during the readiness window', async () => {
     nextHelper();
     const snapshot = nextHelper(() => {});
-    const helper = new PersistentPasteHelper(10_000);
+    const helper = new PersistentPasteHelper(50);
     try {
       const warming = helper.warmUp();
       snapshot.crash();
       await expect(warming).rejects.toThrow();
+      expect(helper.readiness()).toBe('warming');
+      await Bun.sleep(100);
       expect(helper.readiness()).toBe('degraded');
     } finally {
       helper.shutdown();

@@ -54,7 +54,7 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         skipped["paste_helper_request_observed"] = True
         self.assertEqual(smoke_delivery_issue(skipped, True), "warmup-editor-insertion-unobserved")
 
-    async def test_only_legacy_smoke_can_pass_on_relaunch_after_a_skipped_first_paste(self):
+    async def test_new_candidate_requires_first_paste_in_smoke_and_full_runs(self):
         final = {"final_count": 1, "empty": False, "history_correct": True}
         skipped = {**final, "failed": True, "insertion_count": 0, "insert_matches_final": False,
                    "delivery": "paste_skipped", "paste_helper_request_observed": False}
@@ -66,9 +66,17 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             return skipped if label == "warmup" else delivered
 
         observer = AsyncMock(side_effect=observe)
-        with self.assertRaisesRegex(FixtureUnavailable, "warmup-paste-skipped-before-helper"):
-            await self.run_stub(smoke=True, candidate_commit=NEW_CANDIDATE_COMMIT, warmup=observer)
-        observer.assert_awaited_once()
+        for smoke in (True, False):
+            with self.subTest(smoke=smoke):
+                observer.reset_mock()
+                fallback = AsyncMock()
+                capture = AsyncMock(return_value=({"output_observed": True}, {}))
+                with self.assertRaisesRegex(FixtureUnavailable, "warmup-paste-skipped-before-helper"):
+                    await self.run_stub(smoke=smoke, candidate_commit=NEW_CANDIDATE_COMMIT,
+                                        warmup=observer, fallback=fallback, capture=capture)
+                observer.assert_awaited_once()
+                fallback.assert_not_awaited()
+                capture.assert_not_awaited()
 
         observer.reset_mock()
         evidence = await self.run_stub(smoke=True, warmup=observer)
@@ -140,9 +148,10 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                       patch.object(hosted, "read_perf", return_value=[ready, completed, decoy]),
                       patch.object(hosted, "detect_paste_diagnostics", return_value={})):
                     record, _ = await hosted.capture(main, SimpleNamespace(pid=os.getpid()), desktop,
-                                                     Path("trial.out.log"), clip)
+                                                     Path("trial.out.log"), clip, app_ready_at=-0.35)
                 self.assertEqual(record["paste_pre_dispatch_reason"], expected)
                 self.assertFalse(record["paste_helper_request_observed"])
+                self.assertAlmostEqual(record["app_ready_to_first_hotkey_ms"], 350)
 
     def test_app_ready_waits_for_settled_auto_paste(self):
         owner = {"pid": 10, "port": 20}

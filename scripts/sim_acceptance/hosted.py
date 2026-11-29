@@ -409,6 +409,9 @@ def detect_paste_diagnostics(*logs):
         "target_focus_refused": "Could not focus target window before paste",
         "target_invalid": "Target window no longer exists before paste",
         "target_not_foreground": "Target window is not foreground before paste",
+        "snapshot_startup_failure": 'Paste helper failed during startup channel="snapshot"',
+        "snapshot_startup_exit": 'channel="snapshot" reason="Paste helper exited"',
+        "snapshot_startup_timeout": 'channel="snapshot" reason="Paste helper request timed out"',
     }
     text = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in logs)
     return {name: text.count(marker) for name, marker in signatures.items() if marker in text}
@@ -440,7 +443,7 @@ async def overlay_observer(main, install):
 
 
 async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_trace=True, audit=None,
-                  server_pid=None):
+                  server_pid=None, app_ready_at=None):
     before = await history(main)
     if time_idle:
         idle = await idle_resources(process.pid, server_pid)
@@ -557,6 +560,8 @@ async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_
         )
         if audit is not None:
             audit.observe(clip, hypothesis, record)
+        if app_ready_at is not None:
+            record["app_ready_to_first_hotkey_ms"] = (trigger - app_ready_at) * 1000
         ended = time.perf_counter()
     if sampler:
         idle.update(sampler.long(start, observed_stop, ended))
@@ -980,6 +985,7 @@ async def hosted_replay(root, install, clips, evidence, output, audit):
 async def observe_warmup(root, install, desktop, clip, evidence, output, label, control_key):
     async with app_session(root, install, clip, candidate_commit=evidence["candidate"]["commit"],
                            label=label) as (main, process, _, log, _):
+        app_ready_at = time.perf_counter()
         await desktop.send("reset")
         probe = await desktop.send("probe-paste")
         await asyncio.sleep(.3)
@@ -989,7 +995,7 @@ async def observe_warmup(root, install, desktop, clip, evidence, output, label, 
             and text_hash(control["text"]) == text_hash("EVE QA CLIPBOARD SEED")
         )
         write_evidence(output, evidence)
-        record, _ = await capture(main, process, desktop, log, clip)
+        record, _ = await capture(main, process, desktop, log, clip, app_ready_at=app_ready_at)
         return record
 
 
@@ -1018,6 +1024,7 @@ async def run(args):
     root, install = args.root.resolve(), args.install.resolve()
     candidate = args.candidate
     candidate_commit = candidate["commit"]
+    require_warmup_delivery = args.smoke or candidate_commit != LEGACY_PASTE_READINESS_COMMIT
     runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
     if (root == runner_temp or not root.is_relative_to(runner_temp)
             or install == root or not install.is_relative_to(root)):
@@ -1059,7 +1066,7 @@ async def run(args):
             evidence["warmup"] = warmup
             write_evidence(args.output, evidence)
             validate_warmup_capture(warmup)
-            if args.smoke:
+            if require_warmup_delivery:
                 issue = smoke_delivery_issue(warmup, evidence[native_control])
                 if (candidate_commit == LEGACY_PASTE_READINESS_COMMIT
                         and issue == "warmup-paste-skipped-before-helper"):
@@ -1085,7 +1092,7 @@ async def run(args):
             reason = fixture_reason(error)
             evidence["app_fixture_gap"] = reason
             write_evidence(args.output, evidence)
-            if args.smoke:
+            if require_warmup_delivery:
                 raise
             print(f"Packaged editor fixture unavailable [{reason}]. Running bundled replay.", flush=True)
             await hosted_replay(root, install, clips, evidence, args.output, audit)

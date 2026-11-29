@@ -284,8 +284,7 @@ async function startRecording(
   );
   transcriptionService = service;
   let serviceCapture: CaptureSession | null = null;
-  // A session that started while the helpers warmed keeps its copy and History
-  // fallback; say so instead of implying that paste is available.
+  // A session without a verified target keeps its copy and History fallback.
   void pasteTarget?.then(snapshot => {
     if (transcriptionService === service && isPasteWarmingUp(snapshot) && overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.webContents.send(IPC_CHANNELS.STATE_WARNING, { code: 'paste_warming_up', message: 'Paste warming up' });
@@ -641,8 +640,8 @@ function setupDisplayChangeHandlers() {
 
 async function startApplication(): Promise<void> {
   log.info('Eve starting');
-  // The helpers warm in the background and never gate the hotkeys. A dictation
-  // that starts before they are ready keeps its copy and History fallback.
+  // Start the foreground tracker before registering hotkeys. Dictation can
+  // capture audio while the helpers finish warming.
   pasteHelper.setAutoPaste(autoPasteEnabled);
   onAutoPasteChange(enabled => pasteHelper.setAutoPaste(enabled));
 
