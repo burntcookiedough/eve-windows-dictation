@@ -1337,7 +1337,7 @@ export class ServerManager {
 
       if (!stoppedGracefully) {
         // Force kill if graceful shutdown failed
-        log.info('Force killing server process');
+        log.warn('Server did not exit within the shutdown grace period; force killing it', { graceMs });
 
         if (child) {
           try { child.kill('SIGTERM'); } catch {}

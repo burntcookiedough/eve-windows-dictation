@@ -106,7 +106,7 @@ test('no renderer or a destroyed window does not block ordinary quit', () => {
   expect(destroyed.fire()).toBeFalse();
 });
 
-function probeMainShutdown(cleanup: () => Promise<unknown>) {
+function probeMainShutdown(cleanup: () => Promise<unknown>, overrides: Record<string, unknown> = {}) {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const listener = source.statements.find(node => node.getText(source).startsWith("app.on('will-quit'"));
   const script = ts.transpileModule(listener!.getText(source), {
@@ -126,6 +126,7 @@ function probeMainShutdown(cleanup: () => Promise<unknown>) {
     historyService: { close: () => events.push('history') },
     serverManager: { cleanup: async () => { events.push('server'); await cleanup(); } },
     log: { error: () => events.push('error') },
+    ...overrides,
   };
   runInNewContext(script, context);
   return { events, fire: () => quit({ preventDefault: () => events.push('preventDefault') }) };
@@ -135,6 +136,7 @@ test('main abandons unfinished transcription before closing History and stopping
   let finishCleanup!: () => void;
   const p = probeMainShutdown(() => new Promise(resolve => { finishCleanup = resolve; }));
   const quitting = p.fire();
+  await settle();
   expect(p.events).toEqual(['preventDefault', 'helper', 'capture', 'abort detached', 'history', 'server']);
   await p.fire();
   finishCleanup();
@@ -146,6 +148,14 @@ test('main exits if server cleanup rejects', async () => {
   const p = probeMainShutdown(() => Promise.reject(new Error('synthetic cleanup failure')));
   await p.fire();
   expect(p.events.slice(-3)).toEqual(['server', 'error', 'exit']);
+});
+
+test('a failing early quit step still closes History and stops the server', async () => {
+  const p = probeMainShutdown(async () => {}, {
+    suspendClipboardPaste: () => { throw new Error('synthetic helper failure'); },
+  });
+  await p.fire();
+  expect(p.events).toEqual(['preventDefault', 'error', 'capture', 'abort detached', 'history', 'server', 'exit']);
 });
 
 test('an accepted final still reaches the History pipeline if the overlay has closed', async () => {

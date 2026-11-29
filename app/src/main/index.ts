@@ -785,19 +785,27 @@ app.on('will-quit', async (event) => {
   if (quitCleanupStarted) return;
   quitCleanupStarted = true;
 
+  // Each step runs even if an earlier one throws, so a failure cannot leave
+  // History open or the server running after Eve exits.
+  const step = async (name: string, run: () => void | Promise<void>): Promise<void> => {
+    try {
+      await run();
+    } catch (error) {
+      log.error('Application shutdown step failed', { step: name, error: error as Error });
+    }
+  };
+
   try {
-    suspendClipboardPaste();
+    await step('suspend clipboard paste', () => suspendClipboardPaste());
     // A received final is saved synchronously before clipboard delivery. Detach
     // the session before aborting so its close callback cannot restart capture.
     const service = transcriptionService;
     transcriptionService = null;
-    captureSession?.close();
+    await step('close capture', () => captureSession?.close());
     captureSession = null;
-    service?.abort('Application is quitting.');
-    historyService?.close();
-    await serverManager?.cleanup();
-  } catch (error) {
-    log.error('Application shutdown failed', { error: error as Error });
+    await step('abort transcription', () => service?.abort('Application is quitting.'));
+    await step('close history', () => historyService?.close());
+    await step('stop server', () => serverManager?.cleanup());
   } finally {
     app.exit(0);
   }
