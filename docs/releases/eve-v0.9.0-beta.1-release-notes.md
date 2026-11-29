@@ -31,6 +31,12 @@ Hosted tests upgraded from an earlier alpha to this exact installer and kept
 settings and History. A direct upgrade from alpha.9 and GPU pack reuse have not
 been tested on this build yet.
 
+**Update, 2026-11-29:** After publication, one alpha.9 install with the NVIDIA GPU
+pack was upgraded to this installer. Settings and History carried over, and Eve
+used the existing GPU pack on CUDA without downloading it or the model again.
+This covers one machine. Broader GPU pack tests (fresh install, interruption,
+repair, removal, and CPU fallback) are still pending.
+
 ## Unsigned beta: Windows SmartScreen
 
 The installer is unsigned. Windows SmartScreen may show “Windows protected your PC”
