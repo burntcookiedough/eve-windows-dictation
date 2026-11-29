@@ -496,7 +496,12 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
         }
         const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot).catch(() => null);
         if (isSuperseded()) return skip('superseded');
-        return skip('foreground_changed', currentSnapshot?.signature === clipboardOwnershipSignature, 'native_foreground_changed');
+        // With restore enabled, the finally block brings the previous clipboard
+        // back, so the dictation does not stay on the clipboard. Report it as
+        // saved (History only), not copied.
+        const restorePending = Boolean(sequence) && activePasteSequence === sequence;
+        const stillCopied = currentSnapshot?.signature === clipboardOwnershipSignature && !restorePending;
+        return skip('foreground_changed', stillCopied, 'native_foreground_changed');
       }
       if (!dispatchAttempted) report(failureReason);
       log.error('Could not complete clipboard paste');

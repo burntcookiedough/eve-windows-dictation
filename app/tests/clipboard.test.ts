@@ -1836,7 +1836,8 @@ describe('persistent paste helper', () => {
         pending.resolve(syntheticFinal.text);
       }
       expect(await delivery).toEqual(stage === 'foreground refusal'
-        ? { kind: 'skipped_unsafe', reason: 'foreground_changed', copied: true }
+        // The restore brings the baseline back, so the dictation is not left copied.
+        ? { kind: 'skipped_unsafe', reason: 'foreground_changed', copied: false }
         : { kind: 'skipped_unsafe', reason: 'superseded', copied: false });
       expect(paste.requests.filter(request => request.type === 'commit')).toHaveLength(stage === 'foreground refusal' ? 1 : 0);
       expect(execFile).not.toHaveBeenCalled();
