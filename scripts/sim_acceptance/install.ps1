@@ -74,7 +74,8 @@ try {
         $tag = $ReleaseTag
         $identity.release_tag = $tag
     } else {
-        $tag = 'v0.9.0-beta.1'
+        $version = (Get-Content -LiteralPath (Join-Path $repo 'app/package.json') -Raw | ConvertFrom-Json).version
+        $tag = "v$version"
         $pins = @{
             RetainedDir = $bundle; Source = 'retained'; CandidateId = $ArtifactId
             CandidateCommit = $commit; CandidateTag = $tag; ExpectedManifestSha256 = $digest
@@ -103,4 +104,5 @@ Assert-InstalledPayload -InstallDir $install -ManifestPath $manifest
 $identity = $identity | ConvertTo-Json -Compress
 "root=$root" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
 "install=$install" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+"version=$($tag.Substring(1))" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
 "identity=$identity" | Add-Content -LiteralPath $env:GITHUB_OUTPUT

@@ -259,7 +259,7 @@ async def idle_resources(process, server_identity: ProcessIdentity | None = None
     return samples.idle(started, ended)
 
 
-async def wait_health(port, device, model, timeout):
+async def wait_health(port, device, model, timeout, *, expected_version):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         try:
@@ -268,7 +268,7 @@ async def wait_health(port, device, model, timeout):
             health = {}
         runtime = health.get("runtime", {})
         engine = health.get("engine", {})
-        if (health.get("status") == "healthy" and health.get("version") == "0.9.0-beta.1"
+        if (health.get("status") == "healthy" and health.get("version") == expected_version
                 and engine.get("status") == "ready" and runtime.get("effective_device") == device
                 and (engine.get("info") or {}).get("model") == model
                 and health.get("active_sessions") == 0):
@@ -375,8 +375,8 @@ def gpu_owner(args):
     return owner, process
 
 
-async def observe_gpu(args, candidate, owner, process, output, audit_path):
-    health = await wait_health(owner["port"], "cuda", "large-v3-turbo", 1800)
+async def observe_gpu(args, candidate, owner, process, output, audit_path, *, expected_version):
+    health = await wait_health(owner["port"], "cuda", "large-v3-turbo", 1800, expected_version=expected_version)
     if not await asyncio.to_thread(has_loopback_listener, process, owner["port"]):
         raise ValueError("GPU server no longer owns the specified loopback listener")
     if health["runtime"].get("pack_id"):
@@ -426,13 +426,15 @@ async def watch_gpu_child(launcher, process):
 async def run_gpu(args, *, candidate=None):
     if candidate is None:
         owner, process = await asyncio.to_thread(gpu_owner, args)
-        await observe_gpu(args, ORIGINAL_RETAINED_CANDIDATE, owner, process, args.output, args.entity_audit)
+        await observe_gpu(args, ORIGINAL_RETAINED_CANDIDATE, owner, process, args.output, args.entity_audit,
+                          expected_version="0.9.0-beta.1")
         return
     if args.pid_file is not None:
         raise ValueError("--candidate launches its own server and cannot use --pid-file")
 
     source = args.source.resolve()
     verify_candidate_source(source, candidate["commit"])
+    expected_version = json.loads((source / "app/package.json").read_text(encoding="utf-8"))["version"]
     server = (source / "server").resolve()
     entry_point = (server / "src/main.py").resolve()
     if not server.is_relative_to(source) or not entry_point.is_relative_to(server) or not entry_point.is_file():
@@ -459,7 +461,10 @@ async def run_gpu(args, *, candidate=None):
               launch_owned_process([str(python), "-B", str(entry_point)], cwd=server, env=env, stdout=log) as launcher):
             owner, process = await wait_for_gpu_child(launcher, pid_file)
             audit_path = scratch / "audit.json" if args.entity_audit else None
-            replay_task = asyncio.create_task(observe_gpu(args, candidate, owner, process, scratch / "evidence.json", audit_path))
+            replay_task = asyncio.create_task(observe_gpu(
+                args, candidate, owner, process, scratch / "evidence.json", audit_path,
+                expected_version=expected_version,
+            ))
             watch_task = asyncio.create_task(watch_gpu_child(launcher, process))
             try:
                 done, _ = await asyncio.wait((replay_task, watch_task), return_when=asyncio.FIRST_COMPLETED)

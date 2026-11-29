@@ -407,8 +407,9 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
     candidate_source = (f"published release `{expected_candidate['release_tag']}`"
                         if "release_tag" in expected_candidate
                         else f"retained run {expected_candidate['run_id']}, artifact {expected_candidate['artifact_id']}")
+    title = f"Eve {expected_candidate['release_tag'][1:]}" if "release_tag" in expected_candidate else "Eve candidate"
     out = [
-        "# Eve 0.9.0-beta.1 simulated acceptance", "",
+        f"# {title} simulated acceptance", "",
         f"**{statuses['PASS']} pass · {statuses['FAIL']} fail · {statuses['OPEN']} open**", "",
         (f"Candidate commit `{expected_candidate['commit']}`, {candidate_source}. "
          f"Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
