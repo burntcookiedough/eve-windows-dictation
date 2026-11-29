@@ -33,16 +33,21 @@ work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
 `-beta.N`, or `-rc.N`, with digits in every numeric component.
 
 - `git tag -a <tag> <40-hex-commit> -m <message>` creates an annotated tag. The
-  `-m <message>` pair may also precede the commit SHA.
+  `-m <message>` pair may also precede the commit SHA, and the SHA must name a
+  commit.
 - `git push origin refs/tags/<tag>` pushes one full tag ref. The local tag must
-  be annotated. `push.followTags` and `remote.origin.mirror` must be unset or
-  false, and `remote.origin.push` must be unset. Force, deletion, wildcard,
+  already exist and be annotated, so create it in an earlier command.
+  `push.followTags` and `remote.origin.mirror` must be unset or false, and
+  `remote.origin.push` must be unset. The push must not follow a `git config`
+  or `git remote` write in the same command. Force, deletion, wildcard,
   short-name, and mixed branch/tag pushes remain blocked. Push a branch named
   like a tag by its `refs/heads/` name.
-- `gh release create <tag> ... --draft --verify-tag` (or the `gh release new`
-  alias) creates a draft release for a tag that already exists on GitHub.
-  `--target` is allowed only with a 40-hex commit, which `release.yml` requires
-  as the draft target. `-d` works as `--draft`. A later `--draft=false`,
+- `gh release create <tag> --draft --verify-tag --target <40-hex-commit> ...`
+  (or the `gh release new` alias) creates a draft release for a tag that already
+  exists on GitHub. `release.yml` requires `--target` to be the commit the tag
+  points to: without it the draft targets the default branch, and the
+  `verify-draft` and publish checks reject it. The guard allows `--target` only
+  with a 40-hex commit. `-d` works as `--draft`. A later `--draft=false`,
   `--verify-tag=false`, combined short flags such as `-dp`, or other variants
   block the command.
 - `gh release upload <tag> <files...>` adds assets without `--clobber`, only
@@ -50,8 +55,9 @@ work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
   blocks the upload.
 
 Release commands always target the current checkout: `--repo`, `-R`, and
-`GH_REPO` are blocked. They must also run without an earlier directory or branch
-change, or a `GIT_*`, `GH_*`, or `env:` variable change, in the same command.
+`GH_REPO` are blocked, and Git release commands take no `-C`, `--git-dir`, or
+`--work-tree`. They must also run without an earlier directory or branch change,
+or an environment variable assignment, in the same command.
 Arguments must be literal words: no variables, command substitution, splatting,
 unquoted globs, or `cmd /c` wrappers. Backslashes, backticks, and curly quotes
 are blocked even inside quotes, so write paths with forward slashes. Quote

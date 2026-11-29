@@ -13,18 +13,20 @@ const environmentMessage = 'Run release commands without changing Git or GitHub 
 // Bash and PowerShell quote differently, for example `\"` and curly quotes, so every
 // command is checked under both rules. Comments start only after whitespace or `;&|`.
 const quotes = { single: "'‘’‚‛", double: '"“”„' };
+// GitHub CLI endpoint placeholders stay inside their word, so `gh api` can parse them.
+const placeholder = '\\{(?:owner|repo|branch)\\}';
 const grammars = {
   bash: {
     separator: '[\\n;&|(){}`]',
     comment: '(?<![^\\s;&|])#[^\\r\\n]*',
-    part: `'[^']*'|"(?:\\\\[\\s\\S]|[^"\\\\])*"|\\\\[\\s\\S]|[^\\s;&|(){}'"\`\\\\]`,
+    part: `${placeholder}|'[^']*'|"(?:\\\\[\\s\\S]|[^"\\\\])*"|\\\\[\\s\\S]|[^\\s;&|(){}'"\`\\\\]`,
     clean: /'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g,
     unquote: (single, double, escaped) => single ?? escaped ?? double.replace(/\\([\\"$`\n])/g, '$1'),
   },
   pwsh: {
     separator: '[\\n;&|(){}]',
     comment: `(?<![^\\s;&|])(?:<#[\\s\\S]*?#>|#[^\\r\\n]*)`,
-    part: `[${quotes.single}](?:[${quotes.single}]{2}|[^${quotes.single}])*[${quotes.single}]`
+    part: `${placeholder}|[${quotes.single}](?:[${quotes.single}]{2}|[^${quotes.single}])*[${quotes.single}]`
       + `|[${quotes.double}](?:\`[\\s\\S]|[${quotes.double}]{2}|[^${quotes.double}\`])*[${quotes.double}]`
       + `|\`[\\s\\S]|[^\\s;&|(){}\`${quotes.single}${quotes.double}]`,
     clean: new RegExp(`[${quotes.single}]((?:[${quotes.single}]{2}|[^${quotes.single}])*)[${quotes.single}]`
@@ -73,9 +75,11 @@ function isLiteralWord(raw) {
 
 // An allowlisted release command must be plain: outside cmd.exe, which ignores single
 // quotes; after no directory, branch, or environment change in the same command; not
-// continued by a subexpression; and built from literal words.
+// selecting another repository itself; not continued by a subexpression; and built from
+// literal words.
 function isPlainReleaseCommand(words, context, changedBefore) {
   return !context.cmd && !changedBefore && !context.environment
+    && !words.some((word) => /^(?:-C|--git-dir|--work-tree)(?:=|$)/.test(word))
     && !['(', '{'].includes(words.terminator) && words.raw.every(isLiteralWord);
 }
 
@@ -361,11 +365,14 @@ function blockedOperation(words, cwd, context) {
     || (operation === 'checkout' && operands[0] !== '--')) {
     context.changed = true;
   }
-  if (operation === 'tag' && !isTagListing(operands)
-    && !(isPlainReleaseCommand(words, context, changedBefore) && isAnnotatedReleaseTag(operands))) {
-    return 'Git tag changes require git tag -a <release-tag> <40-hex-commit> -m <message>.';
+  // The hook reads Git config before the shell runs, so an earlier config write in the
+  // same command makes that read stale. Only explicit reads leave config unchanged.
+  if ((operation === 'config' && !operands.some((arg) => /^--get/.test(arg)
+      || ['-l', '--list', 'get', 'list'].includes(arg)))
+    || (operation === 'remote' && operands.length
+      && !['-v', '--verbose', 'show', 'get-url'].includes(operands[0]))) {
+    context.configChanged = true;
   }
-  if (operation !== 'push' && operation !== 'reset') return;
 
   const runGit = (...args) => spawnSync(program, [...globalArgs, ...args], {
     cwd,
@@ -377,6 +384,17 @@ function blockedOperation(words, cwd, context) {
     const result = runGit(...args);
     return result.status === 0 ? result.stdout.trim() : '';
   };
+
+  if (operation === 'tag' && !isTagListing(operands)) {
+    // A blob or tree ID also has 40 hex digits; a release tag must point at a commit.
+    const target = operands.find((arg, index) => fullSha.test(arg) && operands[index - 1] !== '-m');
+    if (!isPlainReleaseCommand(words, context, changedBefore) || !isAnnotatedReleaseTag(operands)
+      || readRef('cat-file', '-t', target) !== 'commit') {
+      return 'Git tag changes require git tag -a <release-tag> <40-hex-commit> -m <message>.';
+    }
+    return;
+  }
+  if (operation !== 'push' && operation !== 'reset') return;
 
   if (operation === 'push') {
     if (operands.some((arg) => /^--force(-|$)/.test(arg) || /^-[^-]*f/.test(arg) || arg.startsWith('+'))) {
@@ -392,6 +410,9 @@ function blockedOperation(words, cwd, context) {
         return 'Run git push as its own command after changing branches or directories.';
       }
       if (context.environment) return environmentMessage;
+      if (context.configChanged) {
+        return 'Run the release tag push as its own command after changing Git config.';
+      }
       if (!isPlainReleaseCommand(words, context, changedBefore)) return tagPushMessage;
       const unsetOrFalse = (key) => {
         const result = runGit('config', '--type=bool', '--get', key);
@@ -470,11 +491,11 @@ function blockedOperation(words, cwd, context) {
   }
 }
 
-// Git and GitHub CLI variables, PowerShell's env: drive, .NET environment calls, and
-// commands that set or load variables all count as environment changes.
-const environmentWord = /(?:^|\W)(?:GIT|GH)_\w|(?:^|\W)env:|\[environment\]/i;
+// Inline assignments, PowerShell's env: drive, .NET environment calls, and commands that
+// set or load variables all count as environment changes.
+const environmentProgram = /^(?:\$\{?)?env:|^\[environment\]/i;
 const environmentCommands = ['export', 'declare', 'typeset', 'readonly', 'local', 'set', 'setx', 'unset',
-  'source', '.', 'set-item', 'si', 'new-item', 'ni'];
+  'source', '.', 'set-item', 'si', 'new-item', 'ni', 'remove-item', 'clear-item'];
 
 function findBlockedOperation(command, cwd, context) {
   for (const tokens of shellCommands(command, context.mode)) {
@@ -489,8 +510,10 @@ function findBlockedOperation(command, cwd, context) {
       raw: tokens.raw.slice(start),
       terminator: tokens.terminator,
     });
-    if (tokens.some((token) => environmentWord.test(token))
-      || (words.length && environmentCommands.includes(commandName(words[0])))) {
+    // Only assignment positions count, so note text that mentions GIT_DIR does not.
+    if (tokens.slice(0, start).some((token) => /^[A-Za-z_]\w*=/.test(token))
+      || (words.length && (environmentCommands.includes(commandName(words[0]))
+        || environmentProgram.test(words[0])))) {
       context.environment = true;
     }
     if (!words.length) continue;

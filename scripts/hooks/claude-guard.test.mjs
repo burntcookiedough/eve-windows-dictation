@@ -21,6 +21,13 @@ console.log(state);
 `);
 after(() => rmSync(ghStubDir, { recursive: true, force: true }));
 
+// Fixture commands and the hook's own Git probes ignore the developer's global and
+// system Git config, such as a global push.followTags=true.
+const emptyGitConfig = join(ghStubDir, 'empty.gitconfig');
+writeFileSync(emptyGitConfig, '');
+process.env.GIT_CONFIG_GLOBAL = emptyGitConfig;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
 function runGuard(cwd, command) {
   return spawnSync(process.execPath, [guard], {
     input: JSON.stringify({ cwd, tool_input: { command } }),
@@ -231,25 +238,29 @@ test('blocks protected operations and allows topic-branch work', () => {
   }
 });
 
-const sha = '0123456789abcdef0123456789abcdef01234567';
+let sha;
+let blob;
 let repo;
 
-// A repository with annotated release tags, a lightweight release-shaped tag, and a
-// branch named like a release tag. The hook never sees these fixture commands.
+// A repository with annotated release tags, a lightweight release-shaped tag, a branch
+// named like a release tag, and a blob. The hook never sees these fixture commands.
 before(() => {
   repo = mkdtempSync(join(tmpdir(), 'eve-claude-guard-release-'));
-  const git = (...args) => {
+  const git = (args, input) => {
     const result = spawnSync('git', ['-c', 'user.name=Guard Test', '-c', 'user.email=guard@example.invalid',
-      '-c', 'commit.gpgsign=false', '-c', 'tag.gpgSign=false', ...args], { cwd: repo, encoding: 'utf8' });
+      '-c', 'commit.gpgsign=false', '-c', 'tag.gpgSign=false', ...args], { cwd: repo, encoding: 'utf8', input });
     assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
   };
-  git('init', '--initial-branch=topic/check', '.');
-  git('commit', '--allow-empty', '-m', 'Guard fixture');
+  git(['init', '--initial-branch=topic/check', '.']);
+  git(['commit', '--allow-empty', '-m', 'Guard fixture']);
+  sha = git(['rev-parse', 'HEAD']);
+  blob = git(['hash-object', '-w', '--stdin'], 'not a commit\n');
   for (const tag of ['v1.2.3', 'v1.2.3-alpha.4', 'v1.2.3-beta.2', 'v1.2.3-rc.1']) {
-    git('tag', '-a', tag, '-m', `Eve ${tag}`);
+    git(['tag', '-a', tag, '-m', `Eve ${tag}`]);
   }
-  git('tag', 'v1.2.4');
-  git('branch', 'v9.9.9');
+  git(['tag', 'v1.2.4']);
+  git(['branch', 'v9.9.9']);
 });
 
 after(() => rmSync(repo, { recursive: true, force: true }));
@@ -276,7 +287,8 @@ test('allows annotated release tags with a full SHA and an explicit message', ()
   expectAllowed([
     `git tag -a v1.2.3 ${sha} -m release`,
     `git tag -a v1.2.3-alpha.4 -m "Eve alpha release" ${sha}`,
-    `git -C "C:/source/Eve worktree" tag -a "v1.2.3-beta.2" "${sha.toUpperCase()}" -m "Eve beta"`,
+    `git tag -a "v1.2.3-beta.2" "${sha.toUpperCase()}" -m "Eve beta"`,
+    `git tag -a v1.2.3 ${sha} -m "Document GIT_DIR and env:PATH handling"`,
     `git -c core.quotePath=false tag -a 'v1.2.3-rc.1' -m 'Review; final' '${sha}'`,
     `git status && git tag -a v1.2.3 ${sha} -m "draft & ready"`,
     `git fetch origin; git tag -a v1.2.3 ${sha} -m release | Out-Null`,
@@ -336,16 +348,22 @@ test('blocks other Git tag mutations', () => {
     `$env:GIT_DIR = 'x'; git tag -a v1.2.3 ${sha} -m release`,
     // A `#` that does not follow whitespace or a separator is not a comment in Bash.
     'echo {#; git tag -d v1.0.0',
+    // The target must be an existing commit in the current checkout.
+    `git tag -a v1.2.3 ${blob} -m release`,
+    'git tag -a v1.2.3 0123456789abcdef0123456789abcdef01234567 -m release',
+    `git -C "C:/source/Eve worktree" tag -a v1.2.3 ${sha} -m release`,
+    `git --git-dir=../other/.git tag -a v1.2.3 ${sha} -m release`,
+    `git --work-tree ../other tag -a v1.2.3 ${sha} -m release`,
   ], /Git tag changes require/);
 });
 
 test('allows one full annotated release tag ref to origin', () => {
   expectAllowed([
     'git push origin refs/tags/v1.2.3',
-    'git -C . push "origin" "refs/tags/v1.2.3-alpha.4"',
+    'git push "origin" "refs/tags/v1.2.3-alpha.4"',
+    'git config --get push.followTags; git push origin refs/tags/v1.2.3',
     'git -c core.quotePath=false push origin \'refs/tags/v1.2.3-beta.2\'',
     'git push origin refs/tags/v1.2.3-rc.1',
-    `git tag -a v1.2.3 ${sha} -m release && git push origin refs/tags/v1.2.3`,
     'git status; git push origin refs/tags/v1.2.3',
     'bash -c "git push origin refs/tags/v1.2.3"',
     'git push origin refs/tags/v1.2.3 # publish the beta tag',
@@ -387,6 +405,8 @@ test('blocks tag push options, alternate refspecs, and mixed pushes', () => {
     'git push origin refs/tags/v1.2.3 (echo --tags)',
     'cmd /c git push origin refs/tags/v1.2.3',
     'git push origin "refs/tags/v1.2.3\\"',
+    'git -C . push origin refs/tags/v1.2.3',
+    'git --git-dir=.git push origin refs/tags/v1.2.3',
   ], /Publishing Git tags/);
   expectBlocked([
     'git push --force origin refs/tags/v1.2.3',
@@ -411,7 +431,16 @@ test('blocks tag push options, alternate refspecs, and mixed pushes', () => {
     'git push origin refs/tags/v1.2.4',
     'git push origin refs/tags/v2.0.0',
     'git push origin refs/tags/v9.9.9',
+    // The hook checks before the shell runs, so a tag created earlier in the same
+    // command does not exist yet.
+    `git tag -a v7.7.7 ${sha} -m release && git push origin refs/tags/v7.7.7`,
   ], /annotated local tag/);
+  expectBlocked([
+    'git config push.followTags true; git push origin refs/tags/v1.2.3',
+    'git config --unset remote.origin.push && git push origin refs/tags/v1.2.3',
+    'git config set push.followTags true; git push origin refs/tags/v1.2.3',
+    'git remote set-url origin ../elsewhere.git; git push origin refs/tags/v1.2.3',
+  ], /as its own command after changing Git config/);
   expectBlocked([
     'GIT_CONFIG_COUNT=1 git push origin refs/tags/v1.2.3',
     'export GIT_DIR=../other.git; git push origin refs/tags/v1.2.3',
@@ -440,6 +469,7 @@ test('allows GitHub draft creation and additive uploads to draft releases', () =
     'gh release create v1.2.3 --draft --verify-tag',
     'gh release new v1.2.3 --verify-tag --draft',
     'gh release create v1.2.3 -d --verify-tag',
+    'gh release create v1.2.3 --draft --verify-tag --notes "Document GIT_DIR handling"',
     // Flag-like text inside a value is not a flag.
     'gh release create v1.2.3 --draft --verify-tag --notes "--repo and --draft=false are not used"',
     'gh release create v1.2.3 --draft --verify-tag -t "-R is not a repo here"',
@@ -635,6 +665,9 @@ test('allows ordinary commands near the release rules', () => {
     'gh api -X POST repos/o/r/pulls/1/comments/2/replies -f body="Moved to the release checklist"',
     "gh api https://api.github.com/graphql -f query='mutation { resolveReviewThread(input: {threadId: \"PRRT_x\"}) { thread { isResolved } } }'",
     'gh api repos/{owner}/{repo}/pulls/1',
+    'gh api repos/{owner}/{repo}/releases',
+    'gh api repos/{owner}/{repo}/releases/latest --jq .tag_name',
+    'gh api -X GET repos/{owner}/{repo}/git/refs/tags',
     'gh alias list',
     'git config --get alias.st',
     'git config user.name',
