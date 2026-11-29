@@ -33,6 +33,9 @@ def test_pr_uses_release_pins_and_dispatch_keeps_retained_pins():
     assert "$pins.ReleaseTag = $env:RELEASE_TAG" in candidate["run"]
     assert "$pins.RunId = $env:CANDIDATE_RUN_ID" in candidate["run"]
     assert "$pins.ArtifactId = $env:ARTIFACT_ID" in candidate["run"]
+    acceptance = next(step for step in workflow()["jobs"]["acceptance"]["steps"]
+                      if step.get("name") == "Run isolated acceptance")
+    assert acceptance["env"]["VERIFIED_VERSION"] == "${{ steps.candidate.outputs.version }}"
 
 
 def test_matrix_restores_archive_cache_seeded_by_source_manifest_digest():

@@ -55,6 +55,9 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                 root = Path(temp)
                 args = SimpleNamespace(source=root / "candidate", pid_file=None, manifest=root / "manifest.json",
                                        output=root / "evidence.json", entity_audit=root / "audit.json")
+                app = args.source / "app"
+                app.mkdir(parents=True)
+                (app / "package.json").write_text('{"version": "0.9.0-beta.2"}', encoding="utf-8")
                 server = args.source / "server"
                 python = server / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
                 python.parent.mkdir(parents=True)
@@ -99,7 +102,7 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                                                 "NVIDIA GeForce RTX 3060 Laptop GPU"]),
                       patch.object(replay, "launch_owned_process", side_effect=launch) as start,
                       patch.object(replay, "has_loopback_listener", return_value=True) as listener,
-                      patch.object(replay, "wait_health", AsyncMock(return_value={"runtime": {}})),
+                      patch.object(replay, "wait_health", AsyncMock(return_value={"runtime": {}})) as health,
                       patch.object(replay, "load_clips", return_value=[]),
                       patch.object(replay, "run_replay", AsyncMock(side_effect=replay_clips)) as run):
                     if scenario == "foreign PID":
@@ -113,6 +116,8 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                         run.assert_awaited_once()
                     else:
                         await replay.run_gpu(args, candidate=NEW_CANDIDATE)
+                        health.assert_awaited_once_with(789, "cuda", "large-v3-turbo", 1800,
+                                                       expected_version="0.9.0-beta.2")
                         evidence = json.loads(args.output.read_text(encoding="utf-8"))
                         audit = json.loads(args.entity_audit.read_text(encoding="utf-8"))
                         self.assertEqual(evidence["candidate"], NEW_CANDIDATE)

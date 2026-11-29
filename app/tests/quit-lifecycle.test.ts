@@ -165,20 +165,43 @@ test('a failed transcription abort still closes History and stops the server', a
   expect(p.events).toEqual(['preventDefault', 'helper', 'capture', 'error', 'history', 'server', 'exit']);
 });
 
-test('an accepted final still reaches the History pipeline if the overlay has closed', async () => {
+function recordingListener(name: 'onFinal' | 'onClose'): string {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const startRecording = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording');
   if (!startRecording || !ts.isFunctionDeclaration(startRecording)) throw new Error('Missing startRecording');
-  const listener = startRecording.body!.statements.find(node => node.getText(source).startsWith('service.onFinal('));
-  const script = ts.transpileModule(listener!.getText(source), {
+  const listener = startRecording.body!.statements.find(node => node.getText(source).startsWith(`service.${name}(`));
+  return ts.transpileModule(listener!.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
+}
+
+test.each([false, true])('the Quick close hands off to Long only outside quit cleanup (quitting=%p)', quitCleanupStarted => {
+  let close!: () => void;
+  const service = { onClose: (handler: () => void) => { close = handler; } };
+  const starts: unknown[][] = [];
+  const context = {
+    service, transcriptionService: service, quitCleanupStarted,
+    perfTraceManager: { completeTrace: () => {} }, serviceTraceId: undefined, recordingPerfTraceId: undefined,
+    startLongAfterStop: { hotkeyAt: 9, pasteTarget: null },
+    recordingSessionMode: 'quick', recordingTerminalOverride: null, recordingSource: 'normal',
+    currentRecordingState: { state: 'processing' }, updateRecordingState: () => {},
+    serviceCapture: null, captureSession: null, overlayWindow: null, sessionGeneration: 1,
+    latestTranscription: null, latestStatus: null, isRecording: false, isStopping: true,
+    scheduleOverlayDismiss: () => {}, startRecording: (...args: unknown[]) => { starts.push(args); },
+  };
+  runInNewContext(recordingListener('onClose'), context);
+  close();
+  expect(starts).toEqual(quitCleanupStarted ? [] : [['normal', 'long', 9, undefined, null]]);
+  expect(context.startLongAfterStop).toBeNull();
+});
+
+test('an accepted final still reaches the History pipeline if the overlay has closed', async () => {
   const frame = { text: 'synthetic final' };
   const history = {};
   const calls: unknown[] = [];
   let receiveFinal!: (value: typeof frame) => Promise<string>;
   const service = { onFinal: (handler: typeof receiveFinal) => { receiveFinal = handler; } };
-  runInNewContext(script, {
+  runInNewContext(recordingListener('onFinal'), {
     source: 'normal', service, transcriptionService: service, recordingTerminalOverride: null,
     serviceCapture: null, captureSession: null, isRecording: false, isStopping: true,
     currentRecordingState: { state: 'processing' }, serviceSessionMode: 'quick', sessionGeneration: 1,

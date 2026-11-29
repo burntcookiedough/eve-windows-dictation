@@ -171,6 +171,7 @@ jobs:
           QA_ROOT: ${{ steps.candidate.outputs.root }}
           INSTALL: ${{ steps.candidate.outputs.install }}
           VERIFIED_CANDIDATE: ${{ steps.candidate.outputs.identity }}
+          VERIFIED_VERSION: ${{ steps.candidate.outputs.version }}
           CONFIG: ${{ matrix.config }}
         run: |
           $arguments = @(

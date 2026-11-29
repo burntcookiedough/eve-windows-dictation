@@ -158,7 +158,7 @@ describe('GPU pack manager', () => {
       await writeFile(path.join(directory, fileName), contents);
     }
 
-    const newerIdentity = { ...identity, appBuildId: '0.9.0-beta.1' };
+    const newerIdentity = { ...identity, appBuildId: '0.9.0-beta.2' };
     const manager = createGpuPackManager({
       root,
       descriptor: data.descriptor,

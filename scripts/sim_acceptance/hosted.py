@@ -329,6 +329,7 @@ async def close_app(process, browser):
 @asynccontextmanager
 async def app_session(root, install, clip, *, trace=True, label=None, wait_for_model=True,
                       offline_cache=None, exit_observation=None):
+    expected_version = os.environ["VERIFIED_VERSION"]
     profile = root / "profile" / "Eve"
     candidate_settings(profile)
     env = runtime_environment(root)
@@ -364,7 +365,7 @@ async def app_session(root, install, clip, *, trace=True, label=None, wait_for_m
             await poll(lambda: main.eval("typeof window.murmurMain?.getAppVersion === 'function'"), bool, 15,
                        failure="renderer-preload-unavailable")
             version = await main.eval("window.murmurMain.getAppVersion()")
-            if version != "0.9.0-beta.1":
+            if version != expected_version:
                 raise FixtureUnavailable("installed-version-mismatch")
             await main.eval(CDP_SCRIPT)
             owner_file = profile / "server.pid"
@@ -389,7 +390,7 @@ async def app_session(root, install, clip, *, trace=True, label=None, wait_for_m
             owner = await poll(server_port, bool, 45, failure="managed-server-ownership-unverified")
             if wait_for_model:
                 try:
-                    await wait_health(owner["port"], "cpu", MODEL, 720)
+                    await wait_health(owner["port"], "cpu", MODEL, 720, expected_version=expected_version)
                 except (RuntimeError, TimeoutError) as error:
                     raise FixtureUnavailable("packaged-model-not-ready") from error
                 # The app rejects dictation until its own managed-server
@@ -836,7 +837,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
                 if not injected:
                     raise FixtureUnavailable("fake-track-did-not-end")
                 await poll(lambda: recording(main), lambda state: state["state"] == "idle", 35)
-                await wait_health(owner["port"], "cpu", MODEL, 20)
+                await wait_health(owner["port"], "cpu", MODEL, 20, expected_version=os.environ["VERIFIED_VERSION"])
                 after = await history(main)
                 attempt = await desktop.send("read")
                 state = await main.eval("window.eveQaState")
@@ -996,7 +997,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
                         )
                         if not response:
                             raise FixtureUnavailable("settings-save-unobserved")
-                        await wait_health(port, "cpu", model, 720)
+                        await wait_health(port, "cpu", model, 720, expected_version=os.environ["VERIFIED_VERSION"])
                     ok = True
                     facts = {"startup_healthy": True, "reload_ready_count": 2}
             recovery = await recover(label)
