@@ -5,6 +5,8 @@
 ## Fixes since v0.9.0-beta.1
 
 - Eve can quit while it is finishing a dictation without hanging.
+- Starting Long Dictation with Ctrl+Shift+Win no longer briefly starts and
+  cancels a Quick dictation first.
 - Starting two dictations in quick succession no longer causes Eve to copy
   the second result when it could paste it.
 - If you close the target window before Eve can paste, Eve tells you when it
