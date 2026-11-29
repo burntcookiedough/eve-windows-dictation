@@ -119,5 +119,6 @@ jobs:
           path: |
             ${{ steps.candidate.outputs.root }}/evidence.json
             ${{ steps.candidate.outputs.root }}/entity-audit.json
+            ${{ steps.candidate.outputs.root }}/paste-helper-startup.log
           retention-days: 7
           if-no-files-found: warn

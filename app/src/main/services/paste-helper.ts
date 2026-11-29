@@ -1,15 +1,23 @@
 import { spawn } from 'child_process';
 import type { ChildProcessByStdio } from 'child_process';
 import type { Readable, Writable } from 'node:stream';
+import { createLogger } from '../lib/logger.js';
 import { buildForegroundSnapshotScript, buildPersistentPasteScript, PasteAbortCode } from './paste-helper-script.js';
 import { foregroundRejections, perfTraceManager, type ForegroundRejection, type ForegroundSnapshotFailure } from './perf-trace.js';
 import type { PasteReadiness } from '../../shared/types.js';
 
 const SNAPSHOT_TIMEOUT_MS = 100;
+// Leave time for the capture RPC inside the native tracker's 2-second keydown window.
+const SNAPSHOT_WARM_WAIT_MS = 1500;
 const PASTE_TIMEOUT_MS = 5000;
 // How long Ready waits for both helpers before reporting auto-paste degraded.
 const PASTE_READY_WAIT_MS = 10_000;
+// A slow process can still come online after the UI reports degraded readiness.
+const HELPER_STARTUP_TIMEOUT_MS = 15_000;
+const WARM_RETRY_DELAYS_MS = [500, 1000];
 const MAX_REPLY_LENGTH = 4096;
+const MAX_STDERR_LENGTH = 4096;
+const log = createLogger('PasteHelper');
 
 type RequestType = 'ready' | 'foreground' | 'sequence' | 'paste' | 'commit' | 'discard';
 type HelperChannel = 'paste' | 'snapshot';
@@ -48,10 +56,12 @@ interface PendingRequest {
 
 interface HelperConnection {
   channel: HelperChannel;
-  child: ChildProcessByStdio<Writable, Readable, null>;
+  child: ChildProcessByStdio<Writable, Readable, Readable>;
+  startedAt: number;
   requests: Map<number, PendingRequest>;
   output: string;
   ready: boolean;
+  startupFailed?: boolean;
   warming?: Promise<number | null>;
 }
 
@@ -96,6 +106,8 @@ export class PersistentPasteHelper {
   private autoPaste = true;
   private degraded = false;
   private degradeTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly warmRetries: Partial<Record<HelperChannel, ReturnType<typeof setTimeout>>> = {};
+  private readonly warmRetryCount: Partial<Record<HelperChannel, number>> = {};
   private reportedReadiness: PasteReadiness | undefined;
   private readonly readinessListeners = new Set<(readiness: PasteReadiness) => void>();
 
@@ -113,7 +125,7 @@ export class PersistentPasteHelper {
     return () => this.readinessListeners.delete(listener);
   }
 
-  // Warming lasts at most readyWaitMs, or until a helper fails to start.
+  // Warming lasts at most readyWaitMs, including any startup retries.
   private refreshReadiness(): void {
     const readiness = this.readiness();
     if (readiness === 'off' || readiness === 'ready') {
@@ -135,7 +147,7 @@ export class PersistentPasteHelper {
   }
 
   async warmUp(): Promise<void> {
-    const results = await Promise.allSettled([this.warmChannel('paste'), this.warmChannel('snapshot')]);
+    const results = await Promise.allSettled([this.warmChannel('paste', true), this.warmChannel('snapshot', true)]);
     if (results.some(result => result.status === 'rejected')) throw new Error('Could not warm paste helpers');
   }
 
@@ -148,6 +160,7 @@ export class PersistentPasteHelper {
     this.autoPaste = enabled;
     if (enabled) void this.warmUp().catch(() => {});
     else {
+      this.clearWarmRetries();
       const paste = this.connections.paste;
       if (paste && !paste.ready) this.disconnect(paste, 'Auto-paste disabled during warm-up');
       this.releaseSnapshot();
@@ -164,13 +177,35 @@ export class PersistentPasteHelper {
     this.disconnect(connection, 'Auto-paste disabled');
   }
 
-  private async warmChannel(channel: HelperChannel): Promise<void> {
+  private async warmChannel(channel: HelperChannel, onDemand = false): Promise<void> {
     if (this.stopped || !this.autoPaste) return;
+    if (onDemand && !this.warmRetries[channel] && !this.connections[channel]) {
+      delete this.warmRetryCount[channel];
+    }
+    clearTimeout(this.warmRetries[channel]);
+    delete this.warmRetries[channel];
     const connection = this.connections[channel] ?? this.start(channel);
     this.refreshReadiness();
     if (!connection.ready) {
-      connection.warming ??= this.request(channel, 'ready', PASTE_TIMEOUT_MS);
+      connection.warming ??= this.request(channel, 'ready', HELPER_STARTUP_TIMEOUT_MS);
       await connection.warming;
+    }
+  }
+
+  private retryWarmChannel(channel: HelperChannel): void {
+    const count = this.warmRetryCount[channel] ?? 0;
+    const delay = WARM_RETRY_DELAYS_MS[count];
+    if (delay === undefined) return;
+    this.warmRetryCount[channel] = count + 1;
+    this.warmRetries[channel] = setTimeout(() => void this.warmChannel(channel).catch(() => {}), delay);
+    this.warmRetries[channel]?.unref();
+  }
+
+  private clearWarmRetries(): void {
+    for (const channel of ['paste', 'snapshot'] as const) {
+      clearTimeout(this.warmRetries[channel]);
+      delete this.warmRetries[channel];
+      delete this.warmRetryCount[channel];
     }
   }
 
@@ -178,21 +213,40 @@ export class PersistentPasteHelper {
    * Returns the window that was foreground at the hotkey keydown, or why that
    * cannot be proven. The helper rejects the capture when the foreground
    * changed at or after the keydown, so a later window is never returned.
-   * A helper that is not ready yet cannot prove anything about an earlier
-   * keydown, so it is warmed for the next hotkey instead of being asked.
+   * During warm-up, wait briefly for its handshake. The native tracker still
+   * requires that it was installed before the original keydown.
    */
   async foreground(keydownTick?: number): Promise<ForegroundSnapshot> {
-    const connection = this.connections.snapshot;
-    if (!connection) {
-      if (!this.stopped && this.autoPaste) void this.warmUp().catch(() => {});
-      return { reason: 'helper_absent' };
-    }
-    if (!connection.ready) return { reason: 'helper_unready' };
+    if (this.stopped || !this.autoPaste) return { reason: 'helper_absent' };
     if (!isKeydownTick(keydownTick)) return { reason: 'keydown_unverified' };
+    let connection = this.connections.snapshot;
+    if (!connection) {
+      void this.warmUp().catch(() => {});
+      connection = this.connections.snapshot;
+    }
+    if (!connection) return { reason: 'helper_absent' };
+    if (!connection.ready) {
+      if (!this.connections.paste) void this.warmChannel('paste', true).catch(() => {});
+      const warming = connection.warming;
+      if (!warming) return { reason: 'helper_unready' };
+      const waitUntil = performance.now() + SNAPSHOT_WARM_WAIT_MS;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([warming, new Promise<void>(resolve => {
+          timeout = setTimeout(resolve, SNAPSHOT_WARM_WAIT_MS);
+        })]);
+      } catch {
+        return { reason: 'helper_absent' };
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (this.connections.snapshot !== connection) return { reason: 'helper_absent' };
+      if (!connection.ready || performance.now() >= waitUntil) return { reason: 'helper_unready' };
+    }
     if (connection.requests.size > 0) return { reason: 'helper_busy' };
     try {
       const response = this.request('snapshot', 'foreground', SNAPSHOT_TIMEOUT_MS, { keydownTick });
-      if (!this.connections.paste) void this.warmChannel('paste').catch(() => {});
+      if (!this.connections.paste) void this.warmChannel('paste', true).catch(() => {});
       const handle = await response;
       return handle === null ? { reason: 'no_hwnd' } : { handle };
     } catch (error) {
@@ -233,6 +287,7 @@ export class PersistentPasteHelper {
 
   shutdown(): void {
     this.stopped = true;
+    this.clearWarmRetries();
     for (const connection of Object.values(this.connections)) {
       this.disconnect(connection, 'Paste helper shut down');
     }
@@ -286,17 +341,35 @@ export class PersistentPasteHelper {
   private start(channel: HelperChannel): HelperConnection {
     const contents = channel === 'snapshot' ? buildForegroundSnapshotScript() : buildPersistentPasteScript();
     const script = Buffer.from(contents, 'utf16le').toString('base64');
+    const startedAt = performance.now();
     const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', script], {
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
-    const connection: HelperConnection = { channel, child, requests: new Map(), output: '', ready: false };
+    const connection: HelperConnection = { channel, child, startedAt, requests: new Map(), output: '', ready: false };
+    let stderr = '';
     if (channel === 'paste') this.pasteGeneration++;
     this.connections[channel] = connection;
     child.on('error', () => this.disconnect(connection, 'Paste helper process failed'));
-    child.on('close', () => this.disconnect(connection, 'Paste helper exited'));
+    child.on('close', exitCode => {
+      this.disconnect(connection, 'Paste helper exited');
+      if (connection.startupFailed) {
+        // Compiler diagnostics can contain paths and arbitrary text. Log only known markers.
+        // PowerShell can emit CLIXML progress on stderr, so other_stderr can
+        // mean progress output alone. Use the exit code alongside it.
+        const lines = stderr.split(/\r?\n/);
+        const diagnostic = lines.includes('EVE_HELPER_ADD_TYPE_FAILED') ? 'add_type_failed'
+          : lines.includes('EVE_HELPER_TRACKER_START_TIMEOUT') ? 'tracker_start_timeout'
+            : lines.includes('EVE_HELPER_TRACKER_START_FAILED') ? 'tracker_start_failed'
+              : stderr ? 'other_stderr' : 'no_stderr';
+        log.warn('Paste helper startup diagnostics', { channel, exitCode, diagnostic });
+      }
+    });
     child.stdin.on('error', () => this.disconnect(connection, 'Paste helper input closed'));
     child.stdout.on('error', () => this.disconnect(connection, 'Paste helper output failed'));
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      if (!connection.ready) stderr += chunk.slice(0, MAX_STDERR_LENGTH - stderr.length);
+    }).on('error', () => {});
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       if (this.connections[channel] !== connection) return;
       connection.output += chunk;
@@ -362,6 +435,11 @@ export class PersistentPasteHelper {
       case 'ready':
         if (type !== 'ready') return false;
         connection.ready = true;
+        delete this.warmRetryCount[connection.channel];
+        log.info('Paste helper ready', {
+          channel: connection.channel,
+          spawnToReadyMs: Math.round(performance.now() - connection.startedAt),
+        });
         break;
       case 'foreground':
         if (type === 'expired') failure = new PasteHelperUnavailableError('Foreground snapshot expired', false, true);
@@ -434,11 +512,14 @@ export class PersistentPasteHelper {
       pending.reject(new PasteHelperUnavailableError(reason, !this.stopped && pending.type !== 'commit', timedOut));
     }
     connection.requests.clear();
-    // A helper that never became ready failed to start, so stop warming.
-    if (!connection.ready && this.autoPaste && !this.stopped) this.degraded = true;
-    // A failed replacement never reached ready, so it cannot start a retry loop.
-    // With auto-paste off, accepted sessions use the one-shot paste fallback.
-    if (connection.ready && !this.stopped && this.autoPaste) void this.warmChannel(channel).catch(() => {});
+    if (this.autoPaste && !this.stopped) {
+      if (connection.ready) void this.warmChannel(channel).catch(() => {});
+      else {
+        connection.startupFailed = true;
+        log.warn('Paste helper failed during startup', { channel, reason });
+        this.retryWarmChannel(channel);
+      }
+    }
     this.refreshReadiness();
   }
 }

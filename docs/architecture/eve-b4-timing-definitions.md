@@ -97,14 +97,13 @@ is registered before the server can report Ready and never waits for the
 helpers. The server state carries `pasteReadiness` (`off`, `warming`, `ready`
 or `degraded`). While it is `warming`, the app shows "dictation ready · paste
 warming up". The hosted harness waits for paste readiness to settle on
-candidates that report it. After
-10 seconds without both helpers, or as soon as one exits before it is ready,
-Eve reports Ready with auto-paste degraded. Hotkeys work throughout and use the
-copy and History fallback. Enabling auto-paste in Settings starts the same
-warm-up. Disabling it
-stops the foreground helper once any accepted capture has settled. While
-auto-paste is off, neither helper is replaced after it exits. With auto-paste
-on, a ready helper that disconnects starts one replacement in the background.
+candidates that report it. After 10 seconds without both helpers, Eve reports
+Ready with auto-paste degraded. Each startup has up to 15 seconds to complete.
+A helper that disconnects after reaching ready gets an immediate replacement.
+If startup fails, Eve retries once after 500 ms and once more after 1 second.
+After that, the next hotkey or enabling auto-paste starts a new warm-up.
+Disabling auto-paste cancels retries and stops the foreground helper once any
+in-flight capture has settled.
 
 The foreground target is bound to the hotkey keydown. The global hook reports
 the keydown's `KBDLLHOOKSTRUCT.time`, a 32-bit `GetTickCount` value, and Eve
@@ -128,11 +127,12 @@ and capture requests, so clipboard sequence queries and paste commits cannot
 delay a capture. Eve accepts a reply within 100 ms and keeps that result for the
 session, including when a Long dictation waits for a Quick dictation to finish.
 
-When no target is proven, Eve follows the session's copy and History settings.
-A hotkey pressed while the helpers are still starting, after auto-paste is
-enabled or while a crashed helper is replaced, shows "Paste warming up" on the
-overlay. That dictation keeps the copy and History fallback. If a target was
-captured but the paste helper is still starting at stop, Eve waits up to
+If the foreground helper is missing at keydown, Eve starts it. If it is still
+starting, Eve records audio while waiting up to 1.5 seconds for its handshake,
+then asks it to verify the original keydown. When the helper is unavailable or
+its tracker started too late to prove the target, Eve shows "Paste warming up"
+and follows the session's copy and History settings. If a target was captured
+but the paste helper is still starting at stop, Eve waits up to
 2.5 seconds for the helper before writing to the clipboard. This keeps the
 sequence sample adjacent to the write and reserves 1.5 seconds of the delivery
 deadline for the guarded paste or configured copy fallback.

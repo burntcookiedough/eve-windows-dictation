@@ -60,6 +60,19 @@ LISTENING = {"listening", "transcribing"}
 DESKTOP_COMMAND_TIMEOUT_S = 10
 IMMEDIATE_STOP_WINDOW_MS = 400
 FIXTURE_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
+# Export only complete helper startup records with fixed labels and numeric fields.
+HELPER_CHANNEL_FIELD = r'channel="(?:snapshot|paste)"'
+HELPER_STARTUP_LOG = re.compile(
+    r'\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\] (?:'
+    rf'INFO  \[PasteHelper\] Paste helper ready {HELPER_CHANNEL_FIELD} spawnToReadyMs=[0-9]{{1,8}}'
+    rf'|WARN  \[PasteHelper\] Paste helper failed during startup {HELPER_CHANNEL_FIELD} reason="'
+    r'(?:Paste helper (?:request timed out|exited|process failed|input closed|output failed)'
+    r'|Malformed paste helper response|Oversized paste helper response'
+    r'|Could not write paste helper request|Paste operation cancelled)"'
+    rf'|WARN  \[PasteHelper\] Paste helper startup diagnostics {HELPER_CHANNEL_FIELD} '
+    r'exitCode=(?:null|-?[0-9]{1,10}) diagnostic="'
+    r'(?:add_type_failed|tracker_start_timeout|tracker_start_failed|other_stderr|no_stderr)")'
+)
 # Match the app trace allowlist before copying a reason into public evidence.
 PASTE_PRE_DISPATCH_REASONS = {
     "helper_absent", "helper_unready", "helper_busy", "rpc_timeout", "no_hwnd",
@@ -409,9 +422,31 @@ def detect_paste_diagnostics(*logs):
         "target_focus_refused": "Could not focus target window before paste",
         "target_invalid": "Target window no longer exists before paste",
         "target_not_foreground": "Target window is not foreground before paste",
+        "snapshot_startup_failure": 'Paste helper failed during startup channel="snapshot"',
+        "snapshot_startup_exit": 'channel="snapshot" reason="Paste helper exited"',
+        "snapshot_startup_timeout": 'channel="snapshot" reason="Paste helper request timed out"',
     }
     text = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in logs)
     return {name: text.count(marker) for name, marker in signatures.items() if marker in text}
+
+
+def write_helper_startup_log(root):
+    records = []
+    for label in ("tls-interrupt", "warmup", "smoke-relaunch"):
+        launch_records = []
+        for stream in ("out", "err"):
+            try:
+                path = root / f"{label}.{stream}.log"
+                with path.open(encoding="utf-8", errors="replace") as log:
+                    for line in log:
+                        line = line.rstrip("\r\n")
+                        if HELPER_STARTUP_LOG.fullmatch(line):
+                            launch_records.append(line)
+            except FileNotFoundError:
+                continue
+        records.extend(f"{label} {line}\n" for line in sorted(launch_records, key=lambda line: line[:21]))
+    if records:
+        (root / "paste-helper-startup.log").write_text("".join(records), encoding="utf-8")
 
 
 async def history(main):
@@ -440,7 +475,7 @@ async def overlay_observer(main, install):
 
 
 async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_trace=True, audit=None,
-                  server_pid=None):
+                  server_pid=None, app_ready_at=None):
     before = await history(main)
     if time_idle:
         idle = await idle_resources(process.pid, server_pid)
@@ -557,6 +592,8 @@ async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_
         )
         if audit is not None:
             audit.observe(clip, hypothesis, record)
+        if app_ready_at is not None:
+            record["app_ready_to_first_hotkey_ms"] = (trigger - app_ready_at) * 1000
         ended = time.perf_counter()
     if sampler:
         idle.update(sampler.long(start, observed_stop, ended))
@@ -980,6 +1017,7 @@ async def hosted_replay(root, install, clips, evidence, output, audit):
 async def observe_warmup(root, install, desktop, clip, evidence, output, label, control_key):
     async with app_session(root, install, clip, candidate_commit=evidence["candidate"]["commit"],
                            label=label) as (main, process, _, log, _):
+        app_ready_at = time.perf_counter()
         await desktop.send("reset")
         probe = await desktop.send("probe-paste")
         await asyncio.sleep(.3)
@@ -989,7 +1027,7 @@ async def observe_warmup(root, install, desktop, clip, evidence, output, label, 
             and text_hash(control["text"]) == text_hash("EVE QA CLIPBOARD SEED")
         )
         write_evidence(output, evidence)
-        record, _ = await capture(main, process, desktop, log, clip)
+        record, _ = await capture(main, process, desktop, log, clip, app_ready_at=app_ready_at)
         return record
 
 
@@ -1018,6 +1056,7 @@ async def run(args):
     root, install = args.root.resolve(), args.install.resolve()
     candidate = args.candidate
     candidate_commit = candidate["commit"]
+    require_warmup_delivery = args.smoke or candidate_commit != LEGACY_PASTE_READINESS_COMMIT
     runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
     if (root == runner_temp or not root.is_relative_to(runner_temp)
             or install == root or not install.is_relative_to(root)):
@@ -1059,7 +1098,7 @@ async def run(args):
             evidence["warmup"] = warmup
             write_evidence(args.output, evidence)
             validate_warmup_capture(warmup)
-            if args.smoke:
+            if require_warmup_delivery:
                 issue = smoke_delivery_issue(warmup, evidence[native_control])
                 if (candidate_commit == LEGACY_PASTE_READINESS_COMMIT
                         and issue == "warmup-paste-skipped-before-helper"):
@@ -1085,7 +1124,7 @@ async def run(args):
             reason = fixture_reason(error)
             evidence["app_fixture_gap"] = reason
             write_evidence(args.output, evidence)
-            if args.smoke:
+            if require_warmup_delivery:
                 raise
             print(f"Packaged editor fixture unavailable [{reason}]. Running bundled replay.", flush=True)
             await hosted_replay(root, install, clips, evidence, args.output, audit)
@@ -1123,6 +1162,10 @@ async def run(args):
         if editor_process.returncode is None:
             editor_process.kill()
         await editor_process.wait()
+        try:
+            write_helper_startup_log(root)
+        except OSError:
+            print("Sanitized paste helper startup log unavailable.", flush=True)
 
 
 def main():

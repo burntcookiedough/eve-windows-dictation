@@ -173,7 +173,12 @@ export function buildPersistentPasteScript(): string {
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
+try {
 ${ADD_NATIVE_PASTE_TYPE}
+} catch {
+  [Console]::Error.WriteLine('EVE_HELPER_ADD_TYPE_FAILED')
+  exit 1
+}
 
 $prepared = @{}
 while ($null -ne ($line = [Console]::ReadLine())) {
@@ -325,7 +330,7 @@ public static class ForegroundTracker {
     Thread thread = new Thread(delegate() { Run(started); });
     thread.IsBackground = true;
     thread.Start();
-    started.WaitOne(timeoutMs);
+    if (!started.WaitOne(timeoutMs)) throw new TimeoutException();
     lock (Gate) { return installedAt != 0; }
   }
 
@@ -427,10 +432,24 @@ export function buildForegroundSnapshotScript(): string {
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
+try {
 ${FOREGROUND_TRACKER_TYPE}
+} catch {
+  [Console]::Error.WriteLine('EVE_HELPER_ADD_TYPE_FAILED')
+  exit 1
+}
 
 # Ready means the foreground hook is installed, so later keydowns can be judged.
-if (-not [ForegroundTracker]::Start(2000)) { throw 'Foreground tracker unavailable.' }
+try {
+  if (-not [ForegroundTracker]::Start(2000)) { throw 'Foreground tracker unavailable.' }
+} catch {
+  if ($_.Exception.GetBaseException() -is [System.TimeoutException]) {
+    [Console]::Error.WriteLine('EVE_HELPER_TRACKER_START_TIMEOUT')
+  } else {
+    [Console]::Error.WriteLine('EVE_HELPER_TRACKER_START_FAILED')
+  }
+  exit 1
+}
 
 while ($null -ne ($line = [Console]::ReadLine())) {
   $request = ConvertFrom-Json -InputObject $line
