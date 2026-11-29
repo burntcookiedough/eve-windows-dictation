@@ -576,6 +576,22 @@ test('blocks GitHub API release mutations and aliases', () => {
     'gh api -X DELETE @endpoint',
     'gh api -X DELETE repos/o/r/releases/1 --unknown-flag',
     'gh api -Z repos/o/r/releases/1',
+    // Final re-check probes: expansions and backslashes that hide the path or query.
+    'gh api -X DELETE repos/o/r/rel$(printf e)ases/1',
+    `gh api -X POST repos/o/r/git/$(echo refs) -f ref=refs/tags/v9.9.9 -f sha=${sha}`,
+    'gh api graphql -f query=$(cat q)',
+    'gh api -X DELETE repos/{owner}/{repo}/rel\\eases/1',
+    'gh api -X DELETE repos/o/r/rel\\eases/1',
+    'gh api -X DELETE "repos/o/r/rel\\eases/1"',
+    'gh api -X DELETE repos/o/r/rel`echo e`ases/1',
+    "gh api graphql -f query='mutation { deleteRef(input: {refId: \\\"x\\\"}) { clientMutationId } }'",
+    // Other spellings of the GraphQL endpoint.
+    "gh api https://api.github.com/graphql -f query='mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'",
+    "gh api 'graphql?x=1' -f query='mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'",
+    "gh api /graphql/ -f query='mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'",
+    // GraphQL ignores commas between a field name and its arguments.
+    "gh api graphql -f query='mutation { deleteRef,(input: {refId: \"x\"}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { deleteRef , # note\n ,(input: {refId: \"x\"}) { clientMutationId } }'",
   ], /Mutating gh api calls/);
   expectBlocked([
     "gh alias set pub 'release edit v1.0.0 --draft=false'; gh pub",
@@ -617,6 +633,8 @@ test('allows ordinary commands near the release rules', () => {
     'gh api repos/o/r/issues/1/comments -f body="git/refs and releases are ready"',
     'gh api -X POST repos/o/r/issues/1/comments -f body="$BODY"',
     'gh api -X POST repos/o/r/pulls/1/comments/2/replies -f body="Moved to the release checklist"',
+    "gh api https://api.github.com/graphql -f query='mutation { resolveReviewThread(input: {threadId: \"PRRT_x\"}) { thread { isResolved } } }'",
+    'gh api repos/{owner}/{repo}/pulls/1',
     'gh alias list',
     'git config --get alias.st',
     'git config user.name',

@@ -195,7 +195,8 @@ function isDraftRelease(tag, cwd) {
 const releaseOrRefPath = /(?:^|\/)(?:releases|git\/(?:refs|tags))(?:[/?#]|$)/i;
 // GraphQL mutation fields that change refs or releases. Other mutations, such as
 // resolveReviewThread, stay allowed even when their text mentions releases.
-const releaseOrRefMutation = /\b(?:createRef|updateRefs?|deleteRef|\w+Release\w*)\s*(?:#[^\n]*\n\s*)*\(/;
+// GraphQL ignores commas, so they may sit between the field name and its arguments.
+const releaseOrRefMutation = /\b(?:createRef|updateRefs?|deleteRef|\w+Release\w*)(?:[\s,]|#[^\n]*(?:\n|$))*\(/;
 const apiMessage = 'Mutating gh api calls on releases, tags, or refs are blocked. Publish through release.yml.';
 
 // Shell expansion outside single quotes, or PowerShell splatting, makes a word unknown.
@@ -214,8 +215,11 @@ function blockedGitHubApi(words, top, context) {
   const switchLong = ['--include', '--paginate', '--silent', '--slurp', '--verbose'];
   // Unquoted `{owner}` placeholders or subexpressions split the command, so its later
   // words are unknown. Fall back to the whole command text with quotes removed.
+  // A split call is allowed only as a plain read: any method or field flag anywhere in
+  // the command fails closed, because expansions can hide the real path or query.
   if (['(', '{'].includes(words.terminator)) {
-    return /releases|git\/(?:refs|tags)|mutation/i.test(context.text.replace(/['"]/g, '')) ? apiMessage : undefined;
+    return /(?:^|\s)-(?:[a-zA-Z]*[XfF]|-method|-field|-raw-field|-input)/.test(context.text)
+      || /releases|git\/(?:refs|tags)|mutation/i.test(context.text.replace(/['"]/g, '')) ? apiMessage : undefined;
   }
   let unknown = false;
   let method;
@@ -233,7 +237,7 @@ function blockedGitHubApi(words, top, context) {
       if (/^query=/.test(value)) {
         queries.push(value.slice('query='.length));
         // gh reads `-F key=@file` from a file, so its query text is unknown.
-        queryUnknown ||= isDynamicWord(raw[index])
+        queryUnknown ||= isDynamicWord(raw[index]) || raw[index].includes('\\')
           || (['F', '--field'].includes(flag) && value.startsWith('query=@'));
       }
     } else if (flag === '--input') {
@@ -275,7 +279,9 @@ function blockedGitHubApi(words, top, context) {
   method = method === undefined ? (body ? 'POST' : 'GET') : method.toUpperCase();
   if (!unknown && !methodDynamic && ['GET', 'HEAD'].includes(method)) return;
 
-  if (unknown || positional.length !== 1 || isDynamicWord(raw[positional[0]])) return apiMessage;
+  // Backslashes mean different things in Bash and PowerShell, so the path is unknown.
+  if (unknown || positional.length !== 1 || isDynamicWord(raw[positional[0]])
+    || raw[positional[0]].includes('\\')) return apiMessage;
   let endpoint;
   try {
     endpoint = decodeURIComponent(args[positional[0]]);
@@ -283,7 +289,8 @@ function blockedGitHubApi(words, top, context) {
     return apiMessage;
   }
   endpoint = endpoint.replace(/\\/g, '/').replace(/\/(?:\.\/)+/g, '/').replace(/\/{2,}/g, '/');
-  if (/^\/?graphql$/i.test(endpoint)) {
+  // Any URL or path whose final path segment is graphql reaches the GraphQL API.
+  if (/(?:^|\/)graphql\/?$/i.test(endpoint.replace(/[?#].*$/, ''))) {
     if (queryUnknown || queries.some((query) => /\bmutation\b/.test(query) && releaseOrRefMutation.test(query))) {
       return apiMessage;
     }
