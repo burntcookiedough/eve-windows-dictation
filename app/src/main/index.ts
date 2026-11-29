@@ -198,7 +198,7 @@ async function startRecording(
   keydownTick?: number,
   queuedPasteTarget?: Promise<ForegroundSnapshot> | null,
 ) {
-  if (isRecording || isStopping || !overlayWindow) return;
+  if (isRecording || isStopping || !overlayWindow || overlayWindow.isDestroyed()) return;
   const dispatchedAt = isPerfTraceEnabled() ? performance.now() : undefined;
   // The target is bound to the keydown that started this session.
   let pasteTarget: Promise<ForegroundSnapshot> | null = null;
@@ -327,7 +327,9 @@ async function startRecording(
     }
     serviceCapture?.close();
     if (captureSession === serviceCapture) captureSession = null;
-    overlayWindow?.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionGeneration, false);
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionGeneration, false);
+    }
     if (receivedAt !== undefined) perfTraceManager.mark(serviceTraceId, 'finalReceivedAt', receivedAt);
     perfTraceManager.server(serviceTraceId, frame.perf);
 
@@ -374,7 +376,9 @@ async function startRecording(
     // A server-initiated close must stop the renderer's microphone capture too.
     serviceCapture?.close();
     if (captureSession === serviceCapture) captureSession = null;
-    overlayWindow?.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionGeneration, false);
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionGeneration, false);
+    }
 
     // End Lab state immediately while allowing the overlay to dwell on its
     // result before its renderer exit transition and native hide.
@@ -775,16 +779,26 @@ void app.whenReady()
     app.quit();
   });
 
+let quitCleanupStarted = false;
 app.on('will-quit', async (event) => {
-  // Prevent immediate quit to allow async cleanup
   event.preventDefault();
+  if (quitCleanupStarted) return;
+  quitCleanupStarted = true;
 
-  // Cleanup
-  suspendClipboardPaste();
-  transcriptionService?.stop();
-  historyService?.close();
-  await serverManager?.cleanup();
-
-  // Now actually quit
-  app.exit(0);
+  try {
+    suspendClipboardPaste();
+    // A received final is saved synchronously before clipboard delivery. Detach
+    // the session before aborting so its close callback cannot restart capture.
+    const service = transcriptionService;
+    transcriptionService = null;
+    captureSession?.close();
+    captureSession = null;
+    service?.abort('Application is quitting.');
+    historyService?.close();
+    await serverManager?.cleanup();
+  } catch (error) {
+    log.error('Application shutdown failed', { error: error as Error });
+  } finally {
+    app.exit(0);
+  }
 });

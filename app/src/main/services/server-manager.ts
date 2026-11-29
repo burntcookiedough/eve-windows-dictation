@@ -44,6 +44,8 @@ const HEALTH_POLL_INTERVAL_MS = 3000;
 // enough response overhead here while still finishing before the next poll.
 const HEALTH_REQUEST_TIMEOUT_MS = 2500;
 const STOP_TIMEOUT_MS = 10000;
+const QUIT_SERVER_GRACE_MS = 2000;
+const FORCE_STOP_TIMEOUT_MS = 2000;
 const execFileAsync = promisify(execFile);
 
 export interface ServerManagerDeps {
@@ -1289,7 +1291,7 @@ export class ServerManager {
     return this.enqueueLifecycle('stop', () => this.stopOnce());
   }
 
-  private async stopOnce(): Promise<void> {
+  private async stopOnce(graceMs = STOP_TIMEOUT_MS): Promise<void> {
     if (this.status === 'stopped' || this.status === 'idle' || this.status === 'stopping') {
       return;
     }
@@ -1309,6 +1311,11 @@ export class ServerManager {
     const daemonPid = this.pidFile?.pid;
     const daemonStartedAt = this.pidFile?.startedAt ?? 0;
     const lease = this.activeRuntimeLease;
+    const pids = [...new Set([childPid, daemonPid])].filter((pid): pid is number => pid !== undefined);
+    const remainingAfter = async (candidates: number[], timeoutMs: number): Promise<number[]> => {
+      const exited = await Promise.all(candidates.map(pid => this.waitForProcessExit(pid, timeoutMs)));
+      return candidates.filter((_, index) => !exited[index]);
+    };
 
     let stoppedGracefully = false;
 
@@ -1316,21 +1323,12 @@ export class ServerManager {
       // Try graceful shutdown via API first
       if (this.pidFile?.port) {
         try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 5000);
-
-          await fetch(`http://localhost:${this.pidFile.port}/shutdown`, {
+          const response = await fetch(`http://localhost:${this.pidFile.port}/shutdown`, {
             method: 'POST',
-            signal: controller.signal,
+            signal: AbortSignal.timeout(Math.min(graceMs, 5000)),
           });
-          clearTimeout(timeout);
-
-          // Wait for both processes to exit
-          const childExited = childPid ? await this.waitForProcessExit(childPid, STOP_TIMEOUT_MS) : true;
-          const daemonExited = daemonPid ? await this.waitForProcessExit(daemonPid, STOP_TIMEOUT_MS) : true;
-
-          if (childExited && daemonExited) {
-            stoppedGracefully = true;
+          if (response.ok) {
+            stoppedGracefully = (await remainingAfter(pids, graceMs)).length === 0;
           }
         } catch (error) {
           log.warn('Graceful shutdown failed', { error: error as Error });
@@ -1344,7 +1342,7 @@ export class ServerManager {
         if (child) {
           try { child.kill('SIGTERM'); } catch {}
         }
-        if (daemonPid && daemonPid !== childPid) {
+        if (daemonPid && daemonPid !== childPid && this.isProcessAlive(daemonPid)) {
           if (await this.isOwnedServerProcess(daemonPid, daemonStartedAt)) {
             try { process.kill(daemonPid, 'SIGTERM'); } catch {}
           } else {
@@ -1352,24 +1350,19 @@ export class ServerManager {
           }
         }
 
-        // Wait a bit for SIGTERM
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-
-        // If still running, SIGKILL
-        if (child && childPid && this.isProcessAlive(childPid)) {
+        const remaining = await remainingAfter(pids, FORCE_STOP_TIMEOUT_MS);
+        if (child && childPid && remaining.includes(childPid) && this.isProcessAlive(childPid)) {
           try { child.kill('SIGKILL'); } catch {}
         }
-        if (daemonPid && daemonPid !== childPid && this.isProcessAlive(daemonPid)) {
+        if (daemonPid && daemonPid !== childPid && remaining.includes(daemonPid) && this.isProcessAlive(daemonPid)) {
           if (await this.isOwnedServerProcess(daemonPid, daemonStartedAt)) {
             try { process.kill(daemonPid, 'SIGKILL'); } catch {}
           }
         }
 
-        const childDead = childPid ? await this.waitForProcessExit(childPid, 2000) : true;
-        const daemonDead = daemonPid ? await this.waitForProcessExit(daemonPid, 2000) : true;
-
-        if (!childDead || !daemonDead) {
-          log.error('Failed to stop: process is still running', { childPid, daemonPid, childDead, daemonDead });
+        const stillRunning = await remainingAfter(remaining, FORCE_STOP_TIMEOUT_MS);
+        if (stillRunning.length > 0) {
+          log.error('Failed to stop: process is still running', { pids: stillRunning });
           this.updateStatus('error', 'Failed to stop: server process is still running');
           return;
         }
@@ -1428,9 +1421,9 @@ export class ServerManager {
     this.cleaningUp = true;
     this.stopHealthPolling();
 
-    if (this.childProcess || this.startInFlight || this.lastLifecycleRequest) {
+    if (this.childProcess || (this.managed && this.pidFile) || this.startInFlight || this.lastLifecycleRequest) {
       log.info('Cleaning up server on app quit');
-      await this.enqueueLifecycle('cleanup', () => this.stopOnce());
+      await this.enqueueLifecycle('cleanup', () => this.stopOnce(QUIT_SERVER_GRACE_MS));
     }
 
     this.clearPendingLogDelivery();
