@@ -311,38 +311,43 @@ function schedulePasteRestore(
 
     if (activePasteSequence !== sequence) return;
 
-    void enqueuePasteCriticalSection(async () => {
-      if (activePasteSequence !== sequence) return;
-
-      const signal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
-      let restoreStarted = false;
-      try {
-        // Finish decoding the baseline before checking who owns the clipboard.
-        const restore = await readClipboardWhileActive(signal, () => prepareClipboardRestore(sequence.baselineSnapshot));
-        const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
-        const currentSequence = await readClipboardWhileActive(signal, () => pasteHelper.clipboardSequence());
-        signal.throwIfAborted();
-        if (activePasteSequence !== sequence) return;
-        if (currentSnapshot.signature !== sequence.ownedSignature || currentSequence !== sequence.ownedSequence) {
-          discardPasteSequence(sequence);
-          return;
-        }
-
-        restoreStarted = true;
-        await restore();
-      } catch {
-        if (signal.aborted && !restoreStarted) log.warn('Clipboard restore read timed out');
-        else log.error('Failed to restore clipboard');
-      }
-      if (activePasteSequence === sequence) {
-        activePasteSequence = null;
-      }
-    }).catch(() => {
+    void restorePasteSequence(sequence).catch(() => {
       log.error('Failed to restore clipboard');
       discardPasteSequence(sequence);
     });
   }, Math.max(MIN_RESTORE_DELAY_MS, restoreDelayMs));
   sequence.restoreTimer = restoreTimer;
+}
+
+async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
+  // Cancelled authorization can start a replacement helper. Its startup is
+  // already bounded, and waiting here leaves the clipboard queue available.
+  const warming = pasteHelper.pasteWarmup;
+  if (warming) await warming;
+
+  await enqueuePasteCriticalSection(async () => {
+    if (activePasteSequence !== sequence) return;
+
+    const signal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
+    let restoreStarted = false;
+    try {
+      // Finish decoding the baseline before checking who owns the clipboard.
+      const restore = await readClipboardWhileActive(signal, () => prepareClipboardRestore(sequence.baselineSnapshot));
+      const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
+      const currentSequence = await readClipboardWhileActive(signal, () => pasteHelper.clipboardSequence());
+      signal.throwIfAborted();
+      if (activePasteSequence !== sequence) return;
+      if (currentSnapshot.signature !== sequence.ownedSignature || currentSequence !== sequence.ownedSequence) return;
+
+      restoreStarted = true;
+      await restore();
+    } catch {
+      if (signal.aborted && !restoreStarted) log.warn('Clipboard restore read timed out');
+      else log.error('Failed to restore clipboard');
+    } finally {
+      discardPasteSequence(sequence);
+    }
+  });
 }
 
 function enqueuePasteCriticalSection<T>(operation: () => Promise<T>): Promise<T> {

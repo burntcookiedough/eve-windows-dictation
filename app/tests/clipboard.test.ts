@@ -1846,6 +1846,50 @@ describe('persistent paste helper', () => {
     });
   }
 
+  test('restores after cancellation even when the replacement helper misses the restore timer', async () => {
+    const baseline = 'Synthetic baseline';
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': baseline })], baseline);
+    clipboardWriteText.mockClear();
+    const controller = new AbortController();
+    const authorizationStarted = Promise.withResolvers<void>();
+    const authorizationRead = Promise.withResolvers<string>();
+    const original = await readyPasteHelper((request, helper) => {
+      if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: clipboardSequence });
+      if (request.type !== 'paste') return;
+      clipboardReadText.mockImplementationOnce(() => {
+        authorizationStarted.resolve();
+        return authorizationRead.promise;
+      });
+      helper.reply(request, 'prepared');
+    });
+    const replacement = nextHelper((request, helper) => {
+      if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: clipboardSequence });
+    });
+    sequenceRead.mockRestore();
+    const delivery = pasteText(syntheticFinal.text, {
+      targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1, signal: controller.signal,
+    });
+    await Promise.race([authorizationStarted.promise, delivery.then(() => { throw new Error('Authorization did not start'); })]);
+    controller.abort();
+    authorizationRead.resolve(syntheticFinal.text);
+    await expect(delivery).resolves.toMatchObject({ kind: 'skipped_unsafe', reason: 'superseded' });
+    await Bun.sleep(850);
+    expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text]]);
+    expect(types(original)).toEqual(['ready', 'sequence', 'sequence', 'sequence', 'paste']);
+    expect(types(replacement)).toEqual(['ready']);
+
+    const restored = Promise.withResolvers<void>();
+    clipboardWriteText.mockImplementationOnce(async text => {
+      setSyntheticClipboard([new MockClipboardItem({ 'text/plain': text })], text);
+      restored.resolve();
+    });
+    replacement.reply(replacement.requests[0]!, 'ready');
+    await restored.promise;
+    expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text], [baseline]]);
+    expect(types(replacement)).toEqual(['ready', 'sequence']);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
   test('keeps a user copy made during a stalled baseline read while the helper stays ready', async () => {
     const paste = await readyPasteHelper();
     const baseline = 'Synthetic baseline';
