@@ -81,8 +81,9 @@ The persistent Windows helper prepares each paste before Eve authorizes keyboard
 input. Eve verifies clipboard ownership and the operation generation at dispatch,
 including immediately before a one-shot fallback. Both SendInput paths verify
 the Win32 clipboard sequence sampled after Eve's write before changing focus.
-After any focus restoration, they verify the sequence and captured window
-handle again just before sending Ctrl+V. A mismatch cancels the paste. An
+Focus restoration uses the normal Windows activation rules. Afterward the
+helpers verify the sequence and captured window handle again just before
+sending Ctrl+V. A mismatch cancels the paste. An
 unavailable clipboard sequence skips SendInput dispatch. Both saved paste method
 values, `sendinput` and legacy `vbscript`, use this guarded SendInput path.
 A failed transport can fall back while the request is still in preparation.
