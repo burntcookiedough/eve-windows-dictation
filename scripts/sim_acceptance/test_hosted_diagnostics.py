@@ -44,6 +44,25 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fixture_reason(FixtureUnavailable("untrusted text")), "unspecified-fixture")
         self.assertEqual(fixture_reason(OSError("untrusted text")), "OSError")
 
+    def test_exported_helper_log_only_contains_allowlisted_startup_lines(self):
+        ready = '[2026-11-29 03:00:06] INFO  [PasteHelper] Paste helper ready channel="paste" spawnToReadyMs=5350'
+        failure = ('[2026-11-29 03:00:02] WARN  [PasteHelper] Paste helper failed during startup '
+                   'channel="snapshot" reason="Paste helper exited"')
+        diagnostic = ('[2026-11-29 03:00:02] WARN  [PasteHelper] Paste helper startup diagnostics '
+                      'channel="snapshot" exitCode=1 diagnostic="add_type_failed"')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "warmup.out.log").write_text(f"{ready}\n{ready} extra=C:/private/example\n", encoding="utf-8")
+            (root / "warmup.err.log").write_text(
+                f"{failure}\n{diagnostic}\n{diagnostic} synthetic private text\n", encoding="utf-8",
+            )
+            (root / "Q01.out.log").write_text(f"{ready}\n", encoding="utf-8")
+
+            hosted.write_helper_startup_log(root)
+            result = (root / "paste-helper-startup.log").read_text(encoding="utf-8")
+
+        self.assertEqual(result.splitlines(), [f"warmup {line}" for line in (failure, diagnostic, ready)])
+
     def test_smoke_distinguishes_pre_dispatch_skip_and_native_editor_failure(self):
         skipped = {
             "failed": True, "insert_matches_final": False, "delivery": "paste_skipped",
@@ -170,6 +189,27 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         result = await self.run_stub(RuntimeError("private diagnostic"), fallback=fallback)
         fallback.assert_awaited_once()
         self.assertEqual(result["app_fixture_gap"], "RuntimeError")
+
+    async def test_legacy_full_run_can_continue_after_first_paste_is_skipped(self):
+        skipped = {
+            "final_count": 1, "empty": False, "history_correct": True, "failed": False,
+            "insertion_count": 0, "delivery": "paste_skipped", "paste_helper_request_observed": False,
+        }
+
+        async def observe(_root, _install, _desktop, _clip, evidence, _output, _label, control_key):
+            evidence[control_key] = True
+            return skipped
+
+        warmup = AsyncMock(side_effect=observe)
+        trial = {"output_observed": True}
+        capture = AsyncMock(return_value=(trial, {}))
+        fallback = AsyncMock()
+        result = await self.run_stub(candidate_commit=hosted.LEGACY_PASTE_READINESS_COMMIT,
+                                     warmup=warmup, capture=capture, fallback=fallback)
+        self.assertEqual(result["warmup"], skipped)
+        self.assertEqual(result["trials"], [trial, trial])
+        warmup.assert_awaited_once()
+        fallback.assert_not_awaited()
 
     async def test_desktop_timeout_ignores_late_reply_before_next_reset(self):
         responses = asyncio.StreamReader()

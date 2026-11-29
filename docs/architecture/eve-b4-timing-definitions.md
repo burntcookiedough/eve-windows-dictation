@@ -98,11 +98,12 @@ helpers. The server state carries `pasteReadiness` (`off`, `warming`, `ready`
 or `degraded`). While it is `warming`, the app shows "dictation ready · paste
 warming up". The hosted harness waits for paste readiness to settle on
 candidates that report it. After 10 seconds without both helpers, Eve reports
-Ready with auto-paste degraded. A helper that disconnects after reaching ready
-gets an immediate replacement. If a helper fails during startup, Eve retries
-in the background with increasing delays while auto-paste is enabled. Enabling
-auto-paste in Settings starts the same warm-up. Disabling it cancels retries
-and stops the foreground helper once any in-flight capture has settled.
+Ready with auto-paste degraded. Each startup has up to 15 seconds to complete.
+A helper that disconnects after reaching ready gets an immediate replacement.
+If startup fails, Eve retries once after 500 ms and once more after 1 second.
+After that, the next hotkey or enabling auto-paste starts a new warm-up.
+Disabling auto-paste cancels retries and stops the foreground helper once any
+in-flight capture has settled.
 
 The foreground target is bound to the hotkey keydown. The global hook reports
 the keydown's `KBDLLHOOKSTRUCT.time`, a 32-bit `GetTickCount` value, and Eve

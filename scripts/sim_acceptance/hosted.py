@@ -60,6 +60,19 @@ LISTENING = {"listening", "transcribing"}
 DESKTOP_COMMAND_TIMEOUT_S = 10
 IMMEDIATE_STOP_WINDOW_MS = 400
 FIXTURE_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
+# Export only complete helper startup records with fixed labels and numeric fields.
+HELPER_CHANNEL_FIELD = r'channel="(?:snapshot|paste)"'
+HELPER_STARTUP_LOG = re.compile(
+    r'\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\] (?:'
+    rf'INFO  \[PasteHelper\] Paste helper ready {HELPER_CHANNEL_FIELD} spawnToReadyMs=[0-9]{{1,8}}'
+    rf'|WARN  \[PasteHelper\] Paste helper failed during startup {HELPER_CHANNEL_FIELD} reason="'
+    r'(?:Paste helper (?:request timed out|exited|process failed|input closed|output failed)'
+    r'|Malformed paste helper response|Oversized paste helper response'
+    r'|Could not write paste helper request|Paste operation cancelled)"'
+    rf'|WARN  \[PasteHelper\] Paste helper startup diagnostics {HELPER_CHANNEL_FIELD} '
+    r'exitCode=(?:null|-?[0-9]{1,10}) diagnostic="'
+    r'(?:add_type_failed|tracker_start_timeout|tracker_start_failed|other_stderr|no_stderr)")'
+)
 # Match the app trace allowlist before copying a reason into public evidence.
 PASTE_PRE_DISPATCH_REASONS = {
     "helper_absent", "helper_unready", "helper_busy", "rpc_timeout", "no_hwnd",
@@ -415,6 +428,25 @@ def detect_paste_diagnostics(*logs):
     }
     text = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in logs)
     return {name: text.count(marker) for name, marker in signatures.items() if marker in text}
+
+
+def write_helper_startup_log(root):
+    records = []
+    for label in ("tls-interrupt", "warmup", "smoke-relaunch"):
+        launch_records = []
+        for stream in ("out", "err"):
+            try:
+                path = root / f"{label}.{stream}.log"
+                with path.open(encoding="utf-8", errors="replace") as log:
+                    for line in log:
+                        line = line.rstrip("\r\n")
+                        if HELPER_STARTUP_LOG.fullmatch(line):
+                            launch_records.append(line)
+            except FileNotFoundError:
+                continue
+        records.extend(f"{label} {line}\n" for line in sorted(launch_records, key=lambda line: line[:21]))
+    if records:
+        (root / "paste-helper-startup.log").write_text("".join(records), encoding="utf-8")
 
 
 async def history(main):
@@ -1130,6 +1162,10 @@ async def run(args):
         if editor_process.returncode is None:
             editor_process.kill()
         await editor_process.wait()
+        try:
+            write_helper_startup_log(root)
+        except OSError:
+            print("Sanitized paste helper startup log unavailable.", flush=True)
 
 
 def main():

@@ -159,6 +159,7 @@ interface HelperRequest {
 class FakePasteHelper extends EventEmitter {
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
   readonly kill = mock(() => {});
   readonly requests: HelperRequest[] = [];
 
@@ -1082,7 +1083,7 @@ describe('persistent paste helper', () => {
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(spawn).toHaveBeenCalledWith('powershell',
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', expect.any(String)],
-      { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     expect(child.requests.map(({ type }) => type)).toEqual([
       'ready', 'paste', 'commit', 'paste', 'commit', 'paste', 'commit',
     ]);
@@ -1342,6 +1343,72 @@ describe('persistent paste helper', () => {
       expect(replacement.requests.map(({ type }) => type)).toEqual(['ready', 'foreground']);
     } finally {
       helper.shutdown();
+    }
+  });
+
+  test('stops retrying failed startups after three attempts and rewarms on the next hotkey', async () => {
+    nextHelper();
+    const lastFailure = Promise.withResolvers<void>();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      nextHelper((_request, child) => queueMicrotask(() => {
+        child.crash();
+        if (attempt === 3) lastFailure.resolve();
+      }));
+    }
+    const restarted = nextHelper((request, child) => {
+      if (request.type === 'ready') child.reply(request, 'ready');
+      else child.reply(request, 'rejected', { reason: 'tracker_unready' });
+    });
+    const helper = new PersistentPasteHelper(50);
+    try {
+      await expect(helper.warmUp()).rejects.toThrow();
+      await lastFailure.promise;
+      await Bun.sleep(2100);
+      expect(helper.readiness()).toBe('degraded');
+      expect(spawn).toHaveBeenCalledTimes(4); // One paste helper and three snapshot attempts.
+
+      expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'tracker_unready' });
+      expect(types(restarted)).toEqual(['ready', 'foreground']);
+      expect(helper.readiness()).toBe('ready');
+    } finally {
+      helper.shutdown();
+    }
+  }, 8000);
+
+  test('accepts a startup ready reply after five seconds', async () => {
+    nextHelper();
+    const snapshot = nextHelper(() => {});
+    const helper = new PersistentPasteHelper();
+    try {
+      const warming = helper.warmUp().then(() => true, () => false);
+      await Bun.sleep(5250);
+      snapshot.reply(snapshot.requests[0]!, 'ready');
+      expect(await warming).toBe(true);
+      expect(snapshot.kill).not.toHaveBeenCalled();
+      expect(helper.readiness()).toBe('ready');
+    } finally {
+      helper.shutdown();
+    }
+  }, 10_000);
+
+  test('logs only allowlisted startup stderr diagnostics from a bounded buffer', async () => {
+    nextHelper();
+    const snapshot = nextHelper(() => {});
+    const helper = new PersistentPasteHelper();
+    const writes = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const warming = helper.warmUp();
+      snapshot.stderr.write('synthetic untrusted text\r\nEVE_HELPER_TRACKER_START_TIMEOUT\r\n');
+      snapshot.stderr.write('x'.repeat(5000) + '\r\nEVE_HELPER_ADD_TYPE_FAILED\r\n');
+      snapshot.crash();
+      await expect(warming).rejects.toThrow();
+      const log = writes.mock.calls.map(([line]) => String(line)).join('');
+      expect(log).toContain('exitCode=1 diagnostic="tracker_start_timeout"');
+      expect(log).not.toContain('add_type_failed');
+      expect(log).not.toContain('synthetic untrusted text');
+    } finally {
+      helper.shutdown();
+      writes.mockRestore();
     }
   });
 

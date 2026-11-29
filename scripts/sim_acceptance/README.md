@@ -51,6 +51,9 @@ Eve's main clock for stop-to-final and for paste helper diagnostics. The
 completed trace's allowlisted `paste_pre_dispatch_reason` is retained when the
 candidate provides it. Warm-up evidence also records the time from app
 readiness to the first hotkey and counts foreground helper startup failures.
+The hosted artifact includes `paste-helper-startup.log` when helper startup
+records are available. It contains allowlisted Eve log lines with helper
+channels, elapsed times, and fixed failure codes for the warm-up launches.
 For the GPU latency estimate the scorer adds the largest observed close/quiet
 stop-to-insert minus main stop-to-final interval per mode. This subtraction
 uses durations and includes hotkey delivery and observer timing. Full GPU
@@ -59,7 +62,8 @@ editor latency remains open.
 The warm-up exercises actual desktop focus, global hotkeys, fake microphone,
 model output, History and Win32 paste. If the hosted desktop cannot establish
 this chain in a legacy full run, the CPU fallback streams the same WAVs to the
-bundled verified server at real-time speed. This yields replay-only stop-to-final, accuracy and
+bundled verified server at real-time speed. A warm-up fixture error fails a
+non-legacy full run without bundled replay. Replay yields stop-to-final, accuracy and
 server resource observations. Editor insertion, clipboard, app-side timing
 and resources remain open on the fallback.
 Replay uses a different audio and finalization path, so its timings are
