@@ -355,6 +355,8 @@ export class PersistentPasteHelper {
       this.disconnect(connection, 'Paste helper exited');
       if (connection.startupFailed) {
         // Compiler diagnostics can contain paths and arbitrary text. Log only known markers.
+        // PowerShell can emit CLIXML progress on stderr, so other_stderr can
+        // mean progress output alone. Use the exit code alongside it.
         const lines = stderr.split(/\r?\n/);
         const diagnostic = lines.includes('EVE_HELPER_ADD_TYPE_FAILED') ? 'add_type_failed'
           : lines.includes('EVE_HELPER_TRACKER_START_TIMEOUT') ? 'tracker_start_timeout'

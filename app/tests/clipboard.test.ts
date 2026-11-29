@@ -1346,7 +1346,7 @@ describe('persistent paste helper', () => {
     }
   });
 
-  test('stops retrying failed startups after three attempts and rewarms on the next hotkey', async () => {
+  test('stops after three startup attempts and gives the next hotkey a fresh retry budget', async () => {
     nextHelper();
     const lastFailure = Promise.withResolvers<void>();
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -1355,9 +1355,12 @@ describe('persistent paste helper', () => {
         if (attempt === 3) lastFailure.resolve();
       }));
     }
+    const hotkeyAttempt = nextHelper((_request, child) => queueMicrotask(() => child.crash()));
+    const hotkeyRetry = nextHelper((_request, child) => queueMicrotask(() => child.crash()));
+    const recovered = Promise.withResolvers<void>();
     const restarted = nextHelper((request, child) => {
-      if (request.type === 'ready') child.reply(request, 'ready');
-      else child.reply(request, 'rejected', { reason: 'tracker_unready' });
+      child.reply(request, 'ready');
+      recovered.resolve();
     });
     const helper = new PersistentPasteHelper(50);
     try {
@@ -1367,13 +1370,48 @@ describe('persistent paste helper', () => {
       expect(helper.readiness()).toBe('degraded');
       expect(spawn).toHaveBeenCalledTimes(4); // One paste helper and three snapshot attempts.
 
-      expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'tracker_unready' });
-      expect(types(restarted)).toEqual(['ready', 'foreground']);
+      expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'helper_absent' });
+      await Promise.race([recovered.promise, Bun.sleep(2500)]);
+      expect(types(hotkeyAttempt)).toEqual(['ready']);
+      expect(types(hotkeyRetry)).toEqual(['ready']);
+      expect(types(restarted)).toEqual(['ready']);
       expect(helper.readiness()).toBe('ready');
     } finally {
       helper.shutdown();
     }
   }, 8000);
+
+  test('reaching ready restores the retry budget for the next replacement', async () => {
+    nextHelper();
+    const failStartup = (_request: HelperRequest, child: FakePasteHelper) => queueMicrotask(() => child.crash());
+    nextHelper(failStartup);
+    nextHelper(failStartup);
+    const firstReady = Promise.withResolvers<void>();
+    const snapshot = nextHelper((request, child) => {
+      child.reply(request, 'ready');
+      firstReady.resolve();
+    });
+    const failedReplacement = nextHelper(failStartup);
+    const recovered = Promise.withResolvers<void>();
+    const replacement = nextHelper((request, child) => {
+      child.reply(request, 'ready');
+      recovered.resolve();
+    });
+    const helper = new PersistentPasteHelper();
+    try {
+      await expect(helper.warmUp()).rejects.toThrow();
+      await Promise.race([firstReady.promise, Bun.sleep(2500)]);
+      expect(helper.readiness()).toBe('ready');
+
+      snapshot.crash();
+      await Promise.race([recovered.promise, Bun.sleep(1500)]);
+      expect(types(failedReplacement)).toEqual(['ready']);
+      expect(types(replacement)).toEqual(['ready']);
+      expect(helper.readiness()).toBe('ready');
+    } finally {
+      helper.shutdown();
+    }
+  }, 7000);
 
   test('accepts a startup ready reply after five seconds', async () => {
     nextHelper();
@@ -1390,6 +1428,28 @@ describe('persistent paste helper', () => {
       helper.shutdown();
     }
   }, 10_000);
+
+  test('recovers when the original helper answers after the ten-second readiness deadline', async () => {
+    nextHelper();
+    const snapshot = nextHelper(() => {});
+    const helper = new PersistentPasteHelper(10_000);
+    const reported: string[] = [];
+    helper.onReadinessChange(readiness => reported.push(readiness));
+    try {
+      const warming = helper.warmUp().then(() => true, () => false);
+      await Bun.sleep(11_000);
+      expect(helper.readiness()).toBe('degraded');
+      expect(snapshot.kill).not.toHaveBeenCalled();
+
+      snapshot.reply(snapshot.requests[0]!, 'ready');
+      expect(await warming).toBe(true);
+      expect(helper.readiness()).toBe('ready');
+      expect(reported).toEqual(['warming', 'degraded', 'ready']);
+      expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      helper.shutdown();
+    }
+  }, 15_000);
 
   test('logs only allowlisted startup stderr diagnostics from a bounded buffer', async () => {
     nextHelper();
