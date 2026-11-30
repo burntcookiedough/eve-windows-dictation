@@ -12,6 +12,12 @@
   import { disposeServerStatus, initializeServerStatus, serverStatusState } from './server-status';
   import { initializeRecordingRendererState } from './recording-renderer-state';
   import { hasVisibleNavigationBlocker } from './navigation-shortcuts';
+  import {
+    hasSeenLaunchIntro,
+    markLaunchIntroSeen,
+    prefersReducedMotion,
+    shouldShowLaunchIntro,
+  } from './launch-intro';
   import type { Settings } from '$shared/types';
 
   type PrimaryView = 'home' | 'insights' | 'history' | 'settings';
@@ -26,7 +32,11 @@
   });
   let testVisited = $state(false);
   let appearance = $state<Settings['appearance']>('dark');
-  let introVisible = $state(true);
+  const showIntroOnStartup = shouldShowLaunchIntro();
+  if (!showIntroOnStartup && !hasSeenLaunchIntro()) {
+    markLaunchIntroSeen();
+  }
+  let introVisible = $state(showIntroOnStartup);
   let introGeneration = $state(0);
   let navElement: HTMLElement | null = null;
   let indicator = $state({ left: 0, width: 0 });
@@ -54,8 +64,17 @@
     requestAnimationFrame(updateIndicator);
   }
 
+  function completeIntro(): void {
+    introVisible = false;
+    markLaunchIntroSeen();
+  }
+
   function replayIntro(): void {
     selectView('home');
+    if (prefersReducedMotion()) {
+      introVisible = false;
+      return;
+    }
     introGeneration += 1;
     introVisible = true;
   }
@@ -216,7 +235,7 @@
         phase={serverSnapshot.phase}
         modelName={modelName}
         progressPercent={progressPercent}
-        onComplete={() => { introVisible = false; }}
+        onComplete={completeIntro}
       />
     {/key}
   {/if}

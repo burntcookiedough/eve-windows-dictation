@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ServerStatusPhase } from '../server-status';
+  import { startLaunchIntroSequence } from '../launch-intro';
   import Cactus from './Cactus.svelte';
 
   interface Props {
@@ -37,33 +38,26 @@
   });
 
   onMount(() => {
-    let active = true;
-    let finishTimer: number | null = null;
-    const runFrame = requestAnimationFrame(() => { running = true; });
-    const flightTimer = window.setTimeout(() => {
-      if (!active || !plant) return;
-      const source = plant.querySelector('svg');
-      const target = document.querySelector<SVGSVGElement>('[data-home-cactus="true"]');
-      if (source && target) {
-        const from = source.getBoundingClientRect();
-        const to = target.getBoundingClientRect();
-        const scale = from.height > 0 ? to.height / from.height : 1;
-        const dx = to.left + to.width / 2 - (from.left + from.width / 2);
-        const dy = to.top + to.height / 2 - (from.top + from.height / 2);
-        flightTransform = `translate(${dx}px, ${dy}px) scale(${scale})`;
-      }
-      flying = true;
-      finishTimer = window.setTimeout(() => {
-        if (active) onComplete();
-      }, 1000);
-    }, 2300);
-
-    return () => {
-      active = false;
-      cancelAnimationFrame(runFrame);
-      window.clearTimeout(flightTimer);
-      if (finishTimer !== null) window.clearTimeout(finishTimer);
-    };
+    return startLaunchIntroSequence({
+      onRun: () => {
+        running = true;
+      },
+      onFly: () => {
+        if (!plant) return;
+        const source = plant.querySelector('svg');
+        const target = document.querySelector<SVGSVGElement>('[data-home-cactus="true"]');
+        if (source && target) {
+          const from = source.getBoundingClientRect();
+          const to = target.getBoundingClientRect();
+          const scale = from.height > 0 ? to.height / from.height : 1;
+          const dx = to.left + to.width / 2 - (from.left + from.width / 2);
+          const dy = to.top + to.height / 2 - (from.top + from.height / 2);
+          flightTransform = `translate(${dx}px, ${dy}px) scale(${scale})`;
+        }
+        flying = true;
+      },
+      onComplete,
+    });
   });
 </script>
 
