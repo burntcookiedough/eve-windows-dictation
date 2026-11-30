@@ -25,7 +25,7 @@
 
 ## Upgrade from v0.9.0-beta.1
 
-After publication, run the Windows x64 web installer in the same Windows account
+Run the Windows x64 web installer in the same Windows account
 to keep your settings and History. Eve can reuse a compatible NVIDIA GPU pack.
 The web installer needs internet access. Model weights and the optional NVIDIA
 GPU pack are separate downloads on a fresh install.
@@ -39,7 +39,7 @@ the pack on CUDA without downloading it again. This covers one machine.
 The web installer is unsigned. Windows SmartScreen may show “Windows protected
 your PC” and ask for confirmation.
 
-Once this release is published, download the installer and `SHA256SUMS.txt`
+Download the installer and `SHA256SUMS.txt`
 from the official GitHub release. In PowerShell, from the download folder, run
 `Get-FileHash -Algorithm SHA256 -LiteralPath '.\Eve.Web.Setup.0.9.0-beta.2.exe'`.
 Compare the hash with the entry for that installer in `SHA256SUMS.txt`. If they
@@ -48,7 +48,7 @@ match and SmartScreen shows the warning, select **More info** → **Run anyway**
 
 ## Acceptance and known limitations
 
-This exact installer passed the hosted installer lifecycle (install, upgrade, rollback and removal), packaged History on the same bytes, and the full simulated acceptance run in four acoustic setups. Files, checksums and the build manifest were verified before publication.
+This exact installer passed the hosted installer lifecycle (install, upgrade, rollback and removal), packaged History on the same bytes, and completed the full simulated acceptance run in four acoustic setups with the results below, including two known target misses. Files, checksums and the build manifest were verified before publication.
 
 - The first dictation after launch pasted once into the right window in all four simulated setups.
 - Quitting or cancelling while Eve finishes a dictation, and closing the target window before paste, now pass their simulated checks. Both failed in beta.1.
