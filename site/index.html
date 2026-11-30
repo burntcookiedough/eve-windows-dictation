@@ -60,7 +60,7 @@
       {
         "@type": "Question",
         "name": "Does Eve process speech locally?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Yes. In the packaged app, speech recognition runs in a local service on your machine, and audio and transcripts are never uploaded. Eve uses the network to download the web installer payload, the speech model on first use, and the optional GPU pack if you install it. It also checks GitHub for a new release on launch, at most once a day. You can turn that check off in Settings." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. In the packaged app, speech recognition runs in a local service on your machine, and audio and transcripts are never uploaded. Eve uses the network to download the web installer payload, the speech model (on first launch, and again when you pick a model that is not cached yet), and the optional GPU pack if you install it. It also checks GitHub for a new release on launch, at most once a day. You can turn that check off in Settings." }
       },
       {
         "@type": "Question",
@@ -386,7 +386,7 @@
       <dl class="rows">
         <div class="reveal"><dt>recognition</dt><dd>Speech recognition runs in a local service bundled with the app. Audio and transcripts are never uploaded.</dd></div>
         <div class="reveal"><dt>history</dt><dd>History and Insights live in a local SQLite database. History is kept forever unless you set an age limit. Long-dictation audio is temporary and is never written to History or logs.</dd></div>
-        <div class="reveal"><dt>network</dt><dd>Used to download the installer payload, model weights on first use, and the optional GPU pack if you install it. On launch, at most once a day, Eve also checks GitHub for a new release. You can turn this off.</dd></div>
+        <div class="reveal"><dt>network</dt><dd>Used to download the installer payload, model weights (on first launch, and again when you pick a model that is not cached yet), and the optional GPU pack if you install it. On launch, at most once a day, Eve also checks GitHub for a new release. You can turn this off.</dd></div>
         <div class="reveal"><dt>diagnostics</dt><dd>No telemetry. Copied diagnostics exclude logs, file paths, History, and transcript text. Review any report before you share it.</dd></div>
       </dl>
       <a class="link" href="https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/PRIVACY.md">read the privacy details →</a>
@@ -431,7 +431,7 @@
       <div class="faq-list">
         <div class="faq-item">
           <h3>Does Eve process speech locally?</h3>
-          <p>Yes. In the packaged app, speech recognition runs in a local service on your machine, and audio and transcripts are never uploaded. Eve uses the network to download the web installer payload, the speech model on first use, and the optional GPU pack if you install it. It also checks GitHub for a new release on launch, at most once a day. You can turn that check off in Settings.</p>
+          <p>Yes. In the packaged app, speech recognition runs in a local service on your machine, and audio and transcripts are never uploaded. Eve uses the network to download the web installer payload, the speech model (on first launch, and again when you pick a model that is not cached yet), and the optional GPU pack if you install it. It also checks GitHub for a new release on launch, at most once a day. You can turn that check off in Settings.</p>
         </div>
         <div class="faq-item">
           <h3>What data does Eve keep, and where?</h3>

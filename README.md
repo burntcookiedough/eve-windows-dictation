@@ -129,7 +129,8 @@ Checksums (`SHA256SUMS.txt`, `SHA512SUMS.txt`) are published with each release.
   written to History or logs.
 - The network is used only to check for new Eve releases once a day via an anonymous
   GitHub Releases request (notify-only, toggleable in Settings), to download the
-  installer payload, model weights on first use, and the optional GPU pack if you install it.
+  installer payload, model weights (on first launch, and again when you pick a model that is not
+  cached yet), and the optional GPU pack if you install it.
 - Copied diagnostics exclude logs, file paths, History, and transcript text.
 
 Full details are in [PRIVACY.md](PRIVACY.md).
@@ -167,4 +168,5 @@ Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.
 Released under the [MIT License](LICENSE).
 
 <p align="center"><sub>The screenshots use demo data, not real dictations. They are from an earlier build:
-Settings still shows an output style menu, and History still shows an "edited" filter.</sub></p>
+Settings still shows an output style menu, History still shows an "edited" filter, and the pill image
+still shows a word count when done.</sub></p>

@@ -35,7 +35,7 @@ Each release publishes SHA256SUMS.txt and SHA512SUMS.txt.
 - In the packaged app, speech recognition runs on your machine. Audio and transcripts are never uploaded.
 - No account and no telemetry.
 - History and Insights live in a local SQLite database. History is kept forever unless you choose to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never written to History or logs.
-- The network is used to download the installer payload, model weights on first use, and the optional GPU pack if you install it. On launch, at most once a day, Eve also asks the GitHub Releases API whether a newer release exists; you can turn this off. A developer can also connect to a separately started localhost speech service.
+- The network is used to download the installer payload, model weights (on first launch, and again when you pick a model that is not cached yet), and the optional GPU pack if you install it. On launch, at most once a day, Eve also asks the GitHub Releases API whether a newer release exists; you can turn this off. A developer can also connect to a separately started localhost speech service.
 - Copied diagnostics exclude logs, file paths, History, and transcript text. Review any report before sharing it.
 
 ## Optional NVIDIA GPU pack
