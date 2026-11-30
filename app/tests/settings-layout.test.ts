@@ -132,6 +132,7 @@ describe('Settings redesign contracts', () => {
     expect(settings).toContain('collapsible');
     expect(settings).toContain('summary={advancedSettingsSummary}');
     expect(settings).toContain('open={advancedSettingsNeedAttention}');
+    expect(settings).toContain('open={troubleshootingNeedsAttention}');
     expect(settings).toContain('id="compatibility-controls"');
     expect(settings).toContain("'whisper_device'");
     expect(settings).toContain("'whisper_compute_type'");

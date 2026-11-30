@@ -38,11 +38,11 @@ describe('Gate 5 information architecture', () => {
     expect(appView).toContain('app-nav__indicator');
   });
 
-  test('keeps server controls in Engine and embeds diagnostics in its disclosure', () => {
+  test('keeps server controls in Engine Troubleshooting with diagnostics', () => {
     expect(settingsView).toContain("import ServerView");
     expect(settingsView).toContain('<SettingsSection title="Engine"');
     expect(settingsView).toContain('label="Server"');
-    expect(settingsView).toContain('title="Diagnostics"');
+    expect(settingsView).toContain('title="Troubleshooting"');
     expect(settingsView).toContain('data-server-diagnostics');
     expect(settingsView).toContain('<ServerView embedded />');
 

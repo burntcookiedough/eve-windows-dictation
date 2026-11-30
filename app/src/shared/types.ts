@@ -250,7 +250,6 @@ export interface HistoryFilters {
   minDuration?: number;
   maxDuration?: number;
   minConfidence?: number;
-  editedOnly?: boolean;
 }
 
 // Response from history queries

@@ -142,11 +142,11 @@ async function main() {
       ['all', ['fixture-1', 'fixture-2']],
       ['quick', ['fixture-1']],
       ['long', ['fixture-2']],
-      ['edited', ['fixture-1']],
     ]) {
       await clickSelector(window, `[data-history-session-filter="${filter}"]`);
       tabIds[filter] = await waitForEntryIds(window, expected, `${filter} tab`);
     }
+    const editedTabPresent = await window.webContents.executeJavaScript(`document.querySelector('[data-history-session-filter="edited"]') !== null`);
     await clickSelector(window, '[data-history-session-filter="all"]');
     await window.webContents.executeJavaScript(`(() => {
       const input = document.querySelector('input[type="search"]');
@@ -231,6 +231,7 @@ async function main() {
     await clickSelector(window, '[data-history-selection-toggle]');
     historyControls = {
       tabIds,
+      editedTabPresent,
       search: { ids: searchIds, highlight: searchHighlight, filter: searchFilter },
       moreFilters: { opened: moreFiltersOpened, ids: detailedFilterIds, filters: detailedFilters, closed: moreFiltersClosed },
       expandedEntry: { visible: expandedEntry.visible, metrics: expandedEntry.metrics },

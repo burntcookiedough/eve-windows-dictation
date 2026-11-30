@@ -69,7 +69,7 @@ into a small timer pill while you talk, and disappears when the text is pasted.
   <tr>
     <td width="50%" valign="top">
       <img src="site/assets/screens/eve-history.png" alt="History">
-      <p><strong>History</strong><br>Every dictation, searchable and filterable by quick, long, or edited. Copy, delete, or export to JSON or CSV.</p>
+      <p><strong>History</strong><br>Every dictation, searchable and filterable by quick or long, date, length, and confidence. Copy, delete, or export to JSON or CSV.</p>
     </td>
     <td width="50%" valign="top">
       <img src="site/assets/screens/eve-settings.png" alt="Settings">

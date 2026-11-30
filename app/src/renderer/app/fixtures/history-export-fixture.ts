@@ -57,8 +57,7 @@ function matchingEntries(filters?: HistoryFilters): HistoryEntryWithGroup[] {
     && (filters?.dateTo === undefined || entry.timestamp <= filters.dateTo)
     && (filters?.minDuration === undefined || entry.audioDuration >= filters.minDuration)
     && (filters?.maxDuration === undefined || entry.audioDuration <= filters.maxDuration)
-    && (filters?.minConfidence === undefined || entry.confidence >= filters.minConfidence)
-    && (!filters?.editedOnly || entry.editedAt !== undefined),
+    && (filters?.minConfidence === undefined || entry.confidence >= filters.minConfidence),
   );
 }
 
