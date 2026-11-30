@@ -1,6 +1,7 @@
 import type { HistoryRetention, HistoryRetentionSetRequest } from './types.js';
 
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
+export const AUTO_RETENTION_MIN_THRESHOLD = 20;
 
 export const HISTORY_RETENTION_DAYS: Readonly<Record<Exclude<HistoryRetention, 'forever'>, number>> = {
   '90d': 90,
@@ -32,26 +33,28 @@ export function getRetentionDays(retention: HistoryRetention): number | null {
 }
 
 /**
- * Compute the exclusive upper-bound timestamp for expired entries.
- *
- * When entries exist, the reference time is `min(now, newestTimestamp)` so a
- * forward system-clock jump never deletes dictations within the retention
- * window of the newest entry. Backward clock skew (`now < newestTimestamp`) is
- * handled separately by skipping cleanup altogether.
+ * Compute the exclusive upper-bound timestamp (`now - retention`) for entries
+ * strictly older than the selected retention window.
  */
 export function getRetentionCutoffTimestamp(
   retention: HistoryRetention,
   now = Date.now(),
-  newestTimestamp: number | null = null,
 ): number | null {
   const days = getRetentionDays(retention);
   if (days === null || !Number.isFinite(now) || now <= 0) return null;
-  const referenceNow =
-    newestTimestamp !== null && Number.isFinite(newestTimestamp)
-      ? Math.min(now, newestTimestamp)
-      : now;
-  const cutoff = referenceNow - days * MS_PER_DAY;
+  const cutoff = now - days * MS_PER_DAY;
   return Number.isFinite(cutoff) ? cutoff : null;
+}
+
+/**
+ * Maximum number of entries an automatic (startup or scheduled) retention pass
+ * may delete without pausing for user review: `max(20, 2 * maxPreviousAutoDeleted)`.
+ */
+export function getAutoRetentionThreshold(maxAutoDeletedCount: number): number {
+  const safeMax = Number.isFinite(maxAutoDeletedCount) && maxAutoDeletedCount > 0
+    ? Math.floor(maxAutoDeletedCount)
+    : 0;
+  return Math.max(AUTO_RETENTION_MIN_THRESHOLD, 2 * safeMax);
 }
 
 /**

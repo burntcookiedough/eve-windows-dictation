@@ -338,9 +338,40 @@
     }
   }
 
+  async function reviewPausedRetention(): Promise<void> {
+    if (exporting || bulkDeleting || retentionSaving || retentionPreviewLoading || historyRetention === 'forever') return;
+    retentionTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const generation = ++retentionRequestGeneration;
+    retentionDraft = historyRetention;
+    retentionStep = 'confirm';
+    retentionPreview = null;
+    retentionPreviewLoading = true;
+    retentionFeedback = '';
+    retentionDialogOpen = true;
+    void tick().then(() => {
+      if (!retentionDialogOpen) return;
+      const firstButton = retentionDialog?.querySelector<HTMLButtonElement>('button:not([disabled])');
+      (firstButton ?? retentionDialog)?.focus();
+    });
+    try {
+      const preview = await window.murmurMain.previewHistoryRetention(historyRetention);
+      if (generation !== retentionRequestGeneration || !retentionDialogOpen) return;
+      retentionPreview = preview;
+    } catch (err) {
+      if (generation !== retentionRequestGeneration) return;
+      console.error('Failed to preview paused History retention:', err);
+      retentionFeedback = 'Could not check how many entries would be deleted. Try again.';
+    } finally {
+      if (generation === retentionRequestGeneration) {
+        retentionPreviewLoading = false;
+      }
+    }
+  }
+
   async function commitRetentionChoice(confirmed: boolean): Promise<void> {
     if (retentionSaving || retentionPreviewLoading) return;
-    if (requiresRetentionConfirmation(historyRetention, retentionDraft) && !confirmed) {
+    const confirmingPaused = retentionDraft === historyRetention && (retentionStatus?.pausedCount ?? 0) > 0;
+    if ((requiresRetentionConfirmation(historyRetention, retentionDraft) || confirmingPaused) && !confirmed) {
       return;
     }
 
@@ -356,8 +387,9 @@
       historyRetention = result.settings.historyRetention;
       retentionStatus = {
         retention: historyRetention,
-        clockSkewDetected: result.pruned.skippedReason === 'clock_skew',
-        newestTimestamp: retentionPreview?.newestTimestamp ?? retentionStatus?.newestTimestamp ?? null,
+        pausedCount: 0,
+        maxAutoDeletedCount: retentionStatus?.maxAutoDeletedCount ?? 0,
+        threshold: retentionStatus?.threshold ?? 20,
       };
       retentionSaving = false;
       closeRetentionDialog();
@@ -368,11 +400,6 @@
         await loadEntries(true);
         toast(
           `Deleted ${result.pruned.deletedCount} expired ${result.pruned.deletedCount === 1 ? 'entry' : 'entries'}; History retention set to ${HISTORY_RETENTION_LABELS[historyRetention]}.`,
-          'info',
-        );
-      } else if (result.pruned.skippedReason === 'clock_skew') {
-        toast(
-          `History retention set to ${HISTORY_RETENTION_LABELS[historyRetention]}; cleanup paused until system clock is corrected.`,
           'info',
         );
       } else {
@@ -697,10 +724,13 @@
     </div>
     {/if}
 
-    {#if retentionStatus?.clockSkewDetected && historyRetention !== 'forever'}
-      <p data-history-retention-warning class="retention-warning" role="status">
-        Automatic History cleanup is paused because your system clock appears earlier than your newest entry{retentionStatus.newestTimestamp !== null ? ` (${formatFullDate(retentionStatus.newestTimestamp)})` : ''}.
-      </p>
+    {#if retentionStatus && retentionStatus.pausedCount > 0 && historyRetention !== 'forever'}
+      <div data-history-retention-paused class="retention-warning" role="status">
+        <p>
+          Automatic History cleanup is paused: {retentionStatus.pausedCount} {retentionStatus.pausedCount === 1 ? 'entry is' : 'entries are'} older than {retentionLabel} (exceeds the {retentionStatus.threshold}-entry safety limit).
+        </p>
+        <button type="button" data-history-retention-review class="text-action" onclick={reviewPausedRetention}>Review and confirm</button>
+      </div>
     {/if}
 
     {#if pendingDeletes.length > 0}
@@ -842,26 +872,28 @@
         </div>
       {:else}
         <h2 id="retention-dialog-title">Confirm {HISTORY_RETENTION_LABELS[retentionDraft]} retention?</h2>
-        <p id="retention-dialog-description">Older entries will be permanently deleted at startup and once a day, and Insights will reflect only retained entries. This cannot be undone.</p>
+        <p id="retention-dialog-description">Entries older than {HISTORY_RETENTION_LABELS[retentionDraft]} will be deleted at startup and once a day, and Insights will reflect only retained entries. This cannot be undone.</p>
         <p class="retention-preview" data-history-retention-preview>
-          {#if retentionPreview?.clockSkewDetected}
-            Your system clock appears earlier than your newest History entry. No entries will be deleted until the clock is corrected.
+          {#if retentionPreviewLoading}
+            Checking how many entries will be deleted…
           {:else}
             {@const count = retentionPreview?.expiredCount ?? 0}
-            {count} existing {count === 1 ? 'entry' : 'entries'} older than {HISTORY_RETENTION_LABELS[retentionDraft]} will be permanently deleted now.
+            {count} existing {count === 1 ? 'entry' : 'entries'} older than {HISTORY_RETENTION_LABELS[retentionDraft]} will be deleted now.
           {/if}
         </p>
         {#if retentionFeedback}<p class="feedback" role="alert">{retentionFeedback}</p>{/if}
         <div class="dialog-actions">
-          <button type="button" onclick={() => { retentionStep = 'select'; retentionFeedback = ''; }} disabled={retentionSaving}>Back</button>
+          {#if retentionDraft !== historyRetention}
+            <button type="button" onclick={() => { retentionStep = 'select'; retentionFeedback = ''; }} disabled={retentionSaving}>Back</button>
+          {/if}
           <button type="button" onclick={closeRetentionDialog} disabled={retentionSaving}>Cancel</button>
           <button
             type="button"
             data-history-retention-confirm
             class="delete-action"
             onclick={() => void commitRetentionChoice(true)}
-            disabled={retentionSaving}
-            aria-busy={retentionSaving}
+            disabled={retentionSaving || retentionPreviewLoading || !retentionPreview?.confirmationToken}
+            aria-busy={retentionSaving || retentionPreviewLoading}
           >
             {#if retentionSaving}
               Applying…
@@ -964,7 +996,8 @@
   .retention-option-label { font-size: 12.5px; }
   .retention-option-description { color: var(--fg3); font-size: 10.5px; line-height: 1.45; }
   .retention-preview { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line2); color: var(--fg); font-size: 11.5px; line-height: 1.5; }
-  .retention-warning { padding: 8px 0; border-bottom: 1px solid var(--line); color: var(--fg2); font-size: 11px; line-height: 1.5; }
+  .retention-warning { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); color: var(--fg2); font-size: 11px; line-height: 1.5; }
+  .retention-warning button { flex: none; font-size: 11px; text-decoration: underline; text-underline-offset: 3px; }
   @media (max-width: 520px) {
     .history-view { padding-right: 0; padding-left: 0; }
     .filter-control-row { gap: 10px; }

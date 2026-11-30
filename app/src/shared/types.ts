@@ -287,22 +287,23 @@ export interface HistoryRetentionDryRun {
   retention: HistoryRetention;
   cutoffTimestamp: number | null;
   expiredCount: number;
-  clockSkewDetected: boolean;
-  newestTimestamp: number | null;
   confirmationToken?: string;
 }
 
 export interface HistoryRetentionStatus {
   retention: HistoryRetention;
-  clockSkewDetected: boolean;
-  newestTimestamp: number | null;
+  pausedCount: number;
+  maxAutoDeletedCount: number;
+  threshold: number;
 }
 
 export interface HistoryRetentionPruneResult {
   retention: HistoryRetention;
   deletedCount: number;
   deletedIds: string[];
-  skippedReason?: 'retention_forever' | 'clock_skew' | 'invalid_clock';
+  pausedCount?: number;
+  threshold?: number;
+  skippedReason?: 'retention_forever' | 'invalid_clock' | 'mass_deletion_guard';
 }
 
 export interface HistoryRetentionSetRequest {

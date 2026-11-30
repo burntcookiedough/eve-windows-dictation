@@ -26,14 +26,23 @@ export interface HistoryRetentionStore {
 }
 
 export interface HistoryRetentionServicePort {
-  getRetentionStatus(retention: HistoryRetention, now?: number): HistoryRetentionStatus;
+  getRetentionStatus(retention: HistoryRetention): HistoryRetentionStatus;
   previewRetention(retention: HistoryRetention, now?: number): HistoryRetentionDryRun;
-  pruneExpiredEntries(retention: HistoryRetention, now?: number): HistoryRetentionPruneResult;
+  pruneExpiredEntries(
+    retention: HistoryRetention,
+    now?: number,
+    options?: { automatic?: boolean },
+  ): HistoryRetentionPruneResult;
+  clearPausedRetention(): void;
 }
 
 /**
  * Main-process-owned one-time confirmation gate bound to a specific previewed
  * retention window and short expiry.
+ *
+ * The renderer is trusted application code, so this token is an anti-mistake
+ * guard against unconfirmed or stale updates rather than a security boundary
+ * against a compromised renderer.
  */
 export class HistoryRetentionConfirmationGate {
   private pending: { token: string; retention: HistoryRetention; expiresAt: number } | null = null;
@@ -93,9 +102,18 @@ export function validateSettingUpdate(
   }
 }
 
+function isConfirmingPausedCleanup(
+  current: HistoryRetention,
+  next: HistoryRetention,
+  historyService: Pick<HistoryRetentionServicePort, 'getRetentionStatus'> | null,
+): boolean {
+  if (next === 'forever' || current !== next || !historyService) return false;
+  return historyService.getRetentionStatus(current).pausedCount > 0;
+}
+
 export function previewHistoryRetentionSetting(
   store: Pick<HistoryRetentionStore, 'getRetention'>,
-  historyService: Pick<HistoryRetentionServicePort, 'previewRetention'>,
+  historyService: Pick<HistoryRetentionServicePort, 'previewRetention' | 'getRetentionStatus'>,
   tokenGate: HistoryRetentionConfirmationGate,
   retention: HistoryRetention,
   now = Date.now(),
@@ -104,7 +122,11 @@ export function previewHistoryRetentionSetting(
     throw new TypeError('Invalid history retention');
   }
   const preview = historyService.previewRetention(retention, now);
-  if (requiresRetentionConfirmation(store.getRetention(), retention)) {
+  const current = store.getRetention();
+  if (
+    requiresRetentionConfirmation(current, retention) ||
+    isConfirmingPausedCleanup(current, retention, historyService)
+  ) {
     return {
       ...preview,
       confirmationToken: tokenGate.issue(retention, now),
@@ -114,13 +136,13 @@ export function previewHistoryRetentionSetting(
 }
 
 /**
- * Validate a main-process confirmation token when enabling or tightening
- * retention, run the initial cleanup first, and persist the setting only after
- * cleanup succeeds so failures leave settings unchanged.
+ * Validate a main-process confirmation token when enabling, tightening, or
+ * confirming a paused retention cleanup, run the initial cleanup first, and
+ * persist the setting only after cleanup succeeds so failures leave settings unchanged.
  */
 export function applyHistoryRetentionSetting(
   store: HistoryRetentionStore,
-  historyService: Pick<HistoryRetentionServicePort, 'pruneExpiredEntries'> | null,
+  historyService: Pick<HistoryRetentionServicePort, 'pruneExpiredEntries' | 'getRetentionStatus' | 'clearPausedRetention'> | null,
   tokenGate: HistoryRetentionConfirmationGate,
   request: HistoryRetentionSetRequest,
   now = Date.now(),
@@ -130,7 +152,10 @@ export function applyHistoryRetentionSetting(
   }
 
   const current = store.getRetention();
-  const needsConfirmation = requiresRetentionConfirmation(current, request.retention);
+  const needsConfirmation =
+    requiresRetentionConfirmation(current, request.retention) ||
+    isConfirmingPausedCleanup(current, request.retention, historyService);
+
   if (needsConfirmation && !historyService) {
     throw new Error('History service is unavailable; try again.');
   }
@@ -140,13 +165,17 @@ export function applyHistoryRetentionSetting(
 
   const pruned: HistoryRetentionPruneResult =
     request.retention !== 'forever' && historyService
-      ? historyService.pruneExpiredEntries(request.retention, now)
+      ? historyService.pruneExpiredEntries(request.retention, now, { automatic: false })
       : {
           retention: request.retention,
           deletedCount: 0,
           deletedIds: [],
           ...(request.retention === 'forever' ? { skippedReason: 'retention_forever' as const } : {}),
         };
+
+  if (request.retention === 'forever' || current !== request.retention) {
+    historyService?.clearPausedRetention();
+  }
 
   if (needsConfirmation) {
     tokenGate.consume(request.confirmationToken, request.retention, now);
@@ -180,13 +209,13 @@ export function createHistoryRetentionIpcHandlers(
       return previewHistoryRetentionSetting(deps, historyService, tokenGate, retention, now);
     },
 
-    status(now = Date.now()): HistoryRetentionStatus {
+    status(): HistoryRetentionStatus {
       const retention = deps.getRetention();
       const historyService = deps.getHistoryService();
       if (!historyService) {
-        return { retention, clockSkewDetected: false, newestTimestamp: null };
+        return { retention, pausedCount: 0, maxAutoDeletedCount: 0, threshold: 20 };
       }
-      return historyService.getRetentionStatus(retention, now);
+      return historyService.getRetentionStatus(retention);
     },
 
     set(request: unknown, now = Date.now()): HistoryRetentionSetResult {
@@ -196,8 +225,8 @@ export function createHistoryRetentionIpcHandlers(
       const historyService = deps.getHistoryService();
       const result = applyHistoryRetentionSetting(deps, historyService, tokenGate, request, now);
       const status = historyService
-        ? historyService.getRetentionStatus(result.settings.historyRetention, now)
-        : { retention: result.settings.historyRetention, clockSkewDetected: false, newestTimestamp: null };
+        ? historyService.getRetentionStatus(result.settings.historyRetention)
+        : { retention: result.settings.historyRetention, pausedCount: 0, maxAutoDeletedCount: 0, threshold: 20 };
       deps.onUpdated?.(result.settings, status);
       return result;
     },

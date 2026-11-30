@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
 import {
+  getAutoRetentionThreshold,
   getRetentionCutoffTimestamp,
   isHistoryRetention,
   isHistoryRetentionSetRequest,
@@ -161,6 +162,18 @@ function transcription(
   };
 }
 
+function seedPriorSession(dbPath: string, entries: TranscriptionEntry[]): void {
+  const seeder = new HistoryService(dbPath);
+  seeder.initialize();
+  try {
+    for (const entry of entries) {
+      seeder.save(entry);
+    }
+  } finally {
+    seeder.close();
+  }
+}
+
 afterEach(() => {
   for (const dir of temporaryDirectories.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -191,8 +204,6 @@ describe('History retention policy & SQLite behavior', () => {
         retention: 'forever',
         cutoffTimestamp: null,
         expiredCount: 0,
-        clockSkewDetected: false,
-        newestTimestamp: now,
       });
       expect(service.pruneExpiredEntries('forever', now)).toEqual({
         retention: 'forever',
@@ -206,28 +217,29 @@ describe('History retention policy & SQLite behavior', () => {
     }
   });
 
-  test('enforces 90, 30, and 7 day cutoffs at exact millisecond boundaries', () => {
+  test('enforces 90, 30, and 7 day now-based cutoffs at exact millisecond boundaries', () => {
     for (const [retention, days] of [
       ['90d', 90],
       ['30d', 30],
       ['7d', 7],
     ] as const) {
       const dbPath = path.join(createTempDir(), `boundary-${retention}.db`);
+      seedPriorSession(dbPath, [
+        transcription('expired-1ms', now - days * MS_PER_DAY - 1, 'Expired by one millisecond'),
+        transcription('exact-cutoff', now - days * MS_PER_DAY, 'Exact cutoff boundary'),
+        transcription('fresh-1ms', now - days * MS_PER_DAY + 1, 'Fresh by one millisecond'),
+        transcription('newest', now, 'Newest entry'),
+      ]);
+
       const service = new HistoryService(dbPath);
       service.initialize();
       try {
         const cutoff = now - days * MS_PER_DAY;
-        service.save(transcription('expired-1ms', cutoff - 1, 'Expired by one millisecond'));
-        service.save(transcription('exact-cutoff', cutoff, 'Exact cutoff boundary'));
-        service.save(transcription('fresh-1ms', cutoff + 1, 'Fresh by one millisecond'));
-        service.save(transcription('newest', now, 'Newest entry'));
-
         const preview = service.previewRetention(retention, now);
-        expect(preview.clockSkewDetected).toBe(false);
         expect(preview.cutoffTimestamp).toBe(cutoff);
         expect(preview.expiredCount).toBe(1);
 
-        const pruned = service.pruneExpiredEntries(retention, now);
+        const pruned = service.pruneExpiredEntries(retention, now, { automatic: true });
         expect(pruned.deletedCount).toBe(1);
         expect(pruned.deletedIds).toEqual(['expired-1ms']);
         expect(service.getById('expired-1ms')).toBeNull();
@@ -240,93 +252,205 @@ describe('History retention policy & SQLite behavior', () => {
     }
   });
 
-  test('protects recent entries against a 1-year forward clock jump by anchoring cutoff to newest entry', () => {
-    const dbPath = path.join(createTempDir(), 'forward-clock-jump.db');
+  test('pauses and deletes nothing on a 1-year forward clock jump', () => {
+    const dbPath = path.join(createTempDir(), 'forward-jump-guard.db');
+    const priorEntries = Array.from({ length: 25 }, (_, i) =>
+      transcription(`recent-${i}`, now - i * 3600_000, `Recent dictation ${i}`),
+    );
+    seedPriorSession(dbPath, priorEntries);
+
     const service = new HistoryService(dbPath);
     service.initialize();
     try {
-      const savedNow = now;
-      service.save(transcription('very-old', savedNow - 45 * MS_PER_DAY, 'Older than 30d from newest'));
-      service.save(transcription('recent-10d', savedNow - 10 * MS_PER_DAY, 'Ten days before newest'));
-      service.save(transcription('recent-1m', savedNow - 60_000, 'One minute before newest'));
-      service.save(transcription('newest', savedNow, 'Newest entry'));
+      const oneYearAhead = now + 365 * MS_PER_DAY;
+      const result = service.pruneExpiredEntries('30d', oneYearAhead, { automatic: true });
 
-      // Jump wall clock 1 year ahead (e.g., wrong BIOS/VM clock).
-      const oneYearAhead = savedNow + 365 * MS_PER_DAY;
-      const preview = service.previewRetention('30d', oneYearAhead);
-      expect(preview.clockSkewDetected).toBe(false);
-      expect(preview.cutoffTimestamp).toBe(savedNow - 30 * MS_PER_DAY);
-      expect(preview.expiredCount).toBe(1);
-
-      const pruned = service.pruneExpiredEntries('30d', oneYearAhead);
-      expect(pruned.deletedIds).toEqual(['very-old']);
-      expect(service.getById('recent-10d')).not.toBeNull();
-      expect(service.getById('recent-1m')).not.toBeNull();
-      expect(service.getById('newest')).not.toBeNull();
-
-      // With only recent entries (none older than 30d from newest), 0 entries are deleted.
-      const prunedAgain = service.pruneExpiredEntries('7d', oneYearAhead);
-      expect(prunedAgain.deletedCount).toBe(1); // recent-10d is >7d before newest
-      expect(service.getById('recent-1m')).not.toBeNull();
-      expect(service.getById('newest')).not.toBeNull();
-
-      const prunedNone = service.pruneExpiredEntries('30d', oneYearAhead);
-      expect(prunedNone.deletedCount).toBe(0);
-      expect(service.getById('recent-1m')).not.toBeNull();
-      expect(service.getById('newest')).not.toBeNull();
+      expect(result).toEqual({
+        retention: '30d',
+        deletedCount: 0,
+        deletedIds: [],
+        pausedCount: 25,
+        threshold: 20,
+        skippedReason: 'mass_deletion_guard',
+      });
+      expect(service.getEntryIds()).toHaveLength(25);
+      expect(service.getRetentionStatus('30d')).toEqual({
+        retention: '30d',
+        pausedCount: 25,
+        maxAutoDeletedCount: 0,
+        threshold: 20,
+      });
     } finally {
       service.close();
     }
   });
 
-  test('skips deletion and surfaces clock-skew status when clock is earlier than newest entry', () => {
-    const dbPath = path.join(createTempDir(), 'backward-clock-skew.db');
+  test('normal daily automatic run deletes about a day of expired entries and persists maxAutoDeletedCount', () => {
+    const dbPath = path.join(createTempDir(), 'normal-daily.db');
+    const expiredDay = Array.from({ length: 8 }, (_, i) =>
+      transcription(`day-old-${i}`, now - 31 * MS_PER_DAY + i * 60_000, `Day old ${i}`),
+    );
+    const retained = Array.from({ length: 6 }, (_, i) =>
+      transcription(`fresh-${i}`, now - i * MS_PER_DAY, `Fresh ${i}`),
+    );
+    seedPriorSession(dbPath, [...expiredDay, ...retained]);
+
     const service = new HistoryService(dbPath);
     service.initialize();
     try {
-      const skewedNow = now - 1;
-      const olderThanSkewedCutoff = skewedNow - 40 * MS_PER_DAY;
-
-      service.save(transcription('very-old', olderThanSkewedCutoff, 'Very old entry'));
-      service.save(transcription('newest-entry', now, 'Newest entry'));
-
-      expect(service.getRetentionStatus('30d', skewedNow)).toEqual({
+      const result = service.pruneExpiredEntries('30d', now, { automatic: true });
+      expect(result.deletedCount).toBe(8);
+      expect(result.skippedReason).toBeUndefined();
+      expect(service.getEntryIds()).toHaveLength(6);
+      expect(service.getRetentionStatus('30d')).toEqual({
         retention: '30d',
-        clockSkewDetected: true,
-        newestTimestamp: now,
+        pausedCount: 0,
+        maxAutoDeletedCount: 8,
+        threshold: 20,
       });
-
-      const preview = service.previewRetention('30d', skewedNow);
-      expect(preview.clockSkewDetected).toBe(true);
-      expect(preview.expiredCount).toBe(0);
-
-      const pruned = service.pruneExpiredEntries('30d', skewedNow);
-      expect(pruned.deletedCount).toBe(0);
-      expect(pruned.deletedIds).toEqual([]);
-      expect(pruned.skippedReason).toBe('clock_skew');
-      expect(service.getEntryIds()).toHaveLength(2);
-
-      const invalid = service.pruneExpiredEntries('30d', Number.NaN);
-      expect(invalid.deletedCount).toBe(0);
-      expect(invalid.skippedReason).toBe('invalid_clock');
-      expect(service.getEntryIds()).toHaveLength(2);
     } finally {
       service.close();
+    }
+
+    // Reopen to verify maxAutoDeletedCount persisted.
+    const reopened = new HistoryService(dbPath);
+    reopened.initialize();
+    try {
+      expect(reopened.getRetentionStatus('30d').maxAutoDeletedCount).toBe(8);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  test('enforces exact mass-deletion threshold boundaries max(20, 2 * maxPreviousAutoDeleted)', () => {
+    expect(getAutoRetentionThreshold(0)).toBe(20);
+    expect(getAutoRetentionThreshold(10)).toBe(20);
+    expect(getAutoRetentionThreshold(11)).toBe(22);
+
+    const dbPath = path.join(createTempDir(), 'threshold-boundaries.db');
+    // First batch: 21 expired entries (> initial threshold 20) must pause.
+    seedPriorSession(
+      dbPath,
+      Array.from({ length: 21 }, (_, i) =>
+        transcription(`batch1-${i}`, now - 40 * MS_PER_DAY - i * 1000, `Batch1 ${i}`),
+      ),
+    );
+
+    const service = new HistoryService(dbPath);
+    service.initialize();
+    try {
+      const blocked21 = service.pruneExpiredEntries('30d', now, { automatic: true });
+      expect(blocked21.skippedReason).toBe('mass_deletion_guard');
+      expect(blocked21.deletedCount).toBe(0);
+      expect(blocked21.pausedCount).toBe(21);
+      expect(blocked21.threshold).toBe(20);
+    } finally {
+      service.close();
+    }
+
+    // Delete 1 entry manually via a separate DB so exactly 20 remain, which matches threshold 20.
+    const db2Path = path.join(createTempDir(), 'threshold-exact-20-40.db');
+    seedPriorSession(
+      db2Path,
+      Array.from({ length: 20 }, (_, i) =>
+        transcription(`exact20-${i}`, now - 40 * MS_PER_DAY - i * 1000, `Exact20 ${i}`),
+      ),
+    );
+
+    const s2 = new HistoryService(db2Path);
+    s2.initialize();
+    try {
+      const allowed20 = s2.pruneExpiredEntries('30d', now, { automatic: true });
+      expect(allowed20.deletedCount).toBe(20);
+      expect(s2.getRetentionStatus('30d')).toEqual({
+        retention: '30d',
+        pausedCount: 0,
+        maxAutoDeletedCount: 20,
+        threshold: 40,
+      });
+    } finally {
+      s2.close();
+    }
+
+    // Now threshold is 40: 41 entries must pause, 40 entries must succeed.
+    seedPriorSession(
+      db2Path,
+      Array.from({ length: 41 }, (_, i) =>
+        transcription(`batch41-${i}`, now - 40 * MS_PER_DAY - i * 1000, `Batch41 ${i}`),
+      ),
+    );
+    const s3 = new HistoryService(db2Path);
+    s3.initialize();
+    try {
+      const blocked41 = s3.pruneExpiredEntries('30d', now, { automatic: true });
+      expect(blocked41.skippedReason).toBe('mass_deletion_guard');
+      expect(blocked41.pausedCount).toBe(41);
+      expect(blocked41.threshold).toBe(40);
+      expect(s3.getEntryIds()).toHaveLength(41);
+
+      // Remove one manually so 40 remain -> allowed at exact boundary 40.
+      s3.delete('batch41-40');
+      const allowed40 = s3.pruneExpiredEntries('30d', now, { automatic: true });
+      expect(allowed40.deletedCount).toBe(40);
+      expect(s3.getRetentionStatus('30d')).toEqual({
+        retention: '30d',
+        pausedCount: 0,
+        maxAutoDeletedCount: 40,
+        threshold: 80,
+      });
+    } finally {
+      s3.close();
+    }
+  });
+
+  test('never auto-deletes entries created during the current app session', () => {
+    const dbPath = path.join(createTempDir(), 'current-session-guard.db');
+    seedPriorSession(dbPath, [
+      transcription('prior-expired', now - 40 * MS_PER_DAY, 'Prior session expired'),
+      transcription('prior-recent', now - 2 * MS_PER_DAY, 'Prior session recent'),
+    ]);
+
+    const service = new HistoryService(dbPath);
+    service.initialize();
+    try {
+      // Simulate an entry saved in the current app session (even with a timestamp older than cutoff if clock jumps).
+      service.save(transcription('current-session-old', now - 45 * MS_PER_DAY, 'Current session entry'));
+
+      const autoResult = service.pruneExpiredEntries('30d', now, { automatic: true });
+      expect(autoResult.deletedCount).toBe(1);
+      expect(autoResult.deletedIds).toEqual(['prior-expired']);
+      expect(service.getById('current-session-old')).not.toBeNull();
+      expect(service.getById('prior-recent')).not.toBeNull();
+    } finally {
+      service.close();
+    }
+
+    // In a later session, that entry is no longer current-session and is pruned.
+    const nextSession = new HistoryService(dbPath);
+    nextSession.initialize();
+    try {
+      const nextResult = nextSession.pruneExpiredEntries('30d', now, { automatic: true });
+      expect(nextResult.deletedIds).toEqual(['current-session-old']);
+      expect(nextSession.getEntryIds()).toEqual(['prior-recent']);
+    } finally {
+      nextSession.close();
     }
   });
 
   test('keeps Insights rollups, word counts, ledger, search, and secure_delete consistent after pruning', () => {
     const dbPath = path.join(createTempDir(), 'rollup-consistency.db');
+    const cutoff = now - 30 * MS_PER_DAY;
+    seedPriorSession(dbPath, [
+      transcription('old-day', cutoff - 5 * MS_PER_DAY, 'ancient gamma words', 15, 1500),
+      transcription('shared-expired', cutoff - 1, 'expired alpha words', 20, 2000),
+      transcription('shared-retained', cutoff, 'retained beta words', 25, 2500),
+      transcription('current-retained', now, 'today delta words', 10, 1000),
+    ]);
+
     const service = new HistoryService(dbPath);
     service.initialize();
     try {
-      const cutoff = now - 30 * MS_PER_DAY;
-      service.save(transcription('old-day', cutoff - 5 * MS_PER_DAY, 'ancient gamma words', 15, 1500));
-      service.save(transcription('shared-expired', cutoff - 1, 'expired alpha words', 20, 2000));
-      service.save(transcription('shared-retained', cutoff, 'retained beta words', 25, 2500));
-      service.save(transcription('current-retained', now, 'today delta words', 10, 1000));
-
-      const pruned = service.pruneExpiredEntries('30d', now);
+      const pruned = service.pruneExpiredEntries('30d', now, { automatic: true });
       expect(pruned.deletedIds).toEqual(['old-day', 'shared-expired']);
 
       expect(service.getEntryIds({ text: 'gamma' })).toEqual([]);
@@ -368,31 +492,28 @@ describe('History retention policy & SQLite behavior', () => {
       expect(afterPruneInsights.summary).toEqual(rebuiltInsights.summary);
       expect(afterPruneInsights.commonWords).toEqual(rebuiltInsights.commonWords);
       expect(afterPruneInsights.trends).toEqual(rebuiltInsights.trends);
+
+      const internalDb = (service as unknown as { db: BunBetterSqliteAdapter }).db;
+      expect(internalDb.pragma('secure_delete')).toEqual([{ secure_delete: 1 }]);
+      expect(internalDb.pragma('busy_timeout')).toEqual([{ timeout: 2000 }]);
     } finally {
       service.close();
     }
-
-    // Verify PRAGMA secure_delete and bounded busy_timeout on a fresh connection check via HistoryService.
-    const pragmaPath = path.join(createTempDir(), 'pragmas.db');
-    const pragmaService = new HistoryService(pragmaPath);
-    pragmaService.initialize();
-    const internalDb = (pragmaService as unknown as { db: BunBetterSqliteAdapter }).db;
-    expect(internalDb.pragma('secure_delete')).toEqual([{ secure_delete: 1 }]);
-    expect(internalDb.pragma('busy_timeout')).toEqual([{ timeout: 2000 }]);
-    pragmaService.close();
   });
 
-  test('defers startup cleanup off the synchronous path and handles chunked batches (>500)', async () => {
+  test('defers startup cleanup off the synchronous path and handles scheduled ticks', async () => {
     const dbPath = path.join(createTempDir(), 'deferred-schedule.db');
+    const realNow = Date.now();
+    seedPriorSession(dbPath, [
+      ...Array.from({ length: 12 }, (_, i) =>
+        transcription(`exp-${i}`, realNow - 40 * MS_PER_DAY - i * 1000, `expired batch ${i}`),
+      ),
+      transcription('keep-1', realNow, 'kept entry'),
+    ]);
+
     const service = new HistoryService(dbPath);
     service.initialize();
     try {
-      const realNow = Date.now();
-      for (let i = 0; i < 505; i += 1) {
-        service.save(transcription(`exp-${i}`, realNow - 40 * MS_PER_DAY - i * 1000, `expired batch ${i}`));
-      }
-      service.save(transcription('keep-1', realNow, 'kept entry'));
-
       const events: number[] = [];
       service.startRetentionSchedule(
         () => '30d',
@@ -404,35 +525,106 @@ describe('History retention policy & SQLite behavior', () => {
       );
 
       // Must not run synchronously on startup critical path.
-      expect(service.getEntryIds()).toHaveLength(506);
+      expect(service.getEntryIds()).toHaveLength(13);
 
-      await new Promise((resolve) => setTimeout(resolve, 45));
-      expect(service.getEntryIds()).toEqual(['keep-1']);
-      expect(events[0]).toBe(505);
-
-      service.save(transcription('aged-later', realNow - 31 * MS_PER_DAY, 'aged out later'));
       await new Promise((resolve) => setTimeout(resolve, 60));
-      expect(service.getById('aged-later')).toBeNull();
-      expect(events.length).toBeGreaterThanOrEqual(2);
+      expect(service.getEntryIds()).toEqual(['keep-1']);
+      expect(events[0]).toBe(12);
     } finally {
       service.close();
     }
   });
 });
 
-describe('History retention IPC handlers & confirmation token enforcement', () => {
-  test('requires valid main-process confirmation token, rejects UPDATE_SETTING enabling/tightening, and rolls back on prune error', async () => {
+describe('History retention IPC handlers, confirm-from-banner, and token enforcement', () => {
+  test('confirms paused mass-deletion from banner via preview + one-time token without raising auto threshold', () => {
+    const dbPath = path.join(createTempDir(), 'confirm-from-banner.db');
+    const realNow = Date.now();
+    seedPriorSession(
+      dbPath,
+      [
+        ...Array.from({ length: 25 }, (_, i) =>
+          transcription(`paused-${i}`, realNow - 40 * MS_PER_DAY - i * 1000, `Paused ${i}`),
+        ),
+        transcription('kept', realNow - 2 * MS_PER_DAY, 'Recent entry'),
+      ],
+    );
+
+    const service = new HistoryService(dbPath);
+    service.initialize();
+    let storedSettings: Settings = { ...DEFAULT_SETTINGS, historyRetention: '30d' };
+    sentMessages.length = 0;
+
+    try {
+      const retentionIpc = createHistoryRetentionIpcHandlers({
+        getRetention: () => storedSettings.historyRetention,
+        setRetention: (retention) => {
+          storedSettings = { ...storedSettings, historyRetention: retention };
+        },
+        getSettings: () => ({ ...storedSettings }),
+        getHistoryService: () => service,
+        onUpdated: (settings, status) => {
+          sentMessages.push({ channel: IPC_CHANNELS.SETTINGS_CHANGED, payload: settings });
+          sentMessages.push({ channel: IPC_CHANNELS.HISTORY_RETENTION_STATUS, payload: status });
+        },
+      });
+
+      // Automatic cleanup pauses because 25 > 20.
+      const autoPaused = service.pruneExpiredEntries('30d', realNow, { automatic: true });
+      expect(autoPaused.skippedReason).toBe('mass_deletion_guard');
+      expect(retentionIpc.status()).toEqual({
+        retention: '30d',
+        pausedCount: 25,
+        maxAutoDeletedCount: 0,
+        threshold: 20,
+      });
+
+      // Confirming without preview token is rejected while paused.
+      expect(() => retentionIpc.set({ retention: '30d' })).toThrow(
+        'Explicit confirmation with a valid preview token is required',
+      );
+      expect(service.getEntryIds()).toHaveLength(26);
+
+      // Banner "Review and confirm" previews and confirms with the one-time token.
+      const preview = retentionIpc.preview('30d', realNow);
+      expect(preview.expiredCount).toBe(25);
+      expect(typeof preview.confirmationToken).toBe('string');
+
+      const confirmed = retentionIpc.set(
+        { retention: '30d', confirmationToken: preview.confirmationToken },
+        realNow,
+      );
+      expect(confirmed.pruned.deletedCount).toBe(25);
+      expect(service.getEntryIds()).toEqual(['kept']);
+
+      // Paused banner clears and maxAutoDeletedCount stays 0 (manual confirmation is exempt).
+      expect(retentionIpc.status()).toEqual({
+        retention: '30d',
+        pausedCount: 0,
+        maxAutoDeletedCount: 0,
+        threshold: 20,
+      });
+    } finally {
+      service.close();
+    }
+  });
+
+  test('requires valid main-process confirmation token, rejects UPDATE_SETTING enabling/tightening, and rolls back on prune error', () => {
     const dbPath = path.join(createTempDir(), 'ipc-retention.db');
+    const realNow = Date.now();
+    seedPriorSession(dbPath, [
+      ...Array.from({ length: 505 }, (_, i) =>
+        transcription(`ipc-expired-${i}`, realNow - 40 * MS_PER_DAY - i * 1000, `old entry ${i}`),
+      ),
+      transcription('ipc-kept', realNow - 2 * MS_PER_DAY, 'recent entry'),
+    ]);
+
     const service = new HistoryService(dbPath);
     service.initialize();
     let storedSettings: Settings = { ...DEFAULT_SETTINGS, historyRetention: 'forever' };
     sentMessages.length = 0;
 
     try {
-      const realNow = Date.now();
-      service.save(transcription('ipc-expired', realNow - 40 * MS_PER_DAY, 'old entry'));
-      service.save(transcription('ipc-kept', realNow - 2 * MS_PER_DAY, 'recent entry'));
-
       const retentionIpc = createHistoryRetentionIpcHandlers({
         getRetention: () => storedSettings.historyRetention,
         setRetention: (retention) => {
@@ -458,7 +650,7 @@ describe('History retention IPC handlers & confirmation token enforcement', () =
       );
       expect(storedSettings.historyRetention).toBe('forever');
 
-      // 2. HISTORY_RETENTION_SET rejects malformed requests, missing/bogus/mismatched/replayed tokens.
+      // 2. HISTORY_RETENTION_SET rejects malformed requests, missing/bogus/mismatched tokens.
       expect(() => retentionIpc.set({ retention: '30d', confirmed: true })).toThrow('Invalid history retention request');
       expect(() => retentionIpc.set({ retention: '30d' })).toThrow(
         'Explicit confirmation with a valid preview token is required',
@@ -471,44 +663,51 @@ describe('History retention IPC handlers & confirmation token enforcement', () =
       expect(typeof preview90.confirmationToken).toBe('string');
       expect(preview90.expiredCount).toBe(0);
 
-      // Mismatched retention value for issued token is rejected.
       expect(() =>
         retentionIpc.set({ retention: '30d', confirmationToken: preview90.confirmationToken }),
       ).toThrow('Explicit confirmation with a valid preview token is required');
       expect(storedSettings.historyRetention).toBe('forever');
 
-      // 3. Previewing '30d' issues token and checking status does not invalidate it.
+      // 3. Initial enabling preview counts all 505 expired entries (>20 auto threshold, exempt when user-confirmed).
       const preview30 = retentionIpc.preview('30d');
-      expect(preview30.expiredCount).toBe(1);
+      expect(preview30.expiredCount).toBe(505);
       expect(typeof preview30.confirmationToken).toBe('string');
-      expect(retentionIpc.status()).toMatchObject({ retention: 'forever', clockSkewDetected: false });
+      expect(retentionIpc.status()).toEqual({
+        retention: 'forever',
+        pausedCount: 0,
+        maxAutoDeletedCount: 0,
+        threshold: 20,
+      });
 
       // 4. Setting persists only after cleanup succeeds (simulate SQLITE_BUSY / failure).
       const originalPrune = service.pruneExpiredEntries.bind(service);
       let failOnce = true;
-      service.pruneExpiredEntries = ((retention: HistoryRetention, at?: number) => {
+      service.pruneExpiredEntries = ((
+        retention: HistoryRetention,
+        at?: number,
+        opts?: { automatic?: boolean },
+      ) => {
         if (failOnce) {
           failOnce = false;
           throw new Error('SQLITE_BUSY: database is locked');
         }
-        return originalPrune(retention, at);
+        return originalPrune(retention, at, opts);
       }) as typeof service.pruneExpiredEntries;
 
       expect(() =>
         retentionIpc.set({ retention: '30d', confirmationToken: preview30.confirmationToken }),
       ).toThrow('SQLITE_BUSY');
       expect(storedSettings.historyRetention).toBe('forever');
-      expect(service.getEntryIds()).toHaveLength(2);
+      expect(service.getEntryIds()).toHaveLength(506);
       expect(sentMessages).toEqual([]);
 
-      // Retrying with the still-valid token succeeds, broadcasts updates, and consumes the token.
+      // Retrying with the still-valid token succeeds (handles >500 chunked delete), broadcasts updates, and consumes token.
       const applied = retentionIpc.set({
         retention: '30d',
         confirmationToken: preview30.confirmationToken,
       });
       expect(applied.settings.historyRetention).toBe('30d');
-      expect(applied.pruned.deletedCount).toBe(1);
-      expect(applied.pruned.deletedIds).toEqual(['ipc-expired']);
+      expect(applied.pruned.deletedCount).toBe(505);
       expect(storedSettings.historyRetention).toBe('30d');
       expect(service.getEntryIds()).toEqual(['ipc-kept']);
       expect(sentMessages.map((m) => m.channel)).toEqual([
