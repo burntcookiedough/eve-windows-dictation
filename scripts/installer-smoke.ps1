@@ -98,6 +98,17 @@ function Get-SmokeProcessIdentity {
     $path = $null
     try { $path = $Process.Path }
     catch { if (-not $Process.HasExited) { throw } }
+    if (-not $path -and -not $Process.HasExited -and $fallbackPath) {
+        # MainModule can return null while an exiting process tears down its PEB
+        # before the kernel signals HasExited, or while a fresh process initializes.
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $path -and -not $Process.HasExited -and $deadline.ElapsedMilliseconds -lt 1000) {
+            $null = $Process.WaitForExit(20)
+            $Process.Refresh()
+            try { $path = $Process.Path }
+            catch { if (-not $Process.HasExited) { throw } }
+        }
+    }
     if (-not $path) {
         if (-not $Process.HasExited -or -not $fallbackPath) { throw 'Smoke executable identity could not be captured.' }
         $path = $fallbackPath
@@ -138,10 +149,47 @@ function Stop-SmokeOwnedTree {
                 if ($ownedChildren | Where-Object { $_.Id -eq [int]$record.ProcessId }) { continue }
                 $child = $null
                 try {
-                    $child = Get-Process -Id ([int]$record.ProcessId) -ErrorAction Stop
+                    try {
+                        $child = Get-Process -Id ([int]$record.ProcessId) -ErrorAction Stop
+                    } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+                        # An OS console host auto-exits when its client stops; ignore if already gone.
+                        if ($record.ExecutablePath -and
+                            [IO.Path]::GetFullPath([string]$record.ExecutablePath).Equals($consoleHostPath, [StringComparison]::OrdinalIgnoreCase)) {
+                            continue
+                        }
+                        throw
+                    }
+                    $predatesParent = $false
+                    try {
+                        $null = $child.SafeHandle
+                        $childStarted = $child.StartTime.ToUniversalTime()
+                        if ($null -eq $record.CreationDate) { throw 'Smoke child creation record is missing.' }
+                        $recordTicks = ([datetime]$record.CreationDate).ToUniversalTime().Ticks
+                        if (($childStarted.Ticks - ($childStarted.Ticks % 10)) -ne ($recordTicks - ($recordTicks % 10))) {
+                            throw 'Smoke child creation identity changed; refusing snapshot fallback.'
+                        }
+                        $predatesParent = $childStarted -lt $Identity.Started
+                    } catch {
+                        if ($_.Exception.Message -eq 'Smoke child creation identity changed; refusing snapshot fallback.') { throw }
+                        # Unrelated protected/system orphans (e.g. boot processes after parent-PID reuse)
+                        # may be inaccessible via OpenProcess, while CIM CreationDate still precedes Identity.Started.
+                        if ($null -ne $record.CreationDate) {
+                            $recordTicks = ([datetime]$record.CreationDate).ToUniversalTime().Ticks
+                            $identityTicks = $Identity.Started.Ticks - ($Identity.Started.Ticks % 10)
+                            if ($recordTicks -lt $identityTicks) {
+                                $predatesParent = $true
+                            } else {
+                                throw
+                            }
+                        } else {
+                            throw
+                        }
+                    }
+                    if ($predatesParent) { continue }
                     $childIdentity = Get-SmokeProcessIdentity -Process $child -Snapshot $record
                     $live = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($childIdentity.Id)" -ErrorAction Stop
                     if (-not $live) {
+                        if (-not $child.HasExited) { $null = $child.WaitForExit(1000) }
                         if (-not $child.HasExited) { throw 'Live smoke child ancestry could not be verified.' }
                         $live = $record # Creation identity was bound to the pinned handle.
                     }
