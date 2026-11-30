@@ -2645,6 +2645,30 @@ describe('persistent paste helper', () => {
     expect(clipboardText).toBe(syntheticFinal.text);
   });
 
+  test('a slow content read still restores after slow sequence reads use up their budget', async () => {
+    sequenceRead.mockRestore();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    let reads = 0;
+    await readyPasteHelper((request, helper) => {
+      if (request.type === 'sequence') {
+        if (++reads <= 3) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+        else if (reads === 4) {
+          // Both restore sequence reads run to their limits, then the content
+          // read takes 500 ms: more than the 200 ms a shared budget would leave.
+          clipboardRead.mockImplementationOnce(async () => {
+            await Bun.sleep(500);
+            return clipboardItems;
+          });
+        }
+      } else if (request.type === 'paste') helper.reply(request, 'prepared');
+      else if (request.type === 'commit') helper.reply(request, 'pasted');
+    });
+    expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
+    await Bun.sleep(2400);
+    expect(reads).toBe(5);
+    expect(clipboardText).toBe('Synthetic baseline');
+  });
+
   for (const frame of ['late handle', 'expired'] as const) {
     test(`a ${frame} frame read after the deadline but before the timer fires settles at once`, async () => {
       nextHelper();

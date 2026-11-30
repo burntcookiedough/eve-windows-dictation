@@ -448,7 +448,8 @@ Otherwise it reports a copy when read-back confirms the dictation.
 A successful dictation write can still be restored after cancellation or
 foreground refusal. When the post-write sequence was known, the delayed restore
 reads the sequence again, retrying once within its 1-second read window if that
-read is unavailable, and then reads the clipboard content. It requires
+read is unavailable, and then reads the clipboard content with its own
+1-second budget. It requires
 matching text, formats, and payload hashes, and a matching sequence when one
 can be read. If the sequence stays unknown, the content signature is the only
 guard. It can replace a user copy only when that copy is identical to the

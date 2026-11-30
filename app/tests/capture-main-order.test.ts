@@ -73,8 +73,10 @@ for (const startupAutoPaste of [true, false]) {
 
 test('recording snapshots auto-paste and captures the foreground only when enabled at start', async () => {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const start = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording');
-  const script = ts.transpileModule(start!.getText(source), {
+  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
+    && ['startRecording', 'stopRecording'].includes(node.name?.text ?? ''));
+  expect(functions).toHaveLength(2);
+  const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
 
@@ -89,6 +91,7 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     ['normal', true, true, true, 'copied_not_pasted'],
     ['normal', false, false, true, 'timeout'],
     ['normal', true, true, true, 'warming'],
+    ['normal', true, true, false, 'user_stop'], // The user stops, then moves to another window.
     ['normal', true, true, false, undefined, true], // Keep the queued keydown target.
     ['normal', false, false, true, undefined, true], // Disabled before queued Long starts.
     ['normal', true, false, true, undefined, true], // Disabled before queued Long delivers.
@@ -97,6 +100,8 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     const pasteDelivery = leaveText ? 'paste_leave_text' : 'paste_keep_clipboard';
     let captures = 0;
     let stopForeground: number | null | undefined;
+    // Window 23456 is foreground when the user stops; 34567 when the final arrives.
+    let foregroundNow = 34567;
     let finalReceivedAtUnixMs: number | undefined;
     const events: string[] = [];
     const warnings: unknown[] = [];
@@ -131,7 +136,7 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
       },
       getSetting: () => false,
       stopForegrounds: new WeakMap(),
-      pasteHelper: { currentForeground: async () => 34567, foreground: async (keydownTick: unknown) => {
+      pasteHelper: { currentForeground: async () => foregroundNow, foreground: async (keydownTick: unknown) => {
         captures++;
         events.push('foreground');
         keydownTicks.push(keydownTick);
@@ -152,8 +157,9 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
         onClose(callback: typeof onClose) { onClose = callback; }
         onFinal(callback: typeof onFinal) { onFinal = callback; }
         async connect() {}
+        stop() {}
       },
-      CaptureSession: class { canCommit = true; close() {} },
+      CaptureSession: class { canCommit = true; close() {} async stop() { return true; } },
       processFinalTranscription: async (_frame: unknown, settings: { delivery: string },
         _history: unknown, _mode: unknown, target: Promise<{ handle?: number }> | null, _trace: unknown,
         options: { stopForeground?: Promise<number | null> | null; finalReceivedAtUnixMs?: number }) => {
@@ -194,6 +200,11 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     autoPaste = updated;
     const payload = { type: 'final', text: 'Synthetic final text' } as const;
     onTranscription(payload);
+    if (failure === 'user_stop') {
+      foregroundNow = 23456;
+      await runInNewContext('stopRecording()', context);
+      foregroundNow = 34567;
+    }
     const finalizing = onFinal({ text: 'Synthetic final text' });
     if (failure === 'timeout') {
       await runInNewContext('startRecording("normal");', context);
@@ -208,11 +219,12 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
       delivery: initial && (!queued || updated) ? pasteDelivery : 'copy_only',
       target: initial && failure !== 'no_outputs' && failure !== 'warming' ? (queued ? 23456 : 12345) : null,
     });
-    // A session with a keydown target samples the foreground when the server stops it.
-    if (source === 'normal') expect(stopForeground).toBe(initial ? 34567 : null);
+    // A session with a keydown target keeps the window sampled when the user
+    // stopped, and samples it at the final only when the server stopped it.
+    if (source === 'normal') expect(stopForeground).toBe(initial ? (failure === 'user_stop' ? 23456 : 34567) : null);
     // The activation window is anchored to the moment the final arrived.
     if (source === 'normal') expect(Math.abs(Date.now() - (finalReceivedAtUnixMs ?? 0))).toBeLessThan(2000);
-    if (failure) {
+    if (failure && failure !== 'user_stop') {
       expect(terminal).toBe(failure === 'no_outputs' || failure === 'timeout' ? 'failed'
         : failure === 'warming' ? 'copied_not_pasted' : failure);
     }

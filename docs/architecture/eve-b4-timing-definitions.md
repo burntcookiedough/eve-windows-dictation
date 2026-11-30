@@ -170,8 +170,9 @@ pasted" (or "Copied, not pasted" when the delivery leaves the text copied).
 Copy verification and clipboard restoration each have a 1-second read window.
 Their sequence reads give up 200 ms before it closes. A copy whose sequence is
 unknown is verified by reading its text again. A restore retries its sequence
-read once, then reads the clipboard content, so a different copy made during
-the wait blocks it. If the sequence is still unknown, the content signature is
+read once, then reads the clipboard content with a fresh 1-second budget, so a
+different copy made during the wait blocks it and a large clipboard still has
+time to be read. If the sequence is still unknown, the content signature is
 the only guard. It can replace a user copy only when that copy is identical to
 the dictation, which History also holds.
 

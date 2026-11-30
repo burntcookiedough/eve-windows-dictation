@@ -354,6 +354,9 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
     const firstSequenceBy = startedAt + (RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS) / 2;
     const readSequence = (answerBy: number) =>
       readClipboardWhileActive(signal, () => pasteHelper.clipboardSequence(answerBy).catch(() => null));
+    // The content read gets its own budget, so slow sequence reads cannot leave
+    // it too little time for a large or multi-format clipboard.
+    let contentSignal: AbortSignal | undefined;
     let restoreStarted = false;
     try {
       // Finish decoding the baseline before checking who owns the clipboard.
@@ -366,8 +369,9 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
       }
       // Read the content after any wait for the sequence, so a copy made during
       // that wait changes the signature and keeps the restore from running.
-      const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
       signal.throwIfAborted();
+      contentSignal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
+      const currentSnapshot = await readClipboardWhileActive(contentSignal, readClipboardSnapshot);
       if (activePasteSequence !== sequence) return;
       if (currentSnapshot.signature !== sequence.ownedSignature) return;
       // Tradeoff: with no readable sequence, the signature is the only guard. It
@@ -379,7 +383,7 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
       restoreStarted = true;
       await restore();
     } catch {
-      if (signal.aborted && !restoreStarted) log.warn('Clipboard restore read timed out');
+      if ((signal.aborted || contentSignal?.aborted) && !restoreStarted) log.warn('Clipboard restore read timed out');
       else log.error('Failed to restore clipboard');
     } finally {
       discardPasteSequence(sequence);
