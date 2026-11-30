@@ -1,7 +1,8 @@
 # Eve installer dependencies
 
-> Current dependency reference for the alpha.8 source baseline. Size figures below
-> retain September 2026 candidate measurements; they are not new alpha.8 artifact measurements.
+> Current dependency reference for the alpha.8 source baseline. Component sizes in section 1
+> are September 2026 candidate figures. Published download and unpacked sizes are in
+> [release sizes](releases/release-sizes.md).
 
 ## Executive summary
 
@@ -53,7 +54,7 @@ The installer does not contain:
 | Requirement | Details |
 | --- | --- |
 | Windows | Windows 10/11, x86_64 |
-| Disk | Local final candidate: 685,806,043 bytes unpacked; allow separate space for model weights and an optional GPU pack |
+| Disk | v0.9.0-beta.2: 762,087,989 bytes unpacked from a 212,329,965-byte payload ([release sizes](releases/release-sizes.md)); allow separate space for model weights and an optional GPU pack |
 | RAM | 4 GB minimum; 8 GB or more recommended |
 | Internet | Required for `nsis-web` payloads and first-use model download |
 | Visual C++ Redistributable | Required by Electron native modules and Python extensions; Eve links to the official installer when missing |

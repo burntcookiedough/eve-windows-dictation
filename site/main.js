@@ -130,7 +130,7 @@ const heroLoop = (() => {
       setCactus('transcribing');
       setHeroStatus('transcribing', 'transcribing');
     } else {
-      heroPill.show({ phase: 'done', label: '11 words' });
+      heroPill.show({ phase: 'done', label: 'Paste sent' });
       setCactus('done');
       setHeroStatus('done', 'idle');
     }
@@ -155,7 +155,6 @@ const storyNote = $('[data-story-note]');
 const storySteps = $$('.story-steps li');
 const storyBig = $('[data-story-big]');
 const storyLine = storyTyped.textContent;
-const storyCount = `${storyLine.split(' ').length} words`;
 
 function renderStory(p, now) {
   const step = p < 0.12 ? 0 : p < 0.44 ? 1 : p < 0.6 ? 2 : p < 0.76 ? 3 : 4;
@@ -168,7 +167,7 @@ function renderStory(p, now) {
   else if (step === 2) storyPill.show({ phase: 'live', open: false, label });
   else if (step === 3) storyPill.show({ phase: 'working', label: 'Transcribing' });
   // The pill leaves after its done state; reduced motion keeps the still frame.
-  else storyPill.show({ phase: 'done', label: storyCount, visible: reduced || p < 0.93 });
+  else storyPill.show({ phase: 'done', label: 'Paste sent', visible: reduced || p < 0.93 });
   storyPill.listen(now, step === 1 && !reduced);
   // Nothing reaches the editor until the end: the whole text arrives in one paste.
   const text = step === 4 ? storyLine : '';
