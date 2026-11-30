@@ -190,6 +190,7 @@ describe('migration bookkeeping', () => {
   test.each([
     ['missing', undefined],
     ['corrupted', 'not a snapshot'],
+    ['malformed group', { dictationMode: {} }],
   ])('a %s snapshot does not clobber values already migrated', (_label, snapshot) => {
     const migrated = {
       ...BETA2_DEFAULTS, appendPeriod: false, spokenLineBreaks: true, delivery: 'copy_only',
