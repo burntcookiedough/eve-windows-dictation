@@ -1,0 +1,148 @@
+name: Capture Site Media
+
+on:
+  pull_request:
+    branches: [trunk]
+    paths:
+      - .github/workflows/site-media-capture.yml
+      - scripts/sim_acceptance/capture_site_media.py
+      - scripts/sim_acceptance/test_capture_site_media.py
+      - scripts/sim_acceptance/hosted.py
+      - scripts/sim_acceptance/desktop.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eve-site-media-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    name: Capture site media (Windows)
+    if: >-
+      github.repository == 'burntcookiedough/eve-windows-dictation' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.11'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.12.23'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Check version consistency
+        shell: pwsh
+        run: python scripts/version.py check
+
+      - name: Prepare release server dependencies
+        shell: pwsh
+        working-directory: server
+        run: uv sync --python 3.11.17 --no-dev --extra release --frozen
+
+      - name: Prepare relocatable Python runtime
+        shell: pwsh
+        run: ./scripts/prepare-python-runtime.ps1 -PythonVersion 3.11.17
+
+      - name: Install app dependencies
+        shell: pwsh
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: Build packaged app of PR head
+        shell: pwsh
+        working-directory: app
+        run: |
+          $ErrorActionPreference = 'Stop'
+          bun run notices:generate
+          if ($LASTEXITCODE -ne 0) { throw 'Notice generation failed.' }
+          bun run build
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
+          node -e "require('electron-builder').build({ win: ['dir'], publish: 'never', config: { win: { signExecutable: false } } }).catch(e => { console.error(e); process.exitCode=1; })"
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned packaged app build failed.' }
+
+      - name: Stage packaged build and clean checkout caches
+        id: stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "eve-site-media-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $root) { throw 'Site media scratch directory already exists.' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+
+          $install = Join-Path $root 'install'
+          $unpacked = Join-Path $PWD 'app/release/win-unpacked'
+          if (-not (Test-Path -LiteralPath (Join-Path $unpacked 'Eve.exe') -PathType Leaf)) {
+            throw "Packaged Eve.exe missing at $unpacked"
+          }
+          Move-Item -LiteralPath $unpacked -Destination $install
+
+          $outDir = Join-Path $root 'site-media'
+          New-Item -ItemType Directory -Path $outDir | Out-Null
+
+          foreach ($relative in @('app/release', 'app/node_modules', 'server/.venv', 'server/.runtime')) {
+            if (Test-Path -LiteralPath $relative) { Remove-Item -LiteralPath $relative -Recurse -Force }
+          }
+
+          $version = (Get-Content -LiteralPath 'app/package.json' -Raw | ConvertFrom-Json).version
+          "root=$root" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "install=$install" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "out_dir=$outDir" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "version=$version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+      - name: Install media tools and test harness packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'ffmpeg installation failed.' }
+          }
+          ffmpeg -version | Select-Object -First 2
+          ffprobe -version | Select-Object -First 2
+          python -m pip install --disable-pip-version-check -r scripts/sim_acceptance/requirements.txt pillow
+          if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
+
+      - name: Run unit tests for site media capture
+        shell: pwsh
+        run: python -m unittest scripts/sim_acceptance/test_capture_site_media.py
+
+      - name: Capture demo video and light-theme screenshots
+        shell: pwsh
+        env:
+          MEDIA_ROOT: ${{ steps.stage.outputs.root }}
+          MEDIA_INSTALL: ${{ steps.stage.outputs.install }}
+          MEDIA_OUT: ${{ steps.stage.outputs.out_dir }}
+          VERIFIED_VERSION: ${{ steps.stage.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/sim_acceptance/capture_site_media.py `
+            --root $env:MEDIA_ROOT `
+            --install $env:MEDIA_INSTALL `
+            --out-dir $env:MEDIA_OUT
+
+      - name: Upload site-media artifact
+        if: always() && steps.stage.outputs.out_dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: site-media
+          path: ${{ steps.stage.outputs.out_dir }}
+          retention-days: 14
+          if-no-files-found: error
