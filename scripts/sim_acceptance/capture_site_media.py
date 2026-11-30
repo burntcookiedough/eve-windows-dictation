@@ -5,16 +5,19 @@ import argparse
 import asyncio
 import base64
 import ctypes
-from ctypes import wintypes
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
 import wave
+from ctypes import wintypes
 from pathlib import Path
 
+import psutil
 from PIL import Image, ImageDraw, ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -38,40 +41,52 @@ SYNTHETIC_CLIPS = [
     {
         "id": "demo",
         "mode": "quick",
-        "text": "Eve turns your voice into text, right on your own computer.",
+        "text": "Eve turns your voice into text on your own computer.",
     },
     {
         "id": "seed-1",
         "mode": "quick",
-        "text": "Draft a short update for the team about local speech recognition.",
+        "text": "Draft a short update for the product team about local speech recognition.",
     },
     {
         "id": "seed-2",
         "mode": "quick",
-        "text": "Send the meeting notes to the product team before Thursday afternoon.",
+        "text": "Share the meeting notes with everyone before Thursday afternoon.",
     },
     {
         "id": "seed-3",
         "mode": "long",
-        "text": "Long recordings stay light because audio spools to disk in chunks.",
+        "text": "Long recordings stay light because audio spools into temporary chunks.",
     },
     {
         "id": "seed-4",
         "mode": "quick",
-        "text": "Pick the small model for quick setup on CPU, or turbo with optional GPU support.",
+        "text": "Pick the small model on CPU, or enable GPU acceleration when available.",
     },
 ]
+
+PASTE_ABORT_CODE_MAP = {
+    "native_clipboard_changed": "20 (ClipboardChanged)",
+    "native_foreground_changed": "21 (ForegroundChanged)",
+    "paste_expired": "22 (Expired)",
+}
 
 
 class MediaCaptureError(RuntimeError):
     pass
 
 
+class NotepadAttemptError(MediaCaptureError):
+    def __init__(self, message: str, diagnostics: dict) -> None:
+        super().__init__(message)
+        self.diagnostics = diagnostics
+
+
 def compute_capture_geometry(
     screen_size: tuple[int, int],
     work_area: tuple[int, int, int, int],
 ) -> dict[str, tuple[int, int, int, int]]:
-    """Compute non-overlapping Notepad/editor bounds, pill bounds, and even ffmpeg capture rect."""
+    """Compute tight non-overlapping editor bounds, pill bounds, and even ffmpeg capture rect."""
     screen_w, screen_h = screen_size
     work_x, work_y, work_w, work_h = work_area
 
@@ -79,12 +94,12 @@ def compute_capture_geometry(
     pill_y = work_y + work_h - OVERLAY_HEIGHT - OVERLAY_BOTTOM_MARGIN
     pill_rect = (pill_x, pill_y, OVERLAY_WIDTH, OVERLAY_HEIGHT)
 
-    gap = 28
-    top_margin = 48
-    bottom_margin = 44
-    side_margin = 64
+    gap = 20
+    top_margin = 14
+    bottom_margin = 16
+    side_margin = 14
 
-    editor_w = min(820, max(480, work_w - side_margin * 2))
+    editor_w = min(780, max(480, work_w - max(220, side_margin * 2)))
     max_editor_h = max(240, pill_y - work_y - gap - top_margin)
     editor_h = min(400, max_editor_h)
     editor_x = work_x + (work_w - editor_w) // 2
@@ -149,6 +164,7 @@ def synthesize_tts_wav(text: str, output_wav: Path, scratch_dir: Path) -> float:
     env = {**os.environ, "EVE_TTS_OUT": str(raw_wav), "EVE_TTS_TEXT": text}
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        check=False,
         env=env,
         capture_output=True,
         text=True,
@@ -405,6 +421,118 @@ class Win32DesktopHelper:
         self.user32.SendMessageW(edit_hwnd, WM_GETTEXT, length + 1, ctypes.addressof(buf))
         return buf.value
 
+    def get_window_class(self, hwnd: int) -> str:
+        if not hwnd:
+            return ""
+        buf = ctypes.create_unicode_buffer(128)
+        self.user32.GetClassNameW(hwnd, buf, 128)
+        return buf.value
+
+    def list_child_classes(self, hwnd: int) -> list[str]:
+        classes: list[str] = []
+        child = 0
+        while True:
+            child = self.user32.FindWindowExW(hwnd, child, None, None)
+            if not child:
+                break
+            cls_name = self.get_window_class(child)
+            if cls_name:
+                classes.append(cls_name)
+        return classes
+
+    def get_window_pid(self, hwnd: int) -> int:
+        if not hwnd:
+            return 0
+        proc_id = wintypes.DWORD()
+        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
+        return int(proc_id.value)
+
+    def foreground_info(self, expected_hwnd: int | None = None) -> dict:
+        hwnd = int(self.user32.GetForegroundWindow() or 0)
+        pid = self.get_window_pid(hwnd)
+        proc_name = ""
+        if pid:
+            try:
+                proc_name = psutil.Process(pid).name()
+            except psutil.Error:
+                proc_name = "unavailable"
+        info = {
+            "hwnd": hwnd,
+            "window_class": self.get_window_class(hwnd),
+            "pid": pid,
+            "process_name": proc_name,
+        }
+        if expected_hwnd is not None:
+            info["matches_target_hwnd"] = hwnd == expected_hwnd
+        return info
+
+
+def describe_notepad_process(pid: int) -> dict:
+    """Classify the spawned Notepad process without exposing full local filesystem paths."""
+    try:
+        proc = psutil.Process(pid)
+        exe = proc.exe()
+        lower = exe.lower()
+        if "windowsapps" in lower:
+            variant = "modern-store-app"
+        elif "\\windows\\system32\\" in lower or "\\windows\\syswow64\\" in lower:
+            variant = "classic-system32"
+        else:
+            variant = "other"
+        return {
+            "pid": pid,
+            "process_name": proc.name(),
+            "exe_basename": Path(exe).name,
+            "process_variant": variant,
+            "children": [child.name() for child in proc.children(recursive=True)],
+        }
+    except psutil.Error as exc:
+        return {"pid": pid, "error": type(exc).__name__}
+
+
+def _sanitize_log_line(line: str) -> str:
+    redacted = re.sub(r"[A-Za-z]:\\[^\s\"']+", "<win-path>", line.rstrip("\r\n"))
+    return redacted[:300]
+
+
+def collect_notepad_paste_diagnostics(
+    stdout: Path,
+    stderr: Path,
+    state: dict,
+    extra: dict,
+) -> dict:
+    """Extract B4_PERF trace, pastePreDispatchReason, abort code, and helper log clues."""
+    traces = hosted.read_perf(stdout) if stdout.exists() else []
+    latest = traces[-1] if traces else {}
+    reason = latest.get("pastePreDispatchReason")
+    relevant_lines: list[str] = []
+    keywords = ("paste", "clipboard", "foreground", "snapshot", "aborted", "delivery")
+    for path in (stdout, stderr):
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "B4_PERF" in line:
+                continue
+            lower = line.lower()
+            if any(word in lower for word in keywords):
+                relevant_lines.append(f"{path.name}: {_sanitize_log_line(line)}")
+
+    return {
+        **extra,
+        "finals_count": len(state.get("finals") or []),
+        "delivery": state.get("delivery"),
+        "perf_trace_count": len(traces),
+        "b4_perf": {
+            "status": latest.get("status"),
+            "pastePreDispatchReason": reason,
+            "hotkeyToStopAcceptedMs": latest.get("hotkeyToStopAcceptedMs"),
+            "main": latest.get("main"),
+        } if latest else None,
+        "paste_abort_code": PASTE_ABORT_CODE_MAP.get(reason) if isinstance(reason, str) else None,
+        "paste_diagnostics": hosted.detect_paste_diagnostics(stdout, stderr),
+        "helper_log_lines": relevant_lines[-20:],
+    }
+
 
 def configure_notepad_preferences() -> None:
     """Set a legible 16pt font and clean layout for classic Windows Notepad."""
@@ -481,7 +609,7 @@ def build_postprocess_command(
 
 
 def _run_ffmpeg_checked(cmd: list[str], label: str) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
+    result = subprocess.run(cmd, check=False, capture_output=True, text=True, creationflags=NO_WINDOW)
     if result.returncode != 0:
         err_tail = (result.stderr or "")[-1500:]
         raise MediaCaptureError(f"{label} exited {result.returncode}: {err_tail}")
@@ -533,7 +661,8 @@ async def _capture_gdigrab_recording(
         str(raw_video),
     ]
     with log_path.open("wb") as log_file:
-        ffmpeg_proc = subprocess.Popen(
+        ffmpeg_proc = await asyncio.to_thread(
+            subprocess.Popen,
             ffmpeg_cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
@@ -581,12 +710,12 @@ async def record_demo_with_notepad(
     editor_rect = geom["editor"]
     cap_x, cap_y, cap_w, cap_h = geom["capture"]
 
-    async with hosted.app_session(root, install, demo_clip, trace=True, label="demo") as (main, process, _owner, stdout, _stderr):
+    async with hosted.app_session(root, install, demo_clip, trace=True, label="demo") as (main, process, _owner, stdout, stderr):
         await dismiss_launch_intro(main)
         await main.eval("window.murmurMain.closeWindow()")
         await asyncio.sleep(0.4)
 
-        notepad = subprocess.Popen(["notepad.exe"], creationflags=0)
+        notepad = await asyncio.to_thread(subprocess.Popen, ["notepad.exe"], creationflags=0)
         try:
             hwnd = await hosted.poll(
                 lambda: asyncio.to_thread(win32.find_window_by_pid, notepad.pid),
@@ -599,18 +728,28 @@ async def record_demo_with_notepad(
                 5,
                 failure="notepad-edit-control-unavailable",
             )
+            notepad_meta = {
+                "notepad_process": describe_notepad_process(notepad.pid),
+                "hwnd": int(hwnd),
+                "window_class": win32.get_window_class(hwnd),
+                "child_classes": win32.list_child_classes(hwnd),
+            }
 
             win32.minimize_unrelated_windows({notepad.pid, process.pid, os.getpid()})
             await asyncio.sleep(0.3)
             win32.focus_and_place(hwnd, editor_rect)
             await asyncio.sleep(0.3)
 
+            foreground_trace: dict[str, dict] = {}
+
             async def drive() -> float:
                 await asyncio.sleep(1.0)
+                foreground_trace["before_start_hotkey"] = win32.foreground_info(hwnd)
                 hotkey_started = time.perf_counter()
                 win32.send_vk(VK_F9)
                 await wait_for_first_audio(stdout, main)
                 await asyncio.sleep(demo_clip["duration_s"] + 0.3)
+                foreground_trace["before_stop_hotkey"] = win32.foreground_info(hwnd)
                 win32.send_vk(VK_F9)
                 await hosted.poll(
                     lambda: hosted.recording(main),
@@ -618,6 +757,7 @@ async def record_demo_with_notepad(
                     45,
                 )
                 await asyncio.sleep(2.0)
+                foreground_trace["after_idle"] = win32.foreground_info(hwnd)
                 return hotkey_started
 
             hotkey_delay_ms = await _capture_gdigrab_recording(raw_mkv, geom["capture"], drive)
@@ -626,10 +766,23 @@ async def record_demo_with_notepad(
             finals = state["finals"]
             final_text = finals[0] if len(finals) == 1 else None
             editor_text = win32.read_notepad_text(hwnd) or ""
+            diagnostics = collect_notepad_paste_diagnostics(
+                stdout,
+                stderr,
+                state,
+                {
+                    **notepad_meta,
+                    "editor_len": len(editor_text),
+                    "foreground": foreground_trace,
+                },
+            )
+            print(f"[NOTEPAD DIAGNOSTICS] {json.dumps(diagnostics)}", flush=True)
             if not verify_single_insertion(editor_text, final_text):
-                raise MediaCaptureError(
+                raise NotepadAttemptError(
                     f"notepad-insertion-mismatch (finals={len(finals)}, "
-                    f"delivery={state.get('delivery')}, editor_len={len(editor_text)})"
+                    f"delivery={state.get('delivery')}, editor_len={len(editor_text)}, "
+                    f"reason={diagnostics.get('b4_perf', {}).get('pastePreDispatchReason') if diagnostics.get('b4_perf') else None})",
+                    diagnostics,
                 )
         finally:
             if notepad.poll() is None:
@@ -642,6 +795,7 @@ async def record_demo_with_notepad(
         "target": "notepad",
         "observed_text": final_text.strip(),
         "capture_rect": [cap_x, cap_y, cap_w, cap_h],
+        "notepad_diagnostics": diagnostics,
         "probe": probe,
     }
 
@@ -721,8 +875,8 @@ async def record_demo_with_fallback_editor(
     }
 
 
-async def seed_remaining_history(root: Path, install: Path, clips: list[dict]) -> list[str]:
-    """Run real dictations for remaining synthetic clips so History and Insights are populated."""
+async def seed_history(root: Path, install: Path, clips: list[dict]) -> list[str]:
+    """Run real dictations for all synthetic clips into a clean profile for History and Insights."""
     editor_proc = await asyncio.create_subprocess_exec(
         sys.executable, str(hosted.HERE / "desktop.py"),
         stdin=asyncio.subprocess.PIPE,
@@ -799,8 +953,10 @@ async def capture_screenshots(root: Path, install: Path, clip: dict, out_dir: Pa
                 entry_count = await main.eval("document.querySelectorAll('[data-history-entry]').length")
                 if "edited" in filters:
                     raise MediaCaptureError("History UI unexpectedly contains 'edited' filter")
-                if entry_count < 4:
-                    raise MediaCaptureError(f"Expected seeded History entries, observed {entry_count}")
+                if entry_count != len(SYNTHETIC_CLIPS):
+                    raise MediaCaptureError(
+                        f"Expected exactly {len(SYNTHETIC_CLIPS)} unique History entries, observed {entry_count}"
+                    )
 
             if view == "settings":
                 body_text = await main.eval("document.body.innerText")
@@ -843,6 +999,18 @@ def build_clip_metadata(item: dict, wav_path: Path, duration_s: float) -> dict:
     }
 
 
+def reset_eve_profile(root: Path) -> Path:
+    """Clear the Eve QA profile so History and settings start clean while preserving root/hf cache."""
+    profile = root / "profile" / "Eve"
+    shutil.rmtree(profile, ignore_errors=True)
+    hosted.candidate_settings(profile)
+    settings_path = profile / "settings.json"
+    seeded_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    seeded_settings.update({"checkForUpdates": False, "appendPeriod": True})
+    settings_path.write_text(json.dumps(seeded_settings, indent=2), encoding="utf-8")
+    return profile
+
+
 async def run(args: argparse.Namespace) -> None:
     root = args.root.resolve()
     install = args.install.resolve()
@@ -865,27 +1033,32 @@ async def run(args: argparse.Namespace) -> None:
         duration_s = synthesize_tts_wav(item["text"], wav_path, tts_dir)
         clips.append(build_clip_metadata(item, wav_path, duration_s))
 
-    profile = root / "profile" / "Eve"
-    hosted.candidate_settings(profile)
-    settings_path = profile / "settings.json"
-    seeded_settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    seeded_settings.update({"checkForUpdates": False, "appendPeriod": True})
-    settings_path.write_text(json.dumps(seeded_settings, indent=2), encoding="utf-8")
+    reset_eve_profile(root)
 
     win32 = Win32DesktopHelper()
+    notepad_diagnostics = None
     try:
         demo_info = await record_demo_with_notepad(root, install, clips[0], out_dir, win32)
-    except Exception as exc:
+    except NotepadAttemptError as exc:
+        notepad_diagnostics = exc.diagnostics
         print(f"Notepad demo fallback triggered ({type(exc).__name__}: {exc})", flush=True)
         demo_info = await record_demo_with_fallback_editor(root, install, clips[0], out_dir, win32)
+        demo_info["notepad_fallback_reason"] = str(exc)
+        demo_info["notepad_diagnostics"] = notepad_diagnostics
+    except (MediaCaptureError, hosted.FixtureUnavailable, OSError, TimeoutError) as exc:
+        print(f"Notepad demo fallback triggered ({type(exc).__name__}: {exc})", flush=True)
+        demo_info = await record_demo_with_fallback_editor(root, install, clips[0], out_dir, win32)
+        demo_info["notepad_fallback_reason"] = f"{type(exc).__name__}: {exc}"
 
-    extra_finals = await seed_remaining_history(root, install, clips[1:])
+    # Reset the QA profile after demo retries so history.db has zero duplicate entries.
+    reset_eve_profile(root)
+    seeded_finals = await seed_history(root, install, [*clips[1:], clips[0]])
     screenshots = await capture_screenshots(root, install, clips[0], out_dir)
 
     manifest = {
         "version": os.environ.get("VERIFIED_VERSION"),
         "demo": demo_info,
-        "seeded_count": 1 + len(extra_finals),
+        "seeded_count": len(seeded_finals),
         "screenshots": screenshots,
     }
     (out_dir / "capture-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

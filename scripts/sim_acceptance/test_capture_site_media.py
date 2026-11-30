@@ -1,6 +1,8 @@
 """Unit tests for site media capture helpers (without launching Electron)."""
 from __future__ import annotations
 
+import json
+import re
 import tempfile
 import unittest
 import wave
@@ -37,6 +39,55 @@ class CaptureSiteMediaTests(unittest.TestCase):
                 self.assertLessEqual(px + pw, cx + cw)
                 self.assertGreaterEqual(ey, cy)
                 self.assertLessEqual(py + ph, cy + ch)
+                if screen[0] == 1024:
+                    self.assertGreaterEqual(cx, 96)
+
+    def test_synthetic_clips_avoid_homophones(self):
+        forbidden = re.compile(r"\b(right|write|disk|disc)\b", re.IGNORECASE)
+        for clip in media.SYNTHETIC_CLIPS:
+            self.assertIsNone(forbidden.search(clip["text"]), msg=clip["id"])
+
+    def test_collect_notepad_paste_diagnostics_extracts_reason_and_redacts_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stdout = root / "demo.out.log"
+            stderr = root / "demo.err.log"
+            perf = {
+                "status": "complete",
+                "pastePreDispatchReason": "native_foreground_changed",
+                "hotkeyToStopAcceptedMs": 42,
+                "main": {"pasteHelperRequestSentAt": 100.0, "pasteHelperResponseAt": 120.0},
+            }
+            stdout.write_text(
+                f'12:00:00 B4_PERF trace="{json.dumps(perf)}"\n'
+                r'12:00:01 Paste skipped C:\Users\alice\AppData\Local\Temp\paste.ps1' + "\n",
+                encoding="utf-8",
+            )
+            stderr.write_text("", encoding="utf-8")
+            diag = media.collect_notepad_paste_diagnostics(
+                stdout,
+                stderr,
+                {"finals": ["Hello."], "delivery": "saved"},
+                {"window_class": "Notepad"},
+            )
+            self.assertEqual(diag["delivery"], "saved")
+            self.assertEqual(diag["b4_perf"]["pastePreDispatchReason"], "native_foreground_changed")
+            self.assertEqual(diag["paste_abort_code"], "21 (ForegroundChanged)")
+            self.assertFalse(any("alice" in line for line in diag["helper_log_lines"]))
+
+    def test_reset_eve_profile_clears_history_and_preserves_hf_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hf_file = root / "hf" / "hub" / "model.bin"
+            hf_file.parent.mkdir(parents=True, exist_ok=True)
+            hf_file.write_bytes(b"ok")
+            old_db = root / "profile" / "Eve" / "history.db"
+            old_db.parent.mkdir(parents=True, exist_ok=True)
+            old_db.write_bytes(b"stale")
+            profile = media.reset_eve_profile(root)
+            self.assertFalse(old_db.exists())
+            self.assertTrue((profile / "settings.json").exists())
+            self.assertTrue(hf_file.exists())
 
     def test_pad_wav_silence_preserves_pcm_format_and_extends_duration(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -56,7 +107,7 @@ class CaptureSiteMediaTests(unittest.TestCase):
                 self.assertEqual(out.getnframes(), 40000)
 
     def test_verify_single_insertion_requires_exact_single_match(self):
-        expected = "Eve turns your voice into text, right on your own computer."
+        expected = "Eve turns your voice into text on your own computer."
         self.assertTrue(media.verify_single_insertion(f"  {expected}\r\n", expected))
         self.assertFalse(media.verify_single_insertion("", expected))
         self.assertFalse(media.verify_single_insertion(f"{expected} {expected}", expected))
