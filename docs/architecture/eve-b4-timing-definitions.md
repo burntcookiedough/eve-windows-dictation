@@ -129,7 +129,7 @@ The helper also rejects a keydown older than two seconds, and one that happened
 before its tracker was installed. The foreground helper handles only readiness
 and capture requests, so clipboard sequence queries and paste commits cannot
 delay a capture. Overlapping captures are processed in request order, with each
-request verified against its own keydown and given its own 500 ms deadline.
+request verified against its own keydown and given its own 1.5-second deadline.
 Clipboard sequence reads get up to 1.5 seconds, ending no later than 1.5 seconds
 before the delivery deadline. A read-only request that misses its deadline fails
 only that request: Eve ignores its late reply by id and replaces the helper only
@@ -152,6 +152,24 @@ delivery deadline for the guarded paste or configured copy fallback. If Eve
 wrote the dictation but cannot read the post-write sequence, it skips the paste.
 With "keep clipboard" delivery it then restores the previous clipboard, guarded
 by the content signature, and reports "Paste skipped".
+
+Windows reports clipboard sequence 0 until something writes to the clipboard in
+the session. Eve accepts 0 as the sequence before its write, but the sequence
+after its write must be nonzero, and the native paste still refuses 0.
+
+A paste lands in the keydown window whenever that window is still foreground,
+up to the delivery deadline. Eve brings the keydown window back to the
+foreground only within 3 seconds of the final, and only while the window that
+was foreground when the dictation stopped still is. Eve samples that window at
+stop, or when the server ends the dictation. The native paste checks both rules
+at the moment it would activate the window. Otherwise it neither activates nor
+pastes, keeps the dictation in History, and shows "Saved to History, not
+pasted" (or "Copied, not pasted" when the delivery leaves the text copied).
+
+Copy verification and clipboard restoration each have a 1-second read window.
+Their sequence reads give up 200 ms before it closes. A copy whose sequence is
+unknown is verified by its text, and a restore whose sequence is unknown is
+guarded by the content signature.
 
 Completed performance traces include an allowlisted `pastePreDispatchReason`
 when a foreground capture or clipboard preflight prevents dispatch. Capture

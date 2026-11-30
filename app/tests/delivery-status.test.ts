@@ -10,7 +10,7 @@ describe('recordingDelivery', () => {
     [{ kind: 'skipped_unsafe', reason: 'clipboard_sequence_unavailable', copied: false }, 'paste_skipped'],
     [{ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false }, 'paste_skipped'],
     [{ kind: 'skipped_unsafe', reason: 'paste_unavailable', copied: false }, 'paste_skipped'],
-    [{ kind: 'skipped_unsafe', reason: 'foreground_changed', copied: false }, 'saved'],
+    [{ kind: 'skipped_unsafe', reason: 'foreground_changed', copied: false }, 'saved_not_pasted'],
     [{ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: true }, 'copied_not_pasted'],
     [{ kind: 'pasted' }, 'pasted'],
   ] as Array<[DeliveryOutcome, string]>)('%o shows %s', (delivery, expected) => {

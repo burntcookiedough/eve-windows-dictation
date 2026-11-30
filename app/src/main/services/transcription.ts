@@ -356,7 +356,7 @@ export class TranscriptionService {
     }
 
     const state = delivery === 'failed' || delivery === 'history_failed' ? 'error'
-      : delivery === 'copied_not_pasted' || delivery === 'paste_skipped' ? 'notice'
+      : delivery === 'copied_not_pasted' || delivery === 'saved_not_pasted' || delivery === 'paste_skipped' ? 'notice'
       : 'success';
     this.sendRecordingState(state, delivery || undefined);
     this.finishClose();

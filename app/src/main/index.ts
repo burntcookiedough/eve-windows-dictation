@@ -54,6 +54,9 @@ let recordingSessionMode: DictationSessionMode = 'quick';
 let isStopping = false;
 let quitCleanupStarted = false;
 let startLongAfterStop: { hotkeyAt: number | undefined; pasteTarget: Promise<ForegroundSnapshot> | null } | null = null;
+// The window that was foreground when each session stopped. A late paste may
+// bring its keydown window back only while the user is still there.
+const stopForegrounds = new WeakMap<object, Promise<number | null>>();
 let currentRecordingState: RecordingStatePayload = { state: 'idle', isRecording: false, mode: 'quick' };
 let currentConnectionState: ConnectionStatePayload = { status: 'disconnected' };
 let latestTranscription: TranscriptionPayload | null = null;
@@ -356,6 +359,8 @@ async function startRecording(
       pasteTarget,
       serviceTraceId,
       {
+        // A server-side stop (for example the silence timeout) is sampled now.
+        stopForeground: pasteTarget ? (stopForegrounds.get(service) ?? pasteHelper.currentForeground()) : null,
         onHistorySaved: entry => {
           if (transcriptionService === service && mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send(IPC_CHANNELS.HISTORY_NEW_ENTRY, entry);
@@ -445,6 +450,7 @@ async function stopRecording() {
   isStopping = true;
   const service = transcriptionService;
   const capture = captureSession;
+  if (service) stopForegrounds.set(service, pasteHelper.currentForeground());
 
   // Tell overlay to stop audio capture
   sendOverlayRecordingState({ state: 'processing', isRecording: true, mode: recordingSessionMode });

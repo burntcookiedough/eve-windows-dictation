@@ -90,6 +90,8 @@ test.skipIf(!windows)('the shipped snapshot helper answers keydown-bound request
     // .NET Framework's UtcNow advances in ~16 ms steps, so use a clearly past deadline.
     expect(await ask({ id: 4, type: 'foreground', keydownTick: tick(), deadlineUnixMs: Date.now() - 1000 }))
       .toEqual({ id: 4, type: 'expired' });
+    // The stop-time sample reports the current window without judging a keydown.
+    expect(await ask({ id: 5, type: 'current' })).toEqual({ id: 5, type: 'current', handle: expect.any(Number) });
     child.stdin.end();
     expect(await child.exited).toBe(0);
   } finally {

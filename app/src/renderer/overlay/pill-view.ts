@@ -84,7 +84,9 @@ export function derivePillView(input: PillInput): PillView {
     case 'notice':
       return {
         ...closed, phase: 'error',
-        label: input.delivery === 'copied_not_pasted' ? 'Copied, not pasted' : 'Paste skipped',
+        label: input.delivery === 'copied_not_pasted' ? 'Copied, not pasted'
+          : input.delivery === 'saved_not_pasted' ? 'Saved to History, not pasted'
+          : 'Paste skipped',
         isOpen: true, isAlert: true,
       };
     case 'success': {

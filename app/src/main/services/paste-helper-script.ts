@@ -82,7 +82,8 @@ public class NativePaste {
     return GetForegroundWindow() == target;
   }
 
-  public static int Paste(long targetWindowHandle, uint expectedClipboardSequence, long deadlineUnixMs) {
+  public static int Paste(long targetWindowHandle, uint expectedClipboardSequence, long deadlineUnixMs,
+      long activationDeadlineUnixMs, long stopForegroundHandle) {
     if (targetWindowHandle != 0) {
       IntPtr target = new IntPtr(targetWindowHandle);
       if (IsWindow(target)) {
@@ -92,6 +93,13 @@ public class NativePaste {
         if (GetForegroundWindow() != target) {
           if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
             return ${PasteAbortCode.ClipboardChanged};
+          }
+          // Bring the keydown window back only soon after the final, and only
+          // while the window that was foreground at stop still is: once the
+          // user has moved on, activating it would steal their focus.
+          if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= activationDeadlineUnixMs
+              || stopForegroundHandle == 0 || GetForegroundWindow() != new IntPtr(stopForegroundHandle)) {
+            return ${PasteAbortCode.ForegroundChanged};
           }
           if (IsIconic(target)) {
             ShowWindow(target, SW_RESTORE);
@@ -140,13 +148,15 @@ export function buildSendInputScriptContent(): string {
 param(
   [Parameter(Mandatory=$true)][long]$TargetWindowHandle,
   [Parameter(Mandatory=$true)][uint32]$ClipboardSequence,
-  [Parameter(Mandatory=$true)][long]$DeadlineUnixMs
+  [Parameter(Mandatory=$true)][long]$DeadlineUnixMs,
+  [Parameter(Mandatory=$true)][long]$ActivationDeadlineUnixMs,
+  [Parameter(Mandatory=$true)][long]$StopForegroundHandle
 )
 
 $ErrorActionPreference = 'Stop'
 ${ADD_NATIVE_PASTE_TYPE}
 if ($TargetWindowHandle -le 0) { throw 'Invalid paste target window handle.' }
-exit ([NativePaste]::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs))
+exit ([NativePaste]::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs, $ActivationDeadlineUnixMs, $StopForegroundHandle))
 `.trimStart();
 }
 
@@ -185,7 +195,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     'paste' {
       $target = [long]$request.targetWindowHandle
       if ($target -le 0) { throw 'Invalid paste target window handle.' }
-      $prepared[$id] = @{ target = $target; sequence = [uint32]$request.clipboardSequence; deadline = [long]$request.deadlineUnixMs }
+      $prepared[$id] = @{
+        target = $target; sequence = [uint32]$request.clipboardSequence; deadline = [long]$request.deadlineUnixMs
+        activationDeadline = [long]$request.activationDeadlineUnixMs; stopForeground = [long]$request.stopForegroundHandle
+      }
       $reply.type = 'prepared'
     }
     'commit' {
@@ -193,7 +206,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
       $paste = $prepared[$id]
       $prepared.Remove($id)
       try {
-        $code = [NativePaste]::Paste($paste.target, $paste.sequence, $paste.deadline)
+        $code = [NativePaste]::Paste($paste.target, $paste.sequence, $paste.deadline, $paste.activationDeadline, $paste.stopForeground)
         if ($code -eq 0) {
           $reply.type = 'pasted'
         } else {
@@ -286,6 +299,10 @@ public static class ForegroundTracker {
   private static int syncObjectId;
   private static int syncChildId;
   private static bool syncCompleted;
+
+  // The window that is foreground now. Eve samples it at stop, so a late paste
+  // can tell whether the user has moved on. It never selects a paste target.
+  public static long Current() { return GetForegroundWindow().ToInt64(); }
 
   // Read-only views for diagnostics and the native ordering tests.
   public static long TrackerWindow { get { lock (Gate) { return trackerWindow.ToInt64(); } } }
@@ -444,6 +461,7 @@ function Get-SnapshotReply($line) {
   $reply = @{ id = [long]$request.id; type = $request.type }
   switch ($request.type) {
     'ready' {}
+    'current' { $reply.handle = [ForegroundTracker]::Current() }
     'foreground' {
       $remaining = [long]$request.deadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
       if ($remaining -le 0) {

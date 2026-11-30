@@ -6,9 +6,11 @@ import { buildForegroundSnapshotScript, buildPersistentPasteScript, PasteAbortCo
 import { foregroundRejections, perfTraceManager, type ForegroundRejection, type ForegroundSnapshotFailure } from './perf-trace.js';
 import type { PasteReadiness } from '../../shared/types.js';
 
-// Warm captures take about 1.5 ms and cold ones 44 ms at p99 under full CPU load.
-// The helper still rejects any keydown older than its 2-second limit.
-const FOREGROUND_TIMEOUT_MS = 500;
+// Warm captures take about 2 ms and cold ones 44 ms at p99 under full CPU load.
+// With the CPU oversubscribed 2x, one capture in 32 took 0.8 s. The capture is
+// awaited only at paste time, and the helper still rejects any keydown older
+// than its 2-second limit.
+const FOREGROUND_TIMEOUT_MS = 1500;
 // Warm reads take about 1.3 ms and cold ones 14 ms at p99 under full CPU load.
 // Oversubscribed CPUs delayed single replies by up to 1.5 s.
 const SEQUENCE_TIMEOUT_MS = 1500;
@@ -27,7 +29,9 @@ const MAX_REPLY_LENGTH = 4096;
 const MAX_STDERR_LENGTH = 4096;
 const log = createLogger('PasteHelper');
 
-type RequestType = 'ready' | 'foreground' | 'sequence' | 'paste' | 'commit' | 'discard';
+type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'paste' | 'commit' | 'discard';
+// Requests that only read state. A late reply to one changes nothing.
+const readOnlyRequests: readonly string[] = ['foreground', 'current', 'sequence'];
 type HelperChannel = 'paste' | 'snapshot';
 type NativePasteAbortCode = typeof PasteAbortCode[keyof typeof PasteAbortCode];
 
@@ -75,17 +79,36 @@ interface HelperConnection {
   warming?: Promise<number | null>;
 }
 
+/** When a paste may bring the keydown window back to the foreground. */
+export interface PasteActivation {
+  /** Activation is allowed only before this time, three seconds after the final. */
+  deadlineUnixMs: number;
+  /** The window that was foreground at stop, or null when unknown. */
+  stopForegroundHandle: number | null;
+}
+
+/** Paste only into a keydown window that is still foreground. */
+export const NO_ACTIVATION: PasteActivation = { deadlineUnixMs: 0, stopForegroundHandle: null };
+
 interface PasteRequest {
   targetWindowHandle?: number;
   clipboardSequence?: number;
   deadlineUnixMs?: number;
+  activationDeadlineUnixMs?: number;
+  stopForegroundHandle?: number;
   keydownTick?: number;
   perfTraceId?: string;
   authorize?: AuthorizePaste;
 }
 
+/** A sequence that proves Eve's own write. Any write makes it nonzero. */
 export function isClipboardSequence(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 0xffffffff;
+  return isClipboardBaseline(value) && value > 0;
+}
+
+/** A sequence sampled before Eve writes. Windows reports 0 until the session's first clipboard write. */
+export function isClipboardBaseline(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
 export function isPasteAbortCode(value: unknown): value is NativePasteAbortCode {
@@ -281,7 +304,24 @@ export class PersistentPasteHelper {
     return this.pasteGeneration;
   }
 
-  /** Reads the native clipboard sequence, giving up at answerByUnixMs at the latest. */
+  /**
+   * The window that is foreground now, or null when unknown. Eve samples it at
+   * stop so a late paste can tell whether the user has moved on.
+   */
+  async currentForeground(): Promise<number | null> {
+    if (this.stopped || !this.connections.snapshot?.ready) return null;
+    try {
+      const handle = await this.request('snapshot', 'current', FOREGROUND_TIMEOUT_MS);
+      return handle !== null && handle > 0 ? handle : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Reads the native clipboard sequence, giving up at answerByUnixMs at the
+   * latest. 0 means nothing has written to the clipboard in this session.
+   */
   async clipboardSequence(answerByUnixMs = Infinity): Promise<number | null> {
     if (!this.connections.paste?.ready) return null;
     const timeoutMs = Math.min(SEQUENCE_TIMEOUT_MS, answerByUnixMs - Date.now());
@@ -295,12 +335,16 @@ export class PersistentPasteHelper {
     perfTraceId?: string,
     authorize?: AuthorizePaste,
     deadlineUnixMs = Date.now() + PASTE_TIMEOUT_MS,
+    activation = NO_ACTIVATION,
   ): Promise<void> {
     if (!Number.isSafeInteger(targetWindowHandle) || targetWindowHandle <= 0) {
       throw new Error('Invalid paste target window handle');
     }
     if (!isClipboardSequence(clipboardSequence)) throw new Error('Invalid paste clipboard sequence');
-    await this.request('paste', 'paste', PASTE_TIMEOUT_MS, { targetWindowHandle, clipboardSequence, deadlineUnixMs, perfTraceId, authorize });
+    await this.request('paste', 'paste', PASTE_TIMEOUT_MS, {
+      targetWindowHandle, clipboardSequence, deadlineUnixMs, perfTraceId, authorize,
+      activationDeadlineUnixMs: activation.deadlineUnixMs, stopForegroundHandle: activation.stopForegroundHandle ?? 0,
+    });
   }
 
   shutdown(): void {
@@ -326,7 +370,7 @@ export class PersistentPasteHelper {
 
   private request(
     channel: HelperChannel,
-    type: 'ready' | 'foreground' | 'sequence' | 'paste',
+    type: 'ready' | 'foreground' | 'current' | 'sequence' | 'paste',
     timeoutMs: number,
     fields?: PasteRequest
   ): Promise<number | null> {
@@ -346,11 +390,14 @@ export class PersistentPasteHelper {
     return new Promise((resolve, reject) => {
       const expiresAt = performance.now() + timeoutMs;
       const timeout = setTimeout(() => this.expireAfterDrain(connection, id), timeoutMs);
-      const { perfTraceId, authorize, targetWindowHandle, clipboardSequence, deadlineUnixMs, keydownTick } = fields ?? {};
+      const {
+        perfTraceId, authorize, targetWindowHandle, clipboardSequence, deadlineUnixMs, keydownTick,
+        activationDeadlineUnixMs, stopForegroundHandle,
+      } = fields ?? {};
       connection.requests.set(id, { type, timeout, expiresAt, perfTraceId, authorize, resolve, reject });
       if (perfTraceId) perfTraceManager.mark(perfTraceId, 'pasteHelperRequestSentAt');
       this.send(connection, {
-        id, type, targetWindowHandle, clipboardSequence, keydownTick,
+        id, type, targetWindowHandle, clipboardSequence, keydownTick, activationDeadlineUnixMs, stopForegroundHandle,
         deadlineUnixMs: type === 'foreground' ? Date.now() + timeoutMs : deadlineUnixMs,
       });
     });
@@ -366,7 +413,7 @@ export class PersistentPasteHelper {
   private timeoutRequest(connection: HelperConnection, id: number): void {
     const pending = connection.requests.get(id);
     if (!pending) return;
-    if (pending.abandoned || (pending.type !== 'foreground' && pending.type !== 'sequence')) {
+    if (pending.abandoned || !readOnlyRequests.includes(pending.type)) {
       this.disconnect(connection, pending.abandoned ? 'Paste helper stopped answering' : 'Paste helper request timed out', true);
       return;
     }
@@ -376,7 +423,7 @@ export class PersistentPasteHelper {
     clearTimeout(pending.timeout);
     pending.timeout = setTimeout(() => this.expireAfterDrain(connection, id), STALE_REPLY_LIMIT_MS);
     pending.reject(new PasteHelperUnavailableError(
-      pending.type === 'foreground' ? 'Foreground snapshot expired' : 'Clipboard sequence timed out', false, true));
+      pending.type === 'sequence' ? 'Clipboard sequence timed out' : 'Foreground snapshot expired', false, true));
     if (connection.channel === 'snapshot') this.releaseSnapshot();
   }
 
@@ -437,7 +484,7 @@ export class PersistentPasteHelper {
     connection: HelperConnection,
     request: {
       id: number; type: RequestType; targetWindowHandle?: number; clipboardSequence?: number;
-      deadlineUnixMs?: number; keydownTick?: number;
+      deadlineUnixMs?: number; keydownTick?: number; activationDeadlineUnixMs?: number; stopForegroundHandle?: number;
     }
   ): void {
     try {
@@ -460,7 +507,7 @@ export class PersistentPasteHelper {
     const pending = connection.requests.get(id);
     if (!pending) return false;
     if (pending.abandoned) {
-      const expected = pending.type === 'sequence' ? type === 'sequence'
+      const expected = pending.type === 'sequence' || pending.type === 'current' ? type === pending.type
         : pending.type === 'foreground' && (type === 'foreground' || type === 'rejected' || type === 'expired');
       if (!expected) return false;
       connection.requests.delete(id);
@@ -504,9 +551,13 @@ export class PersistentPasteHelper {
           result = handle > 0 ? handle : null;
         }
         break;
+      case 'current':
+        if (type !== 'current' || typeof handle !== 'number' || !Number.isSafeInteger(handle)) return false;
+        result = handle;
+        break;
       case 'sequence':
-        if (type !== 'sequence' || (sequence !== 0 && !isClipboardSequence(sequence))) return false;
-        if (isClipboardSequence(sequence)) result = sequence;
+        if (type !== 'sequence' || !isClipboardBaseline(sequence)) return false;
+        result = sequence;
         break;
       case 'commit':
         if (type === 'failed' && typeof error === 'string') failure = new Error(error);

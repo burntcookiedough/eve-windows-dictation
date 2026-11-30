@@ -1207,12 +1207,24 @@ describe('persistent paste helper', () => {
       });
       await expect(simulatePaste(12345, clipboardSequence)).rejects.toMatchObject({ code });
       expect(execFile).toHaveBeenCalledTimes(1);
-      expect(execFile.mock.calls[0]?.[1].slice(-6)).toEqual([
+      // Without an activation policy the one-shot never brings the window back.
+      expect(execFile.mock.calls[0]?.[1].slice(-10)).toEqual([
         '-TargetWindowHandle', '12345', '-ClipboardSequence', String(clipboardSequence),
-        '-DeadlineUnixMs', expect.stringMatching(/^\d+$/),
+        '-DeadlineUnixMs', expect.stringMatching(/^\d+$/), '-ActivationDeadlineUnixMs', '0', '-StopForegroundHandle', '0',
       ]);
     });
   }
+
+  test('the one-shot fallback forwards the activation window and the stop-time window', async () => {
+    nextHelper((_request, child) => child.crash());
+    const deadlineUnixMs = Date.now() + 5000;
+    expect(await simulatePaste(12345, clipboardSequence, undefined, undefined, undefined, deadlineUnixMs, undefined, {
+      deadlineUnixMs: deadlineUnixMs - 2000, stopForegroundHandle: 23456,
+    })).toBe(true);
+    expect(execFile.mock.calls[0]?.[1].slice(-4)).toEqual([
+      '-ActivationDeadlineUnixMs', String(deadlineUnixMs - 2000), '-StopForegroundHandle', '23456',
+    ]);
+  });
 
   test('passes the pipeline deadline through preparation and reports native expiry without retrying', async () => {
     const clock = spyOn(Date, 'now').mockReturnValue(100_000);
@@ -1651,7 +1663,7 @@ describe('persistent paste helper', () => {
       beginOverlaySession: () => ++generation, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
       autoPasteEnabled: true, deliveryMode: settings.delivery, finalDelivery, getSettings: () => settings, getSetting: () => false,
-      pasteHelper, isPasteWarmingUp, processFinalTranscription, recordingDelivery, CaptureSession, TranscriptionService: Service,
+      pasteHelper, stopForegrounds: new WeakMap(), isPasteWarmingUp, processFinalTranscription, recordingDelivery, CaptureSession, TranscriptionService: Service,
       updateConnectionState: () => {}, sendOverlayRecordingState: () => {},
       updateRecordingState: () => {}, scheduleOverlayDismiss: () => {},
       positionOverlayOnActiveDisplay: () => {}, showOverlay: () => {}, log: { info: () => {} },
@@ -2224,7 +2236,7 @@ describe('persistent paste helper', () => {
       await helper.warmUp();
       const sentAt = performance.now();
       expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'rpc_timeout' });
-      expect(performance.now() - sentAt).toBeGreaterThanOrEqual(490);
+      expect(performance.now() - sentAt).toBeGreaterThanOrEqual(1490);
       expect(types(silent)).toEqual(['ready', 'foreground']);
       expect(silent.kill).not.toHaveBeenCalled();
       expect(types(replacement)).toEqual([]);
@@ -2311,7 +2323,7 @@ describe('persistent paste helper', () => {
   });
 
   test('a foreground reply waiting in the pipe when its timer fires is used without replacing the helper', async () => {
-    const { captured, spy } = captureTimer(500);
+    const { captured, spy } = captureTimer(1500);
     try {
       nextHelper();
       const snapshot = nextHelper((request, helper) => {
@@ -2453,6 +2465,107 @@ describe('persistent paste helper', () => {
       jest.useRealTimers();
       helper.shutdown();
     }
+  });
+
+  test('a copy whose sequence replies take 1.2 s is still verified by its text', async () => {
+    sequenceRead.mockRestore();
+    const paste = await readyPasteHelper((request, helper) => {
+      if (request.type === 'sequence') setTimeout(() => helper.reply(request, 'sequence', { sequence: clipboardSequence }), 1200);
+    });
+    const startedAt = performance.now();
+    expect(await copyToClipboard('Synthetic copy')).toEqual({ kind: 'copied' });
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+    expect(clipboardText).toBe('Synthetic copy');
+    expect(paste.kill).not.toHaveBeenCalled();
+  });
+
+  test('a restore whose sequence reply takes 1.2 s still restores by content', async () => {
+    sequenceRead.mockRestore();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    let reads = 0;
+    await readyPasteHelper((request, helper) => {
+      if (request.type === 'sequence') {
+        // Two baseline reads and the post-write read are fast; the restore read is slow.
+        const delayMs = ++reads > 3 ? 1200 : 0;
+        setTimeout(() => helper.reply(request, 'sequence', { sequence: clipboardSequence }), delayMs);
+      } else if (request.type === 'paste') helper.reply(request, 'prepared');
+      else if (request.type === 'commit') helper.reply(request, 'pasted');
+    });
+    expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
+    await Bun.sleep(1800);
+    expect(reads).toBe(4);
+    expect(clipboardText).toBe('Synthetic baseline');
+  });
+
+  test('a restore without a sequence does not wait for a replacement helper', async () => {
+    sequenceRead.mockRestore();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    let reads = 0;
+    await readyPasteHelper((request, helper) => {
+      if (request.type !== 'sequence') return;
+      if (++reads <= 2) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+      else helper.crash(); // The post-write read is lost with the helper.
+    });
+    const replacement = nextHelper(() => {}); // Never becomes ready.
+    expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true }))
+      .toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
+    expect(types(replacement)).toEqual(['ready']);
+    await Bun.sleep(900);
+    expect(clipboardText).toBe('Synthetic baseline');
+  });
+
+  test('a fresh session whose clipboard sequence is still 0 pastes exactly once', async () => {
+    sequenceRead.mockRestore();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    let reads = 0;
+    const paste = await readyPasteHelper((request, helper) => {
+      // Windows reports 0 until the session's first clipboard write.
+      if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: ++reads <= 2 ? 0 : clipboardSequence });
+      else if (request.type === 'paste') helper.reply(request, 'prepared');
+      else if (request.type === 'commit') helper.reply(request, 'pasted');
+    });
+    expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
+    expect(types(paste)).toEqual(['ready', 'sequence', 'sequence', 'sequence', 'paste', 'commit']);
+    expect(paste.requests.find(request => request.type === 'paste')?.clipboardSequence).toBe(clipboardSequence);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  for (const stopForeground of [23456, null] as const) {
+    test(`the paste may bring the window back only within 3 s of the final (stop window: ${stopForeground})`, async () => {
+      const paste = await readyPasteHelper((request, helper) => {
+        if (request.type === 'paste') helper.reply(request, 'prepared');
+        else if (request.type === 'commit') helper.reply(request, 'pasted');
+      });
+      const before = Date.now();
+      const { delivery } = await processFinalTranscription(syntheticFinal, {
+        ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false,
+      }, null, 'quick', 12345, undefined, { stopForeground: Promise.resolve(stopForeground) });
+      const after = Date.now();
+      expect(delivery).toEqual({ kind: 'pasted' });
+      const request = paste.requests.find(({ type }) => type === 'paste') as HelperRequest & {
+        activationDeadlineUnixMs: number; stopForegroundHandle: number;
+      };
+      expect(request.activationDeadlineUnixMs).toBeGreaterThanOrEqual(before + 3000);
+      expect(request.activationDeadlineUnixMs).toBeLessThanOrEqual(after + 3000);
+      expect(request.stopForegroundHandle).toBe(stopForeground ?? 0);
+    });
+  }
+
+  test('reports the window foreground at stop, and nothing when the helper does not answer', async () => {
+    nextHelper();
+    let answer = true;
+    const snapshot = nextHelper((request, helper) => {
+      if (request.type === 'ready') helper.reply(request, 'ready');
+      else if (request.type === 'current' && answer) helper.reply(request, 'current', { handle: 23456 });
+    });
+    await pasteHelper.warmUp();
+    expect(await pasteHelper.currentForeground()).toBe(23456);
+    answer = false;
+    const startedAt = performance.now();
+    expect(await pasteHelper.currentForeground()).toBeNull();
+    expect(performance.now() - startedAt).toBeLessThan(1900);
+    expect(types(snapshot)).toEqual(['ready', 'current', 'current']);
+    expect(snapshot.kill).not.toHaveBeenCalled();
   });
 
   for (const frame of ['late handle', 'expired'] as const) {
@@ -2955,8 +3068,8 @@ describe('buildSendInputScriptContent', () => {
     for (const script of [oneShot, persistent]) {
       expect(script).toMatch(/WaitForForeground\(target\)[\s\S]*GetClipboardSequenceNumber\(\) != expectedClipboardSequence[\s\S]*GetForegroundWindow\(\) != new IntPtr\(targetWindowHandle\)[\s\S]*UtcNow\.ToUnixTimeMilliseconds\(\) >= deadlineUnixMs\) \{\s*return 22;\s*\}\s*uint sent = SendInput\(\(uint\)inputs.Length/);
     }
-    expect(oneShot).toContain('::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs)');
-    expect(persistent).toContain('::Paste($paste.target, $paste.sequence, $paste.deadline)');
+    expect(oneShot).toContain('::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs, $ActivationDeadlineUnixMs, $StopForegroundHandle)');
+    expect(persistent).toContain('::Paste($paste.target, $paste.sequence, $paste.deadline, $paste.activationDeadline, $paste.stopForeground)');
   });
 
   test('uses the full Windows INPUT union so SendInput has the correct x64 size', () => {

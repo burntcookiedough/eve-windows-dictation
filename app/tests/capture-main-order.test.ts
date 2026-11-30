@@ -96,6 +96,7 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     let autoPaste: boolean = initial;
     const pasteDelivery = leaveText ? 'paste_leave_text' : 'paste_keep_clipboard';
     let captures = 0;
+    let stopForeground: number | null | undefined;
     const events: string[] = [];
     const warnings: unknown[] = [];
     const keydownTicks: unknown[] = [];
@@ -128,7 +129,8 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
         return { delivery: autoPaste ? pasteDelivery : 'copy_only', hotwordsEnabled: false };
       },
       getSetting: () => false,
-      pasteHelper: { foreground: async (keydownTick: unknown) => {
+      stopForegrounds: new WeakMap(),
+      pasteHelper: { currentForeground: async () => 34567, foreground: async (keydownTick: unknown) => {
         captures++;
         events.push('foreground');
         keydownTicks.push(keydownTick);
@@ -152,8 +154,10 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
       },
       CaptureSession: class { canCommit = true; close() {} },
       processFinalTranscription: async (_frame: unknown, settings: { delivery: string },
-        _history: unknown, _mode: unknown, target: Promise<{ handle?: number }> | null) => {
+        _history: unknown, _mode: unknown, target: Promise<{ handle?: number }> | null, _trace: unknown,
+        options: { stopForeground?: Promise<number | null> | null }) => {
         output = { delivery: settings.delivery, target: (await target)?.handle ?? null };
+        stopForeground = await options.stopForeground;
         if (failure === 'no_outputs') {
           return { delivery: { kind: 'skipped_unsafe', reason: 'no_target', copied: false }, entryWithGroup: null, historyFailed: true };
         }
@@ -202,6 +206,8 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
       delivery: initial && (!queued || updated) ? pasteDelivery : 'copy_only',
       target: initial && failure !== 'no_outputs' && failure !== 'warming' ? (queued ? 23456 : 12345) : null,
     });
+    // A session with a keydown target samples the foreground when the server stops it.
+    if (source === 'normal') expect(stopForeground).toBe(initial ? 34567 : null);
     if (failure) {
       expect(terminal).toBe(failure === 'no_outputs' || failure === 'timeout' ? 'failed'
         : failure === 'warming' ? 'copied_not_pasted' : failure);
@@ -312,9 +318,12 @@ test(`actual main stop/audio IPC handlers preserve queued PCM and ${outcome} pro
     ipcMain: { on: (channel: string, fn: (...args: any[]) => void) => listeners.set(channel, fn) },
     isPerfTraceEnabled: () => false, sendOverlayRecordingState: () => {},
     getAudioFrameLevel: () => 0, broadcastRecordingState: () => {},
+    stopForegrounds: new WeakMap<object, Promise<number | null>>(),
+    pasteHelper: { currentForeground: async () => 34567 },
   };
   runInNewContext(script + '\nsetupAudioHandler();', context);
   const stopped = runInNewContext('stopRecording()', context);
+  expect(await context.stopForegrounds.get(service)).toBe(34567);
   listeners.get(IPC_CHANNELS.AUDIO_DATA)?.({ sender: webContents }, new ArrayBuffer(8), 7);
   listeners.get(IPC_CHANNELS.AUDIO_DATA)?.({ sender: webContents }, new ArrayBuffer(8), 6);
   expect(events).toEqual(['drain', 'audio']);

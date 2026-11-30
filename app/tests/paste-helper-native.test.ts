@@ -4,9 +4,9 @@ import { buildPersistentPasteScript, buildSendInputScriptContent, PasteAbortCode
 function runNativePaste(body: string) {
   const api: Record<string, string> = {
     SendInput: 'KeysSent += nInputs; return nInputs;',
-    SetForegroundWindow: 'if (CanActivate) Foreground = hWnd; return CanActivate;',
+    SetForegroundWindow: 'Activations++; if (CanActivate) Foreground = hWnd; return CanActivate;',
     IsWindow: 'return TargetExists;',
-    ShowWindow: 'return true;',
+    ShowWindow: 'Activations++; return true;',
     GetForegroundWindow: 'return Foreground;',
     IsIconic: 'return false;',
     GetClipboardSequenceNumber: 'return 77;',
@@ -22,7 +22,8 @@ function runNativePaste(body: string) {
   public static bool TargetExists = true;
   public static bool CanActivate = true;
   public static IntPtr Foreground = new IntPtr(12345);
-  public static uint KeysSent = 0;`);
+  public static uint KeysSent = 0;
+  public static uint Activations = 0;`);
   expect(script).not.toContain('[DllImport');
   return Bun.spawnSync(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
     Buffer.from(`$ErrorActionPreference = 'Stop'\n${script}\n${body}`, 'utf16le').toString('base64'),
@@ -32,11 +33,30 @@ function runNativePaste(body: string) {
 test.skipIf(process.platform !== 'win32')('native paste treats a vanished target as a foreground refusal before input', () => {
   const result = runNativePaste(`
 [NativePaste]::TargetExists = $false
-[NativePaste]::Paste(12345, 77, [long]::MaxValue)
+[NativePaste]::Paste(12345, 77, [long]::MaxValue, [long]::MaxValue, 23456)
 [NativePaste]::KeysSent
 `);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   expect(result.stdout.toString().trim().split(/\s+/)).toEqual([String(PasteAbortCode.ForegroundChanged), '0']);
+});
+
+// Window 12345 had focus at keydown. 23456 is another window.
+const past = '([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 1)';
+test.skipIf(process.platform !== 'win32').each([
+  ['the keydown window is still foreground after the activation window', 12345, past, 0, 0, 4, 0],
+  ['the user is still where they were at stop, within the activation window', 23456, '[long]::MaxValue', 23456, 0, 4, 1],
+  ['the activation window has passed', 23456, past, 23456, PasteAbortCode.ForegroundChanged, 0, 0],
+  ['the foreground changed after stop', 23456, '[long]::MaxValue', 34567, PasteAbortCode.ForegroundChanged, 0, 0],
+  ['the stop-time foreground is unknown', 23456, '[long]::MaxValue', 0, PasteAbortCode.ForegroundChanged, 0, 0],
+] as const)('native paste when %s', (_case, foreground, activationDeadline, stopForeground, code, keys, activations) => {
+  const result = runNativePaste(`
+[NativePaste]::Foreground = New-Object IntPtr ${foreground}
+[NativePaste]::Paste(12345, 77, [long]::MaxValue, ${activationDeadline}, ${stopForeground})
+[NativePaste]::KeysSent
+[NativePaste]::Activations
+`);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().trim().split(/\s+/)).toEqual([String(code), String(keys), String(activations)]);
 });
 
 test.skipIf(process.platform !== 'win32')('the paste helper reads the clipboard sequence once before Ready, so the first request is warm', () => {
@@ -71,4 +91,36 @@ test.skipIf(process.platform !== 'win32')('the paste helper reads the clipboard 
   expect(run(['{"id":1,"type":"ready"}', '{"id":2,"type":"sequence"}'])).toEqual({
     replies: [{ id: 1, type: 'ready' }, { id: 2, type: 'sequence', sequence: 77 }], sequenceReads: 2,
   });
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32').each([
+  ['brings the keydown window back while the user is where they were at stop', 23456, { type: 'pasted' }],
+  ['refuses once the foreground has changed since stop', 34567, { type: 'aborted', code: PasteAbortCode.ForegroundChanged }],
+] as const)('the persistent helper %s', (_case, stopForegroundHandle, outcome) => {
+  // Window 23456 is foreground; 12345 had focus at keydown. No input reaches Windows.
+  const api: Record<string, string> = {
+    SendInput: 'return nInputs;',
+    SetForegroundWindow: 'Foreground = hWnd; return true;',
+    IsWindow: 'return true;',
+    ShowWindow: 'return true;',
+    GetForegroundWindow: 'return Foreground;',
+    IsIconic: 'return false;',
+    GetClipboardSequenceNumber: 'return 77;',
+  };
+  const script = buildPersistentPasteScript().replace(/  \[DllImport[^\n]+\n  public static extern (\w+) (\w+)(\([^\n]*\));/g,
+    (_original, type, name, parameters) => `  public static ${type} ${name}${parameters} { ${api[name]} }`)
+    .replace('public class NativePaste {', 'public class NativePaste {\n  public static IntPtr Foreground = new IntPtr(23456);');
+  expect(script).not.toContain('[DllImport');
+  const far = Date.now() + 60_000;
+  const requests = [
+    { id: 1, type: 'paste', targetWindowHandle: 12345, clipboardSequence: 77, deadlineUnixMs: far, activationDeadlineUnixMs: far, stopForegroundHandle },
+    { id: 1, type: 'commit' },
+  ];
+  const result = Bun.spawnSync(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64')], {
+    stdin: Buffer.from(requests.map(request => JSON.stringify(request) + '\n').join('')), windowsHide: true,
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().trim().split(/\r?\n/).map(line => JSON.parse(line)))
+    .toEqual([{ id: 1, type: 'prepared' }, { id: 1, ...outcome }]);
 }, 60_000);
