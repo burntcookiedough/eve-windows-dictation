@@ -7,8 +7,16 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
+export interface MediaQueryChangeEventLike {
+  matches: boolean;
+}
+
 export interface MediaQueryListLike {
   matches: boolean;
+  addEventListener?: (type: 'change', listener: (event: MediaQueryChangeEventLike) => void) => void;
+  removeEventListener?: (type: 'change', listener: (event: MediaQueryChangeEventLike) => void) => void;
+  addListener?: (listener: (event: MediaQueryChangeEventLike) => void) => void;
+  removeListener?: (listener: (event: MediaQueryChangeEventLike) => void) => void;
 }
 
 export type MatchMediaFn = (query: string) => MediaQueryListLike;
@@ -20,8 +28,11 @@ export interface LaunchIntroOptions {
 
 export interface LaunchIntroSequenceOptions {
   reducedMotion?: boolean;
+  staticOnReducedMotion?: boolean;
+  matchMedia?: MatchMediaFn;
   onRun: () => void;
   onFly: () => void;
+  onStatic?: () => void;
   onComplete: () => void;
   requestFrame?: (callback: FrameRequestCallback) => number;
   cancelFrame?: (handle: number) => void;
@@ -37,17 +48,21 @@ function getDefaultStorage(): StorageLike | null {
   }
 }
 
-export function prefersReducedMotion(matchMediaFn?: MatchMediaFn): boolean {
+function getReducedMotionMediaQuery(matchMediaFn?: MatchMediaFn): MediaQueryListLike | null {
   try {
     const queryFn =
       matchMediaFn ??
       (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? (query: string) => window.matchMedia(query)
         : undefined);
-    return queryFn?.('(prefers-reduced-motion: reduce)').matches === true;
+    return queryFn?.('(prefers-reduced-motion: reduce)') ?? null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function prefersReducedMotion(matchMediaFn?: MatchMediaFn): boolean {
+  return getReducedMotionMediaQuery(matchMediaFn)?.matches === true;
 }
 
 export function hasSeenLaunchIntro(storage: StorageLike | null = getDefaultStorage()): boolean {
@@ -75,17 +90,27 @@ export function shouldShowLaunchIntro(options: LaunchIntroOptions = {}): boolean
 }
 
 export function startLaunchIntroSequence({
-  reducedMotion = prefersReducedMotion(),
+  reducedMotion,
+  staticOnReducedMotion = false,
+  matchMedia,
   onRun,
   onFly,
+  onStatic,
   onComplete,
   requestFrame = (callback) => window.requestAnimationFrame(callback),
   cancelFrame = (handle) => window.cancelAnimationFrame(handle),
   setTimeoutFn = (callback, delayMs) => window.setTimeout(callback, delayMs),
   clearTimeoutFn = (handle) => window.clearTimeout(handle),
 }: LaunchIntroSequenceOptions): () => void {
-  if (reducedMotion) {
-    onComplete();
+  const mediaQuery = getReducedMotionMediaQuery(matchMedia);
+  const initialReduced = reducedMotion ?? (mediaQuery?.matches === true);
+
+  if (initialReduced) {
+    if (staticOnReducedMotion && onStatic) {
+      onStatic();
+    } else {
+      onComplete();
+    }
     return () => {};
   }
 
@@ -98,14 +123,41 @@ export function startLaunchIntroSequence({
     if (!active) return;
     onFly();
     finishTimer = setTimeoutFn(() => {
-      if (active) onComplete();
+      if (active) {
+        cleanup();
+        onComplete();
+      }
     }, LAUNCH_INTRO_FLY_MS);
   }, LAUNCH_INTRO_HOLD_MS);
 
-  return () => {
+  const handleReducedMotionChange = (event: MediaQueryChangeEventLike) => {
+    if (!active || !event.matches) return;
+    cleanup();
+    if (staticOnReducedMotion && onStatic) {
+      onStatic();
+    } else {
+      onComplete();
+    }
+  };
+
+  if (mediaQuery?.addEventListener) {
+    mediaQuery.addEventListener('change', handleReducedMotionChange);
+  } else if (mediaQuery?.addListener) {
+    mediaQuery.addListener(handleReducedMotionChange);
+  }
+
+  function cleanup(): void {
+    if (!active) return;
     active = false;
     cancelFrame(runFrame);
     clearTimeoutFn(flightTimer);
     if (finishTimer !== null) clearTimeoutFn(finishTimer);
-  };
+    if (mediaQuery?.removeEventListener) {
+      mediaQuery.removeEventListener('change', handleReducedMotionChange);
+    } else if (mediaQuery?.removeListener) {
+      mediaQuery.removeListener(handleReducedMotionChange);
+    }
+  }
+
+  return cleanup;
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { ServerStatusPhase } from '../server-status';
   import { startLaunchIntroSequence } from '../launch-intro';
   import Cactus from './Cactus.svelte';
@@ -8,14 +8,17 @@
     phase: ServerStatusPhase;
     modelName?: string;
     progressPercent?: number;
+    replay?: boolean;
     onComplete: () => void;
   }
 
-  let { phase, modelName, progressPercent, onComplete }: Props = $props();
+  let { phase, modelName, progressPercent, replay = false, onComplete }: Props = $props();
   let running = $state(false);
   let flying = $state(false);
+  let staticMode = $state(false);
   let flightTransform = $state('');
   let plant: HTMLDivElement | null = null;
+  let continueButton: HTMLButtonElement | null = $state(null);
 
   const letters = ['E', 'V', 'E'];
 
@@ -37,8 +40,20 @@
     }
   });
 
+  function dismissStatic(): void {
+    if (staticMode) onComplete();
+  }
+
+  function handleKeydown(event: KeyboardEvent): void {
+    if (staticMode && event.key === 'Escape') {
+      event.preventDefault();
+      onComplete();
+    }
+  }
+
   onMount(() => {
     return startLaunchIntroSequence({
+      staticOnReducedMotion: replay,
       onRun: () => {
         running = true;
       },
@@ -56,12 +71,27 @@
         }
         flying = true;
       },
+      onStatic: () => {
+        running = false;
+        flying = false;
+        flightTransform = '';
+        staticMode = true;
+        void tick().then(() => continueButton?.focus());
+      },
       onComplete,
     });
   });
 </script>
 
-<div class="app-launch-intro" class:app-launch-intro--run={running} class:app-launch-intro--fly={flying} aria-label="Starting Eve">
+<svelte:window onkeydown={handleKeydown} />
+
+<div
+  class="app-launch-intro"
+  class:app-launch-intro--run={running}
+  class:app-launch-intro--fly={flying}
+  class:app-launch-intro--static={staticMode}
+  aria-label="Starting Eve"
+>
   <div class="app-launch-intro__plant" bind:this={plant} style:transform={flightTransform}>
     <Cactus class="app-launch-intro__cactus" draw />
   </div>
@@ -72,4 +102,12 @@
   </div>
   <div class="app-launch-intro__status mono" aria-live="polite">{statusText}</div>
   <div class="app-launch-intro__progress" aria-hidden="true"><span></span></div>
+  {#if staticMode}
+    <button
+      type="button"
+      class="app-launch-intro__continue"
+      bind:this={continueButton}
+      onclick={dismissStatic}
+    >continue</button>
+  {/if}
 </div>
