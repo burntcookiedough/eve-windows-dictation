@@ -4,10 +4,12 @@ import type { DispatchResult } from './pipeline.js';
 /** What the pill reports for a finished dictation. */
 export function recordingDelivery({ delivery, entryWithGroup, historyFailed }: Pick<DispatchResult, 'delivery' | 'entryWithGroup' | 'historyFailed'>): RecordingDelivery {
   if (delivery.kind === 'skipped_unsafe') {
-    if (delivery.copied) return historyFailed ? 'history_failed' : 'copied_not_pasted';
+    const elevated = delivery.reason === 'target_elevated';
+    if (delivery.copied) return historyFailed ? 'history_failed' : elevated ? 'admin_copied' : 'copied_not_pasted';
     if (!entryWithGroup) return 'failed';
-    // The user moved on, so Eve kept the dictation in History only.
-    return delivery.reason === 'foreground_changed' ? 'saved_not_pasted' : 'paste_skipped';
+    if (elevated) return 'admin_saved';
+    // The user moved on, or Windows took no keys, so Eve kept the dictation in History only.
+    return delivery.reason === 'foreground_changed' || delivery.reason === 'input_blocked' ? 'saved_not_pasted' : 'paste_skipped';
   }
   if (delivery.kind !== 'failed' && historyFailed) return 'history_failed';
   return delivery.kind;

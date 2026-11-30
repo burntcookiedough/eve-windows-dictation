@@ -29,9 +29,9 @@ const MAX_REPLY_LENGTH = 4096;
 const MAX_STDERR_LENGTH = 4096;
 const log = createLogger('PasteHelper');
 
-type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'paste' | 'commit' | 'discard';
+type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'paste' | 'commit' | 'discard';
 // Requests that only read state. A late reply to one changes nothing.
-const readOnlyRequests: readonly string[] = ['foreground', 'current', 'sequence'];
+const readOnlyRequests: readonly string[] = ['foreground', 'current', 'sequence', 'formats'];
 type HelperChannel = 'paste' | 'snapshot';
 type NativePasteAbortCode = typeof PasteAbortCode[keyof typeof PasteAbortCode];
 
@@ -111,8 +111,10 @@ export function isClipboardBaseline(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
+const pasteAbortCodes: readonly unknown[] = Object.values(PasteAbortCode);
+
 export function isPasteAbortCode(value: unknown): value is NativePasteAbortCode {
-  return value === PasteAbortCode.ClipboardChanged || value === PasteAbortCode.ForegroundChanged || value === PasteAbortCode.Expired;
+  return pasteAbortCodes.includes(value);
 }
 
 export class NativePasteAbortedError extends Error {
@@ -121,6 +123,8 @@ export class NativePasteAbortedError extends Error {
       [PasteAbortCode.ClipboardChanged]: 'Clipboard changed before paste',
       [PasteAbortCode.ForegroundChanged]: 'Foreground changed before paste',
       [PasteAbortCode.Expired]: 'Deadline expired before paste',
+      [PasteAbortCode.TargetElevated]: 'Paste target runs at a higher integrity level',
+      [PasteAbortCode.InputBlocked]: 'Windows inserted no paste keys',
     }[code]);
   }
 }
@@ -329,6 +333,17 @@ export class PersistentPasteHelper {
     return this.request('paste', 'sequence', timeoutMs);
   }
 
+  /**
+   * Counts the formats on the clipboard without opening it, giving up at
+   * answerByUnixMs at the latest. 0 means the clipboard is empty.
+   */
+  async clipboardFormatCount(answerByUnixMs = Infinity): Promise<number | null> {
+    if (!this.connections.paste?.ready) return null;
+    const timeoutMs = Math.min(SEQUENCE_TIMEOUT_MS, answerByUnixMs - Date.now());
+    if (!(timeoutMs > 0)) return null;
+    return this.request('paste', 'formats', timeoutMs);
+  }
+
   async paste(
     targetWindowHandle: number,
     clipboardSequence: number,
@@ -370,7 +385,7 @@ export class PersistentPasteHelper {
 
   private request(
     channel: HelperChannel,
-    type: 'ready' | 'foreground' | 'current' | 'sequence' | 'paste',
+    type: 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'paste',
     timeoutMs: number,
     fields?: PasteRequest
   ): Promise<number | null> {
@@ -423,7 +438,7 @@ export class PersistentPasteHelper {
     clearTimeout(pending.timeout);
     pending.timeout = setTimeout(() => this.expireAfterDrain(connection, id), STALE_REPLY_LIMIT_MS);
     pending.reject(new PasteHelperUnavailableError(
-      pending.type === 'sequence' ? 'Clipboard sequence timed out' : 'Foreground snapshot expired', false, true));
+      pending.type === 'sequence' || pending.type === 'formats' ? 'Clipboard read timed out' : 'Foreground snapshot expired', false, true));
     if (connection.channel === 'snapshot') this.releaseSnapshot();
   }
 
@@ -502,12 +517,12 @@ export class PersistentPasteHelper {
       return false;
     }
     if (!response || typeof response !== 'object') return false;
-    const { id, type, handle, sequence, code, error, reason } = response as Record<string, unknown>;
+    const { id, type, handle, sequence, formats, code, error, reason } = response as Record<string, unknown>;
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return false;
     const pending = connection.requests.get(id);
     if (!pending) return false;
     if (pending.abandoned) {
-      const expected = pending.type === 'sequence' || pending.type === 'current' ? type === pending.type
+      const expected = pending.type === 'sequence' || pending.type === 'current' || pending.type === 'formats' ? type === pending.type
         : pending.type === 'foreground' && (type === 'foreground' || type === 'rejected' || type === 'expired');
       if (!expected) return false;
       connection.requests.delete(id);
@@ -558,6 +573,10 @@ export class PersistentPasteHelper {
       case 'sequence':
         if (type !== 'sequence' || !isClipboardBaseline(sequence)) return false;
         result = sequence;
+        break;
+      case 'formats':
+        if (type !== 'formats' || typeof formats !== 'number' || !Number.isSafeInteger(formats) || formats < 0) return false;
+        result = formats;
         break;
       case 'commit':
         if (type === 'failed' && typeof error === 'string') failure = new Error(error);

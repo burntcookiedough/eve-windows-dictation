@@ -12,6 +12,10 @@ describe('recordingDelivery', () => {
     [{ kind: 'skipped_unsafe', reason: 'paste_unavailable', copied: false }, 'paste_skipped'],
     [{ kind: 'skipped_unsafe', reason: 'foreground_changed', copied: false }, 'saved_not_pasted'],
     [{ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: true }, 'copied_not_pasted'],
+    [{ kind: 'skipped_unsafe', reason: 'target_elevated', copied: true }, 'admin_copied'],
+    [{ kind: 'skipped_unsafe', reason: 'target_elevated', copied: false }, 'admin_saved'],
+    [{ kind: 'skipped_unsafe', reason: 'input_blocked', copied: false }, 'saved_not_pasted'],
+    [{ kind: 'skipped_unsafe', reason: 'input_blocked', copied: true }, 'copied_not_pasted'],
     [{ kind: 'pasted' }, 'pasted'],
   ] as Array<[DeliveryOutcome, string]>)('%o shows %s', (delivery, expected) => {
     expect(recordingDelivery({ delivery, entryWithGroup: saved, historyFailed: false })).toBe(expected);

@@ -6,6 +6,8 @@ export type RecordingDelivery =
   | 'saved'
   | 'copied_not_pasted'
   | 'saved_not_pasted'
+  | 'admin_copied'
+  | 'admin_saved'
   | 'paste_skipped'
   | 'failed'
   | 'history_failed';

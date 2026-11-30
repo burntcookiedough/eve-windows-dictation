@@ -30,6 +30,11 @@ const PASTE_PROCESS_TIMEOUT_MS = 8000;
 // load a helper took up to 5.8 s from spawn to ready.
 const PASTE_WARM_WAIT_MS = 6000;
 const PASTE_DEADLINE_RESERVE_MS = 1500;
+// Chromium tries to open a busy clipboard for about 25 ms. After that a read
+// comes back empty and a write is dropped, both without an error. Eve tries
+// again a few times, always inside the caller's own deadline.
+const CLIPBOARD_BUSY_RETRY_DELAY_MS = 25;
+const CLIPBOARD_BUSY_RETRIES = 4;
 let pasteLifetime = new AbortController();
 
 let sendInputScriptPath: string | null = null;
@@ -41,11 +46,21 @@ interface ClipboardSnapshot {
   text: string;
   items: Electron.ClipboardItem[];
   signature: string;
+  // Another app held the clipboard, so a listed format read back empty.
+  busy: boolean;
+}
+
+class ClipboardBusyError extends Error {
+  constructor() {
+    super('Clipboard stayed busy');
+  }
 }
 
 interface PasteSequence {
   readonly baselineSnapshot: ClipboardSnapshot;
-  readonly ownedSignature: string;
+  // Null when the dictation could not be read back. The restore then relies on
+  // the sequence alone.
+  readonly ownedSignature: string | null;
   // Null when the post-write sequence read failed. The restore then relies on
   // the content signature, as the pre-paste ownership checks do.
   readonly ownedSequence: number | null;
@@ -68,7 +83,7 @@ function ensureSendInputScript(): string {
 
 export type ClipboardCopyOutcome = { kind: 'copied' } | { kind: 'failed' };
 export type PasteSkipReason = 'no_target' | 'paste_unavailable' | 'clipboard_changed' | 'clipboard_sequence_unavailable'
-  | 'foreground_changed' | 'superseded' | 'expired';
+  | 'foreground_changed' | 'target_elevated' | 'input_blocked' | 'superseded' | 'expired';
 export type ClipboardPasteOutcome =
   | { kind: 'pasted' }
   | { kind: 'skipped_unsafe'; reason: PasteSkipReason; copied: boolean }
@@ -136,6 +151,9 @@ async function readClipboardSnapshot(): Promise<ClipboardSnapshot> {
   const [text, rawItems] = await Promise.all([clipboard.readText(), clipboard.read()]);
   const items: Electron.ClipboardItem[] = [];
   const signatures: Array<Array<[string, string]>> = [];
+  // Windows lists standard formats without opening the clipboard, but reading
+  // their data needs it. A listed format with no data means the read was blocked.
+  let busy = text === '' && rawItems.some(item => item.types.includes('text/plain'));
   for (const rawItem of rawItems) {
     const payloads: Record<string, Blob | Electron.ClipboardBookmark> = {};
     const hashes: Array<[string, string]> = [];
@@ -148,6 +166,7 @@ async function readClipboardSnapshot(): Promise<ClipboardSnapshot> {
         const payload = await rawItem.getType(type);
         if (!(payload instanceof Blob)) throw new Error('Unreadable clipboard format');
         const bytes = new Uint8Array(await payload.arrayBuffer());
+        if (bytes.byteLength === 0) busy = true;
         // Detach from native clipboard ownership before replacing any content.
         payloads[type] = new Blob([bytes], { type });
         hashes.push([type, createHash('sha256').update(bytes).digest('hex')]);
@@ -156,7 +175,43 @@ async function readClipboardSnapshot(): Promise<ClipboardSnapshot> {
     items.push(new ClipboardItem(payloads));
     signatures.push(hashes);
   }
-  return { text, items, signature: JSON.stringify({ text, items: signatures }) };
+  return { text, items, signature: JSON.stringify({ text, items: signatures }), busy };
+}
+
+// Reads again while another app holds the clipboard, until retryUntil at the latest.
+async function readSettledSnapshot(signal: AbortSignal, retryUntil: number): Promise<ClipboardSnapshot> {
+  for (let retry = 0; ; retry++) {
+    const snapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
+    if (!snapshot.busy) return snapshot;
+    if (retry >= CLIPBOARD_BUSY_RETRIES || Date.now() + CLIPBOARD_BUSY_RETRY_DELAY_MS >= retryUntil) {
+      throw new ClipboardBusyError();
+    }
+    await readClipboardWhileActive(signal, () => delay(CLIPBOARD_BUSY_RETRY_DELAY_MS));
+  }
+}
+
+const EMPTY_CLIPBOARD: ClipboardSnapshot = {
+  text: '', items: [], signature: JSON.stringify({ text: '', items: [] }), busy: false,
+};
+
+// The read rejects when the clipboard holds no format at all, as in a fresh
+// session where nothing was copied yet (seen on hosted Windows, #263). Windows counts formats without
+// opening the clipboard, so that case restores by clearing. A clipboard with
+// formats that cannot be read still fails the paste.
+async function readBaselineSnapshot(signal: AbortSignal, retryUntil: number): Promise<ClipboardSnapshot> {
+  try {
+    return await readSettledSnapshot(signal, retryUntil);
+  } catch (error) {
+    if (error instanceof ClipboardBusyError || signal.aborted) throw error;
+    const formats = await pasteHelper.clipboardFormatCount(retryUntil).catch(() => null);
+    if (formats !== 0) throw error;
+    return EMPTY_CLIPBOARD;
+  }
+}
+
+// Another app can rewrite Eve's line breaks as CRLF without changing the text.
+function sameText(a: string, b: string): boolean {
+  return a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n');
 }
 
 function readClipboardWhileActive<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
@@ -306,7 +361,7 @@ function discardPasteSequence(sequence: PasteSequence): void {
 
 function activatePasteSequence(
   baselineSnapshot: ClipboardSnapshot,
-  ownedSignature: string,
+  ownedSignature: string | null,
   ownedSequence: number | null,
 ): PasteSequence {
   if (activePasteSequence) discardPasteSequence(activePasteSequence);
@@ -361,24 +416,34 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
     try {
       // Finish decoding the baseline before checking who owns the clipboard.
       const restore = await readClipboardWhileActive(signal, () => prepareClipboardRestore(sequence.baselineSnapshot));
-      const { ownedSequence } = sequence;
+      const { ownedSequence, ownedSignature } = sequence;
       let currentSequence: number | null = null;
       if (ownedSequence !== null) {
         currentSequence = await readSequence(firstSequenceBy);
         if (!isClipboardSequence(currentSequence)) currentSequence = await readSequence(sequenceBy);
       }
-      // Read the content after any wait for the sequence, so a copy made during
-      // that wait changes the signature and keeps the restore from running.
-      signal.throwIfAborted();
-      contentSignal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
-      const currentSnapshot = await readClipboardWhileActive(contentSignal, readClipboardSnapshot);
+      if (isClipboardSequence(currentSequence) && currentSequence !== ownedSequence) return;
+      // An unchanged sequence proves that nothing replaced the dictation.
+      const sequenceProvesOwnership = isClipboardSequence(currentSequence);
+      let currentSignature: string | null = null;
+      if (ownedSignature !== null) {
+        // Read the content after any wait for the sequence, so a copy made during
+        // that wait changes the signature and keeps the restore from running.
+        signal.throwIfAborted();
+        contentSignal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
+        const contentBy = Date.now() + RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS;
+        // A clipboard that stays busy can still be restored on the sequence's proof.
+        currentSignature = await readSettledSnapshot(contentSignal, contentBy).then(snapshot => snapshot.signature, error => {
+          if (error instanceof ClipboardBusyError) return null;
+          throw error;
+        });
+      }
       if (activePasteSequence !== sequence) return;
-      if (currentSnapshot.signature !== sequence.ownedSignature) return;
       // Tradeoff: with no readable sequence, the signature is the only guard. It
       // can replace a user copy only when that copy is identical to the dictation,
       // which History also holds. Refusing instead would leave the dictation over
       // the user's clipboard every time the helper is slow.
-      if (isClipboardSequence(currentSequence) && currentSequence !== ownedSequence) return;
+      if (currentSignature === null ? !sequenceProvesOwnership : currentSignature !== ownedSignature) return;
 
       restoreStarted = true;
       await restore();
@@ -424,6 +489,8 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
     const deadline = options.deadlineUnixMs ?? Infinity;
     // Sequence reads leave the rest of the deadline for the paste itself.
     const sequenceBy = deadline - PASTE_DEADLINE_RESERVE_MS;
+    // The sequence just before Eve's write, known when restoring.
+    let preWriteSequence: number | null = null;
     try {
       if (isSuperseded()) return skip('superseded');
       if (Date.now() >= deadline) return skip('expired', false, 'paste_expired');
@@ -450,7 +517,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
           return skip('clipboard_sequence_unavailable', false, 'clipboard_sequence_unavailable');
         }
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
-        const snapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
+        const snapshot = await readBaselineSnapshot(signal, sequenceBy);
         if (isSuperseded()) return skip('superseded');
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
         const currentSequence = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
@@ -460,11 +527,14 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
         }
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
         if (currentSequence !== baselineSequence) return skip('clipboard_changed', false, 'clipboard_ownership_changed');
-        // A pending restore still owns the clipboard, so keep its baseline.
+        preWriteSequence = currentSequence;
+        // A pending restore still owns the clipboard, so keep its baseline. One
+        // whose dictation could not be read back is proven by its sequence.
         const pending = activePasteSequence;
-        baselineSnapshot = pending && (pending.ownedSequence ?? baselineSequence) === baselineSequence
-          && pending.ownedSignature === snapshot.signature
-          ? pending.baselineSnapshot : snapshot;
+        const pendingOwns = pending && (pending.ownedSignature === null
+          ? pending.ownedSequence === baselineSequence
+          : (pending.ownedSequence ?? baselineSequence) === baselineSequence && pending.ownedSignature === snapshot.signature);
+        baselineSnapshot = pending && pendingOwns ? pending.baselineSnapshot : snapshot;
       }
 
       if (Date.now() >= deadline) return skip('expired', false, 'paste_expired');
@@ -475,7 +545,6 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       clipboardWrite = 'written';
       if (!options.restoreClipboard && activePasteSequence) discardPasteSequence(activePasteSequence);
       if (signal.aborted && !baselineSnapshot) return skip('superseded');
-      const sequenceRequest = pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
       if (writeStart !== null) {
         const completedAt = performance.now();
         perfTraceManager.output(options.perfTraceId, 'clipboard', completedAt - writeStart, completedAt);
@@ -484,14 +553,40 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       // Restoration owns this read after the write has landed, even if dispatch
       // is cancelled. A stalled read must still release the clipboard queue.
       const ownershipSignal = baselineSnapshot ? AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS) : signal;
-      const writtenSnapshot = await readClipboardWhileActive(ownershipSignal, readClipboardSnapshot);
-      if (writtenSnapshot.text !== text) {
+      // The sequence is sampled after the read-back, so it covers any rewrite
+      // that the read saw.
+      const readWritten = async () => {
+        try {
+          const snapshot = await readSettledSnapshot(ownershipSignal, sequenceBy);
+          return { snapshot, sequence: await pasteHelper.clipboardSequence(sequenceBy).catch(() => null) };
+        } catch (error) {
+          // The dictation may be on the clipboard but unreadable. A sequence that
+          // moved past the baseline still lets the restore prove it later.
+          const owned = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
+          if (baselineSnapshot && isClipboardSequence(owned) && owned !== preWriteSequence) {
+            sequence = activatePasteSequence(baselineSnapshot, null, owned);
+          }
+          throw error;
+        }
+      };
+      let written = await readWritten();
+      // A busy clipboard drops a write without an error. While the sequence has
+      // not moved, nothing was written at all, so writing again replaces no copy.
+      const writeDropped = () => isClipboardBaseline(preWriteSequence) && written.sequence === preWriteSequence;
+      for (let retry = 0; !sameText(written.snapshot.text, text) && writeDropped() && retry < CLIPBOARD_BUSY_RETRIES
+        && Date.now() + CLIPBOARD_BUSY_RETRY_DELAY_MS < sequenceBy; retry++) {
+        await readClipboardWhileActive(ownershipSignal, () => delay(CLIPBOARD_BUSY_RETRY_DELAY_MS));
         if (isSuperseded()) return skip('superseded');
-        return skip('clipboard_changed', false, 'clipboard_written_text_changed');
+        await clipboard.writeText(text);
+        written = await readWritten();
+      }
+      if (!sameText(written.snapshot.text, text)) {
+        if (isSuperseded()) return skip('superseded');
+        return skip('clipboard_changed', false, writeDropped() ? 'clipboard_write_failed' : 'clipboard_written_text_changed');
       }
 
-      clipboardOwnershipSignature = writtenSnapshot.signature;
-      const clipboardSequence = await sequenceRequest;
+      clipboardOwnershipSignature = written.snapshot.signature;
+      const clipboardSequence = written.sequence;
       const sequenceUnavailable = !isClipboardSequence(clipboardSequence);
       // Eve has replaced the user's clipboard, so restore it even when the
       // sequence is unknown and the paste must be skipped.
@@ -505,7 +600,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
         if (isSuperseded()) return skip('superseded');
       }
       failureReason = 'clipboard_ownership_read_failed';
-      const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
+      const currentSnapshot = await readSettledSnapshot(signal, sequenceBy);
       if (isSuperseded()) return skip('superseded');
       const stillOwnsClipboard = currentSnapshot.signature === clipboardOwnershipSignature;
       if (options.perfTraceId) perfTraceManager.mark(options.perfTraceId, 'pasteOwnershipCheckedAt');
@@ -523,7 +618,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       let authorizationFailure: PastePreDispatchReason = 'paste_not_authorized';
       const authorize: AuthorizePaste = async dispatch => {
         if (isSuperseded()) return;
-        const snapshot = await readClipboardWhileActive(signal, readClipboardSnapshot).catch(() => null);
+        const snapshot = await readSettledSnapshot(signal, sequenceBy).catch(() => null);
         if (isSuperseded()) return;
         if (!snapshot) {
           authorizationFailure = 'clipboard_authorization_read_failed';
@@ -552,13 +647,15 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
           if (sequence) discardPasteSequence(sequence);
           return skip('clipboard_changed', false, 'native_clipboard_changed');
         }
-        const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot).catch(() => null);
+        const currentSnapshot = await readSettledSnapshot(signal, deadline).catch(() => null);
         if (isSuperseded()) return skip('superseded');
         // With restore enabled, the finally block brings the previous clipboard
         // back, so the dictation does not stay on the clipboard. Report it as
         // saved (History only), not copied.
         const restorePending = Boolean(sequence) && activePasteSequence === sequence;
         const stillCopied = currentSnapshot?.signature === clipboardOwnershipSignature && !restorePending;
+        if (error.code === PasteAbortCode.TargetElevated) return skip('target_elevated', stillCopied, 'native_target_elevated');
+        if (error.code === PasteAbortCode.InputBlocked) return skip('input_blocked', stillCopied, 'native_input_blocked');
         return skip('foreground_changed', stillCopied, 'native_foreground_changed');
       }
       if (!dispatchAttempted) report(failureReason);
