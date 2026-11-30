@@ -29,7 +29,7 @@ Eve is a local Windows push-to-talk dictation assistant built with Electron and 
 - [Microphone validation protocol](development/microphone-validation-protocol.md): Consented physical microphone testing procedure, prompt cards, and offline scoring harness.
 - [GPU lifecycle validation](development/gpu-pack-lifecycle-validation.md): Repeatable Windows source checks and exact-candidate acceptance exercises.
 - [Beta.2 release plan](architecture/eve-beta2-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.2-release-notes.md): Current published pre-release.
-- [Beta.1 release plan](architecture/eve-beta1-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.1-release-notes.md): Previous published pre-release.
+- [Beta.1 release plan](archive/architecture/eve-beta1-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.1-release-notes.md): Previous published pre-release.
 - [v0.8.2-alpha.9 release notes](releases/eve-v0.8.2-alpha.9-release-notes.md): Earlier published pre-release.
 
 ## History and archive

@@ -16,18 +16,20 @@ This directory indexes historical release gates, retired milestone plans, frozen
   - [Gate 5B icon evidence](release-gates/gate-5/eve-gate-5b-icon-evidence.md)
   - [Gate 5 design QA](evidence/gate-5-design-qa.md)
 - **Gate 6 (v0.7.0 release publication)**:
-  - [Gate 6 release plan](../architecture/eve-gate-6-release-plan.md)
-  - [Gate 6C publication runbook](../architecture/eve-gate-6c-publication-runbook.md)
+  - [Gate 6 release plan](release-gates/gate-6/eve-gate-6-release-plan.md)
+  - [Gate 6C publication runbook](release-gates/gate-6/eve-gate-6c-publication-runbook.md)
   - [Gate 6A evidence](release-gates/gate-6/eve-gate-6a-evidence.md)
   - [Gate 6C prep evidence](release-gates/gate-6/eve-gate-6c-prep-evidence.md)
 
 ## Historical candidate and preparation records
 
-- [Eve v0.8.2-alpha.4 release preparation](../architecture/eve-v0.8-release-preparation.md): Historical Faster-Whisper cutover authorization.
-- [Eve v0.8.2-alpha.6 candidate evidence](../architecture/eve-alpha6-candidate-evidence.md): Local packaging preflight measurements.
-- [Eve v0.8.2-alpha.7 local upgrade plan](../architecture/eve-alpha7-local-upgrade-plan.md): Security-focused candidate upgrade plan.
-- [Eve lean runtime plan](../architecture/eve-lean-runtime-plan.md): Initial 2026-09-25 packaging and footprint measurement baseline.
-- [Eve lean runtime blast-radius review](../architecture/eve-lean-runtime-blast-radius.md): Verification matrix for alpha.6 candidate.
+- [Eve v0.8.2-alpha.4 release preparation](architecture/eve-v0.8-release-preparation.md): Historical Faster-Whisper cutover authorization.
+- [Eve v0.8.2-alpha.6 candidate evidence](architecture/eve-alpha6-candidate-evidence.md): Local packaging preflight measurements.
+- [Eve v0.8.2-alpha.7 local upgrade plan](architecture/eve-alpha7-local-upgrade-plan.md): Security-focused candidate upgrade plan.
+- [Eve v0.8.2-alpha.9 release plan](architecture/eve-alpha9-release-plan.md): Historical alpha.9 release candidate gates.
+- [Eve v0.9.0-beta.1 release plan](architecture/eve-beta1-release-plan.md): Historical beta.1 release plan and frozen beta pass/fail limits.
+- [Eve lean runtime plan](architecture/eve-lean-runtime-plan.md): Initial 2026-09-25 packaging and footprint measurement baseline.
+- [Eve lean runtime blast-radius review](architecture/eve-lean-runtime-blast-radius.md): Verification matrix for alpha.6 candidate.
 - [Lean runtime system design](../architecture/eve-lean-runtime-system-design.docx): Original design artifact; retained unchanged.
 - [CPU dictation benchmark](../architecture/eve-cpu-dictation-benchmark.md): Recorded candidate measurements supporting the first-run decision.
 

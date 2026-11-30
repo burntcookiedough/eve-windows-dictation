@@ -170,4 +170,4 @@ and GPU pack fixtures, and physical USB microphone recovery require their own
 observations. Each such row remains open until evidence is recorded.
 
 See [corpora and attribution](CORPORA.md) and the
-[frozen plan](../../docs/architecture/eve-beta1-release-plan.md).
+[frozen plan](../../docs/archive/architecture/eve-beta1-release-plan.md).
