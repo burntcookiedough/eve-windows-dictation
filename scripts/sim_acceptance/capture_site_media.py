@@ -6,6 +6,7 @@ import asyncio
 import base64
 import ctypes
 from ctypes import wintypes
+import hashlib
 import json
 import os
 import subprocess
@@ -365,19 +366,22 @@ class Win32DesktopHelper:
 
     def focus_and_place(self, hwnd: int, rect: tuple[int, int, int, int]) -> None:
         x, y, w, h = rect
+        hwnd_topmost = -1
+        hwnd_notopmost = -2
+        swp_showwindow = 0x0040
         self.user32.ShowWindow(hwnd, SW_RESTORE)
         self.user32.MoveWindow(hwnd, x, y, w, h, True)
-        self.user32.SetWindowPos(hwnd, 0, x, y, w, h, 0x0004 | 0x0040)
+        self.user32.SetWindowPos(hwnd, hwnd_topmost, x, y, w, h, swp_showwindow)
         self.user32.SetForegroundWindow(hwnd)
-        if self.user32.GetForegroundWindow() != hwnd:
-            click_x, click_y = x + w // 2, y + h // 2
-            click = (self._INPUT * 2)(
-                self._INPUT(0, self._INPUTDATA(mi=self._MOUSEINPUT(0, 0, 0, 2, 0, 0))),
-                self._INPUT(0, self._INPUTDATA(mi=self._MOUSEINPUT(0, 0, 0, 4, 0, 0))),
-            )
-            if self.user32.SetCursorPos(click_x, click_y):
-                self.user32.SendInput(2, click, ctypes.sizeof(self._INPUT))
-            self.user32.SetForegroundWindow(hwnd)
+        click_x, click_y = x + w // 2, y + h // 2
+        click = (self._INPUT * 2)(
+            self._INPUT(0, self._INPUTDATA(mi=self._MOUSEINPUT(0, 0, 0, 2, 0, 0))),
+            self._INPUT(0, self._INPUTDATA(mi=self._MOUSEINPUT(0, 0, 0, 4, 0, 0))),
+        )
+        if self.user32.SetCursorPos(click_x, click_y):
+            self.user32.SendInput(2, click, ctypes.sizeof(self._INPUT))
+        self.user32.SetForegroundWindow(hwnd)
+        self.user32.SetWindowPos(hwnd, hwnd_notopmost, x, y, w, h, swp_showwindow)
         if self.user32.GetForegroundWindow() != hwnd:
             raise MediaCaptureError("Target editor window could not gain foreground focus")
         tick = self.kernel32.GetTickCount64()
@@ -597,6 +601,7 @@ async def record_demo_with_notepad(
             )
 
             win32.minimize_unrelated_windows({notepad.pid, process.pid, os.getpid()})
+            await asyncio.sleep(0.3)
             win32.focus_and_place(hwnd, editor_rect)
             await asyncio.sleep(0.3)
 
@@ -623,7 +628,8 @@ async def record_demo_with_notepad(
             editor_text = win32.read_notepad_text(hwnd) or ""
             if not verify_single_insertion(editor_text, final_text):
                 raise MediaCaptureError(
-                    f"notepad-insertion-mismatch (finals={len(finals)}, editor_len={len(editor_text)})"
+                    f"notepad-insertion-mismatch (finals={len(finals)}, "
+                    f"delivery={state.get('delivery')}, editor_len={len(editor_text)})"
                 )
         finally:
             if notepad.poll() is None:
@@ -825,6 +831,18 @@ async def capture_screenshots(root: Path, install: Path, clip: dict, out_dir: Pa
     return captured
 
 
+def build_clip_metadata(item: dict, wav_path: Path, duration_s: float) -> dict:
+    """Build a clip dictionary compatible with hosted.capture and score.trial_record."""
+    return {
+        **item,
+        "audio": str(wav_path),
+        "duration_s": duration_s,
+        "sha256": hashlib.sha256(wav_path.read_bytes()).hexdigest(),
+        "reference": item["text"],
+        "entities": [],
+    }
+
+
 async def run(args: argparse.Namespace) -> None:
     root = args.root.resolve()
     install = args.install.resolve()
@@ -845,7 +863,7 @@ async def run(args: argparse.Namespace) -> None:
     for item in SYNTHETIC_CLIPS:
         wav_path = tts_dir / f"{item['id']}.wav"
         duration_s = synthesize_tts_wav(item["text"], wav_path, tts_dir)
-        clips.append({**item, "audio": str(wav_path), "duration_s": duration_s})
+        clips.append(build_clip_metadata(item, wav_path, duration_s))
 
     profile = root / "profile" / "Eve"
     hosted.candidate_settings(profile)

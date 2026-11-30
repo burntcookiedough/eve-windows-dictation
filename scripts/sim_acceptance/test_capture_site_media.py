@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from scripts.sim_acceptance import capture_site_media as media
+from scripts.sim_acceptance.score import trial_record
 
 
 class CaptureSiteMediaTests(unittest.TestCase):
@@ -101,6 +102,16 @@ class CaptureSiteMediaTests(unittest.TestCase):
         fc = cmd[cmd.index("-filter_complex") + 1]
         self.assertIn("[0:v]scale='min(960,iw)':-2", fc)
         self.assertIn("[1:a]adelay=0:all=1,apad[aud]", fc)
+
+    def test_build_clip_metadata_satisfies_hosted_capture_trial_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = Path(tmp) / "seed.wav"
+            wav_path.write_bytes(b"RIFFdemo")
+            clip = media.build_clip_metadata(media.SYNTHETIC_CLIPS[1], wav_path, 3.2)
+            record = trial_record(clip, "Draft a short update for the team.")
+            self.assertEqual(record["id"], "seed-1")
+            self.assertEqual(record["audio_sha256"], clip["sha256"])
+            self.assertEqual(record["duration_s"], 3.2)
 
 
 if __name__ == "__main__":
