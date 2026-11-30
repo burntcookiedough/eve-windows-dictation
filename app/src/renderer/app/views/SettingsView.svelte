@@ -41,6 +41,7 @@
     { value: 'paste_keep_clipboard', label: 'Paste and keep my clipboard' },
     { value: 'paste_leave_text', label: 'Paste and leave text on clipboard' },
     { value: 'copy_only', label: 'Copy only' },
+    { value: 'history_only', label: "Don't copy (History only)" },
   ] satisfies { value: DeliveryMode; label: string }[];
   const WHISPER_LANGUAGE_AUTO_VALUE = '__whisper_language_auto__';
   const whisperLanguageNames = new Intl.DisplayNames(undefined, { type: 'language' });

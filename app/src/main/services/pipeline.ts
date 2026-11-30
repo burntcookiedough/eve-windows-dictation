@@ -177,7 +177,7 @@ export async function dispatchToOutputs(
   }
 
   let delivery: DeliveryOutcome = entryWithGroup ? { kind: 'saved' } : { kind: 'failed' };
-  if (entry.text) {
+  if (entry.text && settings.delivery !== 'history_only') {
     const controller = new AbortController();
     const timeoutMs = options.clipboardTimeoutMs ?? CLIPBOARD_FINALIZATION_TIMEOUT_MS;
     const deadlineUnixMs = Date.now() + timeoutMs;

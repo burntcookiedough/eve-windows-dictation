@@ -340,12 +340,16 @@ async function startRecording(
       return;
     }
 
+    // The paste mode is fixed at keydown. Without a paste, History only stays
+    // History only and every other choice copies.
+    const finalSettings = () => {
+      const settings = getSettings();
+      if (autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled)) return { ...settings, delivery: sessionDelivery };
+      return { ...settings, delivery: settings.delivery === 'history_only' ? 'history_only' as const : 'copy_only' as const };
+    };
     const result = await processFinalTranscription(
       frame,
-      {
-        ...getSettings(),
-        delivery: autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled) ? sessionDelivery : 'copy_only',
-      },
+      finalSettings(),
       historyService,
       serviceSessionMode,
       pasteTarget,

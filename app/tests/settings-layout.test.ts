@@ -49,6 +49,7 @@ describe('Settings redesign contracts', () => {
       "{ value: 'paste_keep_clipboard', label: 'Paste and keep my clipboard' }",
       "{ value: 'paste_leave_text', label: 'Paste and leave text on clipboard' }",
       "{ value: 'copy_only', label: 'Copy only' }",
+      `{ value: 'history_only', label: "Don't copy (History only)" }`,
       "updateSetting('delivery', value as DeliveryMode)",
       "updateSetting('startMinimized'",
       "updateSetting('appearance', 'dark')",

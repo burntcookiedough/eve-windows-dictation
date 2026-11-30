@@ -142,19 +142,14 @@ Set `%APPDATA%\murmur\settings.json` to:
     "metaKey": false
   },
   "holdToTalk": true,
-  "autoCopy": true,
-  "autoPaste": true,
-  "restoreClipboardAfterPaste": true,
-  "clipboardRestoreDelayMs": 250,
-  "pasteMethod": "sendinput",
+  "delivery": "paste_keep_clipboard",
   "silenceTimeout": 15,
-  "appendPeriod": false,
+  "appendPeriod": true,
   "appendSpace": true,
-  "dictationMode": "clean_prompt",
+  "spokenLineBreaks": false,
   "selectedDeviceId": "default",
   "launchOnBoot": true,
   "startMinimized": true,
-  "serverAutoStart": true,
   "hotwordsEnabled": false,
   "hotwordsCsl": ""
 }
@@ -176,19 +171,14 @@ $appSettings = "$env:APPDATA\murmur\settings.json"
     "metaKey": false
   },
   "holdToTalk": true,
-  "autoCopy": true,
-  "autoPaste": true,
-  "restoreClipboardAfterPaste": true,
-  "clipboardRestoreDelayMs": 250,
-  "pasteMethod": "sendinput",
+  "delivery": "paste_keep_clipboard",
   "silenceTimeout": 15,
-  "appendPeriod": false,
+  "appendPeriod": true,
   "appendSpace": true,
-  "dictationMode": "clean_prompt",
+  "spokenLineBreaks": false,
   "selectedDeviceId": "default",
   "launchOnBoot": true,
   "startMinimized": true,
-  "serverAutoStart": true,
   "hotwordsEnabled": false,
   "hotwordsCsl": "",
   "__internal__": {
@@ -199,6 +189,13 @@ $appSettings = "$env:APPDATA\murmur\settings.json"
 }
 '@ | Set-Content -LiteralPath $appSettings -Encoding UTF8
 ```
+
+Since v0.9.0-beta.3, `delivery` replaces `autoCopy`, `autoPaste` and
+`restoreClipboardAfterPaste`. It takes `paste_keep_clipboard`, `paste_leave_text`,
+`copy_only` or `history_only`. `appendPeriod` and `spokenLineBreaks` replace
+`dictationMode`. `pasteMethod`, `clipboardRestoreDelayMs` and `serverAutoStart`
+are no longer read; packaged Eve always starts its speech server. Eve migrates
+older files at startup and keeps the old keys for a rollback.
 
 The bundled server manager can allocate a dynamic port and writes the active port to `%APPDATA%\murmur\server.pid`; packaged recording uses that discovered endpoint. Development falls back to `ws://localhost:51717/transcribe` when no local server has been detected.
 
