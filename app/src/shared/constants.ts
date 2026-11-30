@@ -85,6 +85,12 @@ export const IPC_CHANNELS = {
   UPDATE_SERVER_SETTINGS: 'server:update-settings',
   GET_ENGINE_STATUS: 'server:engine-status',
   GET_AVAILABLE_ENGINES: 'server:engines',
+
+  // Notify-only release update check
+  RELEASE_UPDATE_GET: 'release-update:get',
+  RELEASE_UPDATE_DISMISS: 'release-update:dismiss',
+  RELEASE_UPDATE_OPEN: 'release-update:open',
+  RELEASE_UPDATE_CHANGED: 'release-update:changed',
 } as const;
 
 /** Exact CTranslate2 wheel/build identity used by the reviewed GPU-pack descriptor. */

@@ -1,7 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { readFile, writeFile } from 'node:fs/promises';
 import { arch, release } from 'node:os';
 import { IPC_CHANNELS } from '../../shared/constants.js';
+import { isSafeReleasePageUrl } from '../../shared/release-update.js';
 import { DEFAULT_SETTINGS, DELIVERY_MODES, type DeliveryMode, type GpuPackState, type HistoryFilters, type Settings, type Hotkey } from '../../shared/types.js';
 import { isHistoryExportRequest, isHistoryFilters } from '../../shared/history-validation.js';
 import { formatHotwordsCsl, parseHotwordsCsl } from '../../shared/hotwords.js';
@@ -16,6 +17,7 @@ import {
 } from '../services/history-retention.js';
 import type { ServerManager } from '../services/server-manager.js';
 import type { GpuPackManager } from '../services/gpu-pack-manager.js';
+import type { ReleaseUpdateChecker } from '../services/release-check.js';
 import { getSetting, getSettings, updateSetting } from '../services/settings.js';
 import { applyMainWindowAppearance } from '../windows/main.js';
 import {
@@ -51,6 +53,8 @@ const retentionIpcHandlers = createHistoryRetentionIpcHandlers({
     }
   },
 });
+let releaseCheckerRef: ReleaseUpdateChecker | null = null;
+let unsubscribeReleaseNotice: (() => void) | null = null;
 
 const GPU_PACK_UNAVAILABLE_STATE: GpuPackState = {
   status: 'unavailable',
@@ -69,7 +73,8 @@ function getServerApiUrl(): string {
 export function setupIpcHandlers(
   historyService?: HistoryService,
   serverManager?: ServerManager,
-  gpuPackManager?: GpuPackManager
+  gpuPackManager?: GpuPackManager,
+  releaseChecker?: ReleaseUpdateChecker
 ): void {
   // Store references to services
   if (historyService) {
@@ -84,6 +89,17 @@ export function setupIpcHandlers(
       for (const window of BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
           window.webContents.send(IPC_CHANNELS.GPU_PACK_STATE_CHANGE, state);
+        }
+      }
+    });
+  }
+  if (releaseChecker) {
+    unsubscribeReleaseNotice?.();
+    releaseCheckerRef = releaseChecker;
+    unsubscribeReleaseNotice = releaseChecker.onNoticeChange((notice) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send(IPC_CHANNELS.RELEASE_UPDATE_CHANGED, notice);
         }
       }
     });
@@ -148,6 +164,11 @@ export function setupIpcHandlers(
       if (key === 'historyRetention' && value === 'forever') {
         historyServiceRef?.clearAutoRetentionState();
       }
+      if (key === 'checkForUpdates') {
+        if (typeof value !== 'boolean') {
+          throw new TypeError('Invalid checkForUpdates');
+        }
+      }
       if (key === 'launchOnBoot') {
         const result = applyLaunchOnBoot(app, value, {
           localAppData: process.env.LOCALAPPDATA,
@@ -160,6 +181,13 @@ export function setupIpcHandlers(
       }
 
       updateSetting(key, value);
+      if (key === 'checkForUpdates') {
+        if (value === true) {
+          void releaseCheckerRef?.checkOnLaunch().catch(() => {});
+        } else {
+          releaseCheckerRef?.clearNotice();
+        }
+      }
       const settings = getSettings();
       const senderWindow = BrowserWindow.fromWebContents(_event.sender);
       if (key === 'appearance' && senderWindow && !senderWindow.isDestroyed()) {
@@ -402,5 +430,24 @@ export function setupIpcHandlers(
 
   ipcMain.handle(IPC_CHANNELS.GET_AVAILABLE_ENGINES, async () => {
     return getAvailableEngines(getServerApiUrl());
+  });
+
+  // Notify-only release update check
+  ipcMain.handle(IPC_CHANNELS.RELEASE_UPDATE_GET, () => {
+    return releaseCheckerRef?.getCurrentNotice() ?? null;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.RELEASE_UPDATE_DISMISS, (_event, version: unknown) => {
+    if (typeof version !== 'string' || version.trim().length === 0) {
+      throw new TypeError('Invalid release version');
+    }
+    releaseCheckerRef?.dismiss(version);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.RELEASE_UPDATE_OPEN, async (_event, url: unknown) => {
+    if (!isSafeReleasePageUrl(url)) {
+      throw new TypeError('Invalid release URL');
+    }
+    await shell.openExternal(url);
   });
 }

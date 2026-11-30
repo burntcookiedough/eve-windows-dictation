@@ -34,6 +34,9 @@ for (const startupAutoPaste of [true, false]) {
       HistoryService: class { initialize() {} },
       createGpuPackManager: () => ({}), resolveGpuPackStorageRoot: () => '',
       PINNED_GPU_PACK_DESCRIPTOR: null, GPU_PACK_CTRANSLATE2_BUILD_ID: null,
+      createReleaseUpdateChecker: () => ({ checkOnLaunch: async () => null }),
+      getReleaseCheckState: () => ({}),
+      setReleaseCheckState: () => {},
       ServerManager: class {
         setMainWindow() {}
         setPasteReadiness(readiness: string) { events.push(`paste:${readiness}`); }
@@ -44,7 +47,7 @@ for (const startupAutoPaste of [true, false]) {
       setupDisplayChangeHandlers: () => {}, setupTray: () => {}, secondInstanceShowRequested: false,
       createMainWindow: async () => ({}), createOverlayWindow: async () => ({}),
       setupHotkeyService: () => events.push('hotkeys'),
-      app: { isPackaged: false, on: () => {} },
+      app: { isPackaged: false, getVersion: () => '0.9.0-beta.2', on: () => {} },
       process: { platform: 'win32', arch: 'x64', argv: [], env: {} },
     };
     const startup = runInNewContext(script + '\nstartApplication();', context);

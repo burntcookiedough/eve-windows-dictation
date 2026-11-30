@@ -466,6 +466,7 @@ export interface Settings {
   launchOnBoot: boolean;
   startMinimized: boolean;
   appearance: 'dark' | 'light';
+  checkForUpdates: boolean;
   // Recognition vocabulary hints
   hotwordsEnabled: boolean;
   hotwordsCsl: string;
@@ -610,6 +611,7 @@ export const DEFAULT_SETTINGS: Settings = {
   launchOnBoot: false,
   startMinimized: false,
   appearance: 'dark',
+  checkForUpdates: true,
   // Recognition vocabulary hints
   hotwordsEnabled: false,
   hotwordsCsl: '',

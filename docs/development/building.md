@@ -269,4 +269,4 @@ git diff --check
 See [installer dependencies](../installer-dependencies.md), the
 [protocol](../protocol.md), and the [lean-runtime release plan](../architecture/eve-lean-runtime-release-plan.md)
 for the retained release controls; each new release needs its own authorization. Historical Gate 6 evidence remains
-in [its release plan](../architecture/eve-gate-6-release-plan.md).
+in [its release plan](../archive/release-gates/gate-6/eve-gate-6-release-plan.md).

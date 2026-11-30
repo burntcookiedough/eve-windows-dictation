@@ -140,6 +140,14 @@ select:focus-visible,
   color-scheme: light;
 }
 
+.eve-shell__body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
 .mono,
 .section-label,
 .home-date,
@@ -397,6 +405,7 @@ select:focus-visible,
 }
 
 .app-status-banner button,
+.app-status-banner a,
 .home-status button {
   color: var(--fg3);
   font-size: 11px;
@@ -405,6 +414,7 @@ select:focus-visible,
 }
 
 .app-status-banner button:hover,
+.app-status-banner a:hover,
 .home-status button:hover {
   color: var(--fg);
 }
@@ -553,6 +563,46 @@ select:focus-visible,
 .app-launch-intro--fly .app-launch-intro__status,
 .app-launch-intro--fly .app-launch-intro__progress {
   opacity: 0;
+}
+
+.app-launch-intro--static,
+.app-launch-intro--static *,
+.app-launch-intro--static .app-launch-intro__wordmark span,
+.app-launch-intro--static .app-launch-intro__progress span {
+  animation: none;
+  transition: none;
+  transition-delay: 0s !important;
+}
+
+.app-launch-intro--static .app-launch-intro__cactus.cactus--draw path {
+  opacity: 1;
+  stroke-dashoffset: 0;
+}
+
+.app-launch-intro--static .app-launch-intro__wordmark span {
+  opacity: 1;
+  transform: none;
+}
+
+.app-launch-intro--static .app-launch-intro__progress span {
+  transform: scaleX(1);
+}
+
+.app-launch-intro__continue {
+  margin-top: 22px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  color: var(--fg2);
+  font-size: 11px;
+  letter-spacing: .08em;
+  text-transform: lowercase;
+}
+
+.app-launch-intro__continue:hover {
+  border-color: var(--fg3);
+  color: var(--fg);
 }
 
 .home-view {

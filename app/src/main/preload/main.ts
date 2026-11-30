@@ -28,6 +28,7 @@ import type {
   AvailableEngine,
   GpuPackState,
 } from '../../shared/types.js';
+import type { ReleaseUpdateNotice } from '../../shared/release-update.js';
 
 // Define the API exposed to the main window renderer
 const murmurMainAPI = {
@@ -297,6 +298,27 @@ const murmurMainAPI = {
     return ipcRenderer.invoke(IPC_CHANNELS.GET_AVAILABLE_ENGINES);
   },
 
+  // Notify-only release update check
+  getReleaseUpdateNotice: (): Promise<ReleaseUpdateNotice | null> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.RELEASE_UPDATE_GET);
+  },
+
+  dismissReleaseUpdate: (version: string): Promise<void> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.RELEASE_UPDATE_DISMISS, version);
+  },
+
+  openReleasePage: (url: string): Promise<void> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.RELEASE_UPDATE_OPEN, url);
+  },
+
+  onReleaseUpdateNotice: (callback: (notice: ReleaseUpdateNotice | null) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, notice: ReleaseUpdateNotice | null) => {
+      callback(notice);
+    };
+    ipcRenderer.on(IPC_CHANNELS.RELEASE_UPDATE_CHANGED, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.RELEASE_UPDATE_CHANGED, handler);
+  },
+
   // Cleanup
   removeAllListeners: () => {
     ipcRenderer.removeAllListeners(IPC_CHANNELS.SETTINGS_CHANGED);
@@ -309,6 +331,7 @@ const murmurMainAPI = {
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_RECORDING);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_CONNECTION);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_TRANSCRIPTION);
+    ipcRenderer.removeAllListeners(IPC_CHANNELS.RELEASE_UPDATE_CHANGED);
   },
 };
 

@@ -27,6 +27,7 @@ import type {
   Settings,
   TranscriptionPayload,
 } from '$shared/types';
+import type { ReleaseUpdateNotice } from '$shared/release-update';
 
 declare global {
   interface Window {
@@ -84,6 +85,10 @@ declare global {
       updateServerSettings: (patch: Record<string, unknown>) => Promise<ServerSettingsResponse>;
       getEngineStatus: () => Promise<EngineStatus>;
       getAvailableEngines: () => Promise<AvailableEngine[]>;
+      getReleaseUpdateNotice: () => Promise<ReleaseUpdateNotice | null>;
+      dismissReleaseUpdate: (version: string) => Promise<void>;
+      openReleasePage: (url: string) => Promise<void>;
+      onReleaseUpdateNotice: (callback: (notice: ReleaseUpdateNotice | null) => void) => () => void;
       removeAllListeners: () => void;
     };
     murmur: MurmurAPI;

@@ -109,8 +109,9 @@ Checksums (`SHA256SUMS.txt`, `SHA512SUMS.txt`) are published with each release.
 - Speech recognition runs in a local service on your machine. Audio and transcripts are never uploaded.
 - History and Insights live in a local SQLite database. Long-dictation audio is temporary
   and is never written to History or logs.
-- The network is used only to download the installer payload, model weights on first use,
-  and the optional GPU pack if you install it.
+- The network is used only to check for new Eve releases once a day via an anonymous
+  GitHub Releases request (notify-only, toggleable in Settings), to download the
+  installer payload, model weights on first use, and the optional GPU pack if you install it.
 - Copied diagnostics exclude logs, file paths, History, and transcript text.
 
 Full details are in [PRIVACY.md](PRIVACY.md).
