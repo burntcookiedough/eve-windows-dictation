@@ -101,7 +101,6 @@ if ($ExitEarly) {
         if ($deadline.ElapsedMilliseconds -ge 10000) { exit 1 }
         Start-Sleep -Milliseconds 25
     }
-    Start-Sleep -Milliseconds 500
     exit 0
 }
 Start-Sleep -Seconds 20
@@ -110,10 +109,16 @@ Set-Content -LiteralPath (Join-Path $ChildRoot 'launcher-expired.txt') -Value 'f
 $ownRoot = Join-Path $Root 'owned'
 $foreignRoot = Join-Path $Root 'unrelated'
 $process = $null; $backend = $null; $foreign = $null; $launcherObserver = $null; $sourceHandle = $null
-$leaf = $null
+$leaf = $null; $goneConsole = $null
 $ownedLauncher = $null
 try {
     $shellExe = (Get-Process -Id $PID).Path
+    if ($Mode -eq 'reused-parent-pid') {
+        $foreign = Start-ProbeProcess $PythonExe @('-u', $BackendScript, $foreignRoot)
+        $null = $foreign.SafeHandle
+        $foreignRecord = Wait-ProbeRecord $foreignRoot
+        if ($foreignRecord.pid -ne $foreign.Id) { throw 'Unexpected foreign fixture identity' }
+    }
     $launcherArguments = @('-NoProfile', '-File', $launcherFile, '-PythonExe', $PythonExe, '-BackendScript', $BackendScript, '-ChildRoot', $ownRoot)
     if ($Mode -eq 'nested') { $launcherArguments += '-Nested' }
     if ($Mode -eq 'fast-launcher') { $launcherArguments += '-ExitEarly' }
@@ -146,10 +151,12 @@ try {
         $leaf = Get-Process -Id $leafRecord.pid
         $null = $leaf.SafeHandle
     }
-    $foreign = Start-ProbeProcess $PythonExe @('-u', $BackendScript, $foreignRoot)
-    $null = $foreign.SafeHandle
-    $foreignRecord = Wait-ProbeRecord $foreignRoot
-    if ($foreignRecord.pid -ne $foreign.Id) { throw 'Unexpected foreign fixture identity' }
+    if (-not $foreign) {
+        $foreign = Start-ProbeProcess $PythonExe @('-u', $BackendScript, $foreignRoot)
+        $null = $foreign.SafeHandle
+        $foreignRecord = Wait-ProbeRecord $foreignRoot
+        if ($foreignRecord.pid -ne $foreign.Id) { throw 'Unexpected foreign fixture identity' }
+    }
     $held = Join-Path $ownRoot 'held.txt'
     $locked = $false
     try { $stream = [IO.File]::Open($held, 'Open', 'ReadWrite', 'None'); $stream.Dispose() } catch [IO.IOException] { $locked = $true }
@@ -205,6 +212,43 @@ try {
             CimCmdlets\Get-CimInstance -ClassName $ClassName -Filter $Filter -ErrorAction Stop
         }
     }
+    if ($Mode -eq 'reused-parent-pid') {
+        $script:LauncherId = $process.Id
+        $script:ForeignCim = CimCmdlets\Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($foreign.Id)" -ErrorAction Stop
+        function Get-CimInstance {
+            [CmdletBinding()]param([string]$ClassName, [string]$Filter)
+            $rows = @(CimCmdlets\Get-CimInstance -ClassName $ClassName -Filter $Filter -ErrorAction Stop)
+            if ($Filter -eq "ParentProcessId = $script:LauncherId") {
+                $rows += [pscustomobject]@{
+                    ProcessId = $script:ForeignCim.ProcessId
+                    ParentProcessId = $script:LauncherId
+                    ExecutablePath = $script:ForeignCim.ExecutablePath
+                    CreationDate = $script:ForeignCim.CreationDate
+                }
+            }
+            return $rows
+        }
+    }
+    if ($Mode -eq 'exiting-conhost') {
+        $script:LauncherId = $process.Id
+        $goneConsole = Start-ProbeProcess (Join-Path ([Environment]::SystemDirectory) 'conhost.exe') @('--help')
+        $null = $goneConsole.SafeHandle
+        if (-not $goneConsole.WaitForExit(5000)) { throw 'Synthetic console host did not exit' }
+        $script:GoneConsolePid = $goneConsole.Id
+        function Get-CimInstance {
+            [CmdletBinding()]param([string]$ClassName, [string]$Filter)
+            $rows = @(CimCmdlets\Get-CimInstance -ClassName $ClassName -Filter $Filter -ErrorAction Stop)
+            if ($Filter -eq "ParentProcessId = $script:LauncherId") {
+                $rows += [pscustomobject]@{
+                    ProcessId = $script:GoneConsolePid
+                    ParentProcessId = $script:LauncherId
+                    ExecutablePath = Join-Path ([Environment]::SystemDirectory) 'conhost.exe'
+                    CreationDate = [DateTime]::UtcNow
+                }
+            }
+            return $rows
+        }
+    }
     # A fresh, same-executable foreign PID must not become cleanup authority.
     $pidData = @{ pid = $foreign.Id; port = $foreignRecord.port; startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
     if ($Mode -eq 'missing-pid') { $pidData = $null }
@@ -251,7 +295,7 @@ try {
     try { $listener.Start() } finally { $listener.Stop() }
     Write-Output "CLEANUP_PROOF=$Mode; backend exited; port/file released; unrelated Python alive"
 } finally {
-    foreach ($fixture in @($leaf, $backend, $foreign, $launcherObserver)) {
+    foreach ($fixture in @($leaf, $backend, $foreign, $launcherObserver, $goneConsole)) {
         if ($fixture) {
             try { if (-not $fixture.HasExited) { $fixture.Kill(); $null = $fixture.WaitForExit(5000) } }
             finally { $fixture.Dispose() }
