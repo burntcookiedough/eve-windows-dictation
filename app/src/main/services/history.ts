@@ -4,6 +4,7 @@ import path from 'path';
 import { createLogger } from '../lib/logger.js';
 import {
   getRetentionCutoffTimestamp,
+  getRetentionDays,
   isHistoryRetention,
   MS_PER_DAY,
 } from '../../shared/history-retention.js';
@@ -29,6 +30,7 @@ import type {
   HistoryRetention,
   HistoryRetentionDryRun,
   HistoryRetentionPruneResult,
+  HistoryRetentionStatus,
   InsightSourceEntry,
   InsightsEntryStat,
   InsightsRange,
@@ -120,6 +122,7 @@ export class HistoryService {
   private readonly queryCatchupLimit = 1000;
   private readonly backgroundCatchupLimit = 500;
   private catchupTimer: ReturnType<typeof setTimeout> | null = null;
+  private retentionStartupTimer: ReturnType<typeof setTimeout> | null = null;
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(dbPath?: string) {
@@ -129,8 +132,10 @@ export class HistoryService {
   initialize(): void {
     this.db = new Database(this.dbPath);
 
-    // Enable WAL mode for better concurrent access
+    // Enable WAL mode, bounded lock wait, and zero-fill of freed pages on delete.
     this.db.pragma('journal_mode = WAL');
+    this.db.pragma('busy_timeout = 2000');
+    this.db.pragma('secure_delete = ON');
 
     // Create table and index
     this.db.exec(`
@@ -374,30 +379,53 @@ export class HistoryService {
     return new SqliteHistoryExportSnapshot(this.dbPath);
   }
 
-  previewRetention(retention: HistoryRetention, now = Date.now()): HistoryRetentionDryRun {
+  getRetentionStatus(retention: HistoryRetention, now = Date.now()): HistoryRetentionStatus {
     if (!this.db) throw new Error('Database not initialized');
     const newestRow = this.db.prepare(
       'SELECT MAX(timestamp) AS newestTimestamp FROM transcriptions'
     ).get() as { newestTimestamp: number | null };
     const newestTimestamp = newestRow.newestTimestamp ?? null;
+    const clockSkewDetected =
+      retention !== 'forever' &&
+      (!Number.isFinite(now) || now <= 0 || (newestTimestamp !== null && now < newestTimestamp));
+    return {
+      retention,
+      clockSkewDetected,
+      newestTimestamp,
+    };
+  }
+
+  previewRetention(retention: HistoryRetention, now = Date.now()): HistoryRetentionDryRun {
+    if (!this.db) throw new Error('Database not initialized');
+    const status = this.getRetentionStatus(retention, now);
     if (retention === 'forever') {
       return {
         retention,
         cutoffTimestamp: null,
         expiredCount: 0,
         clockSkewDetected: false,
-        newestTimestamp,
+        newestTimestamp: status.newestTimestamp,
       };
     }
 
-    const cutoffTimestamp = getRetentionCutoffTimestamp(retention, now);
-    if (cutoffTimestamp === null || (newestTimestamp !== null && now < newestTimestamp)) {
+    if (status.clockSkewDetected) {
       return {
         retention,
-        cutoffTimestamp,
+        cutoffTimestamp: null,
         expiredCount: 0,
         clockSkewDetected: true,
-        newestTimestamp,
+        newestTimestamp: status.newestTimestamp,
+      };
+    }
+
+    const cutoffTimestamp = getRetentionCutoffTimestamp(retention, now, status.newestTimestamp);
+    if (cutoffTimestamp === null) {
+      return {
+        retention,
+        cutoffTimestamp: null,
+        expiredCount: 0,
+        clockSkewDetected: true,
+        newestTimestamp: status.newestTimestamp,
       };
     }
 
@@ -410,13 +438,14 @@ export class HistoryService {
       cutoffTimestamp,
       expiredCount: countRow.count,
       clockSkewDetected: false,
-      newestTimestamp,
+      newestTimestamp: status.newestTimestamp,
     };
   }
 
   pruneExpiredEntries(retention: HistoryRetention, now = Date.now()): HistoryRetentionPruneResult {
     if (!this.db) throw new Error('Database not initialized');
-    if (retention === 'forever') {
+    const days = getRetentionDays(retention);
+    if (days === null) {
       return {
         retention,
         deletedCount: 0,
@@ -425,8 +454,7 @@ export class HistoryService {
       };
     }
 
-    const cutoffTimestamp = getRetentionCutoffTimestamp(retention, now);
-    if (cutoffTimestamp === null) {
+    if (!Number.isFinite(now) || now <= 0) {
       return {
         retention,
         deletedCount: 0,
@@ -447,6 +475,22 @@ export class HistoryService {
           deletedIds: [],
           skippedReason: 'clock_skew',
         };
+      }
+
+      const cutoffTimestamp = getRetentionCutoffTimestamp(retention, now, newestTimestamp);
+      if (cutoffTimestamp === null) {
+        return {
+          retention,
+          deletedCount: 0,
+          deletedIds: [],
+          skippedReason: 'invalid_clock',
+        };
+      }
+
+      if (newestTimestamp !== null && newestTimestamp < now - days * MS_PER_DAY) {
+        log.warn('Clock jumped forward or History was inactive past retention window; anchoring cutoff to newest entry', {
+          retention,
+        });
       }
 
       const expired = this.db!.prepare(`
@@ -500,14 +544,27 @@ export class HistoryService {
       };
     });
 
-    return prune.immediate();
+    const outcome = prune.immediate();
+    if (outcome.deletedCount > 0) {
+      try {
+        this.db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        // Best-effort WAL truncation when another reader holds a snapshot.
+      }
+    }
+    return outcome;
   }
 
   startRetentionSchedule(
     getRetention: () => HistoryRetention,
-    onPruned?: (result: HistoryRetentionPruneResult) => void,
+    onResult?: (result: HistoryRetentionPruneResult, status: HistoryRetentionStatus) => void,
     intervalMs = MS_PER_DAY,
+    startupDelayMs = 1000,
   ): void {
+    if (this.retentionStartupTimer) {
+      clearTimeout(this.retentionStartupTimer);
+      this.retentionStartupTimer = null;
+    }
     if (this.retentionTimer) {
       clearInterval(this.retentionTimer);
       this.retentionTimer = null;
@@ -518,12 +575,15 @@ export class HistoryService {
       try {
         const retention = getRetention();
         if (!isHistoryRetention(retention) || retention === 'forever') return;
-        const result = this.pruneExpiredEntries(retention);
+        const now = Date.now();
+        const result = this.pruneExpiredEntries(retention, now);
+        const status = this.getRetentionStatus(retention, now);
         if (result.skippedReason === 'clock_skew' || result.skippedReason === 'invalid_clock') {
           log.warn('Skipped History retention cleanup because system clock is earlier than newest entry', {
             retention,
             skippedReason: result.skippedReason,
           });
+          onResult?.(result, status);
           return;
         }
         if (result.deletedCount > 0) {
@@ -531,14 +591,19 @@ export class HistoryService {
             retention,
             deletedCount: result.deletedCount,
           });
-          onPruned?.(result);
+          onResult?.(result, status);
         }
       } catch (error) {
         log.error('History retention cleanup failed', { error: error as Error });
       }
     };
 
-    run();
+    this.retentionStartupTimer = setTimeout(() => {
+      this.retentionStartupTimer = null;
+      run();
+    }, startupDelayMs);
+    this.retentionStartupTimer.unref?.();
+
     this.retentionTimer = setInterval(run, intervalMs);
     this.retentionTimer.unref?.();
   }
@@ -671,6 +736,10 @@ export class HistoryService {
     if (this.catchupTimer) {
       clearTimeout(this.catchupTimer);
       this.catchupTimer = null;
+    }
+    if (this.retentionStartupTimer) {
+      clearTimeout(this.retentionStartupTimer);
+      this.retentionStartupTimer = null;
     }
     if (this.retentionTimer) {
       clearInterval(this.retentionTimer);

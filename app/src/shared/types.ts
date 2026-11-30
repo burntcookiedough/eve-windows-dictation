@@ -279,14 +279,21 @@ export interface HistoryExportResult {
   missingCount: number;
 }
 
-export type HistoryRetention = 'forever' | '30d' | '90d' | '1y';
+export type HistoryRetention = 'forever' | '90d' | '30d' | '7d';
 
-export const HISTORY_RETENTION_OPTIONS: readonly HistoryRetention[] = ['forever', '30d', '90d', '1y'];
+export const HISTORY_RETENTION_OPTIONS: readonly HistoryRetention[] = ['forever', '90d', '30d', '7d'];
 
 export interface HistoryRetentionDryRun {
   retention: HistoryRetention;
   cutoffTimestamp: number | null;
   expiredCount: number;
+  clockSkewDetected: boolean;
+  newestTimestamp: number | null;
+  confirmationToken?: string;
+}
+
+export interface HistoryRetentionStatus {
+  retention: HistoryRetention;
   clockSkewDetected: boolean;
   newestTimestamp: number | null;
 }
@@ -300,7 +307,7 @@ export interface HistoryRetentionPruneResult {
 
 export interface HistoryRetentionSetRequest {
   retention: HistoryRetention;
-  confirmed?: boolean;
+  confirmationToken?: string;
 }
 
 export interface HistoryRetentionSetResult {

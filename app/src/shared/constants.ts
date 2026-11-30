@@ -48,6 +48,7 @@ export const IPC_CHANNELS = {
   HISTORY_DELETE_BULK: 'history:delete-bulk',
   HISTORY_NEW_ENTRY: 'history:new-entry',
   HISTORY_RETENTION_PREVIEW: 'history:retention-preview',
+  HISTORY_RETENTION_STATUS: 'history:retention-status',
   HISTORY_RETENTION_SET: 'history:retention-set',
   HISTORY_RETENTION_PRUNED: 'history:retention-pruned',
 

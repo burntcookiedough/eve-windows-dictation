@@ -661,14 +661,6 @@ async function startApplication(): Promise<void> {
   // Initialize history service early
   historyService = new HistoryService();
   historyService.initialize();
-  historyService.startRetentionSchedule?.(
-    () => getSetting('historyRetention'),
-    (result) => {
-      if (result.deletedCount > 0 && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-        mainWindow.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_PRUNED, result);
-      }
-    },
-  );
   log.info('History service initialized');
 
   // GPU-pack identity and storage are machine-local; installation requires an explicit user action.
@@ -771,6 +763,17 @@ async function startApplication(): Promise<void> {
     await server.start();
   }
   log.info('Eve ready');
+
+  historyService.startRetentionSchedule?.(
+    () => getSetting('historyRetention'),
+    (result, status) => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+      mainWindow.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_STATUS, status);
+      if (result.deletedCount > 0) {
+        mainWindow.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_PRUNED, result);
+      }
+    },
+  );
 
   // Handle app lifecycle
   app.on('window-all-closed', () => {

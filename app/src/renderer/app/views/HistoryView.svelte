@@ -10,6 +10,7 @@
     type HistoryFilters,
     type HistoryRetention,
     type HistoryRetentionDryRun,
+    type HistoryRetentionStatus,
   } from '$shared/types';
   import {
     HISTORY_RETENTION_LABELS,
@@ -65,6 +66,7 @@
   let bulkDeleteDialog: HTMLDivElement | undefined = $state(undefined);
   let bulkDeleteTrigger: HTMLElement | null = null;
   let historyRetention = $state<HistoryRetention>('forever');
+  let retentionStatus = $state<HistoryRetentionStatus | null>(null);
   let retentionDialogOpen = $state(false);
   let retentionDialog: HTMLDivElement | undefined = $state(undefined);
   let retentionTrigger: HTMLElement | null = null;
@@ -267,9 +269,9 @@
 
   const RETENTION_DESCRIPTIONS: Readonly<Record<HistoryRetention, string>> = {
     forever: 'Entries stay in History until you delete them.',
-    '30d': 'Delete entries older than 30 days at startup and once a day.',
     '90d': 'Delete entries older than 90 days at startup and once a day.',
-    '1y': 'Delete entries older than 1 year at startup and once a day.',
+    '30d': 'Delete entries older than 30 days at startup and once a day.',
+    '7d': 'Delete entries older than 7 days at startup and once a day.',
   };
 
   function openRetentionDialog(): void {
@@ -347,11 +349,21 @@
     try {
       const result = await window.murmurMain.setHistoryRetention({
         retention: retentionDraft,
-        confirmed,
+        ...(confirmed && retentionPreview?.confirmationToken
+          ? { confirmationToken: retentionPreview.confirmationToken }
+          : {}),
       });
       historyRetention = result.settings.historyRetention;
+      retentionStatus = {
+        retention: historyRetention,
+        clockSkewDetected: result.pruned.skippedReason === 'clock_skew',
+        newestTimestamp: retentionPreview?.newestTimestamp ?? retentionStatus?.newestTimestamp ?? null,
+      };
       retentionSaving = false;
       closeRetentionDialog();
+      if (result.pruned.deletedIds.length > 0) {
+        window.dispatchEvent(new CustomEvent('history-delete-committed', { detail: { ids: result.pruned.deletedIds, deleted: true } }));
+      }
       if (result.pruned.deletedCount > 0) {
         await loadEntries(true);
         toast(
@@ -479,11 +491,24 @@
 
   onMount(() => {
     void loadEntries(true);
+    const refreshRetentionStatus = () => {
+      void window.murmurMain?.getHistoryRetentionStatus?.().then((status) => {
+        if (status) {
+          historyRetention = status.retention;
+          retentionStatus = status;
+        }
+      }).catch(() => {});
+    };
     void window.murmurMain?.getSettings?.().then((loaded) => {
       if (loaded?.historyRetention) historyRetention = loaded.historyRetention;
+      refreshRetentionStatus();
     }).catch(() => {});
     const unsubscribeSettings = window.murmurMain?.onSettingsChanged?.((updated) => {
       if (updated?.historyRetention) historyRetention = updated.historyRetention;
+    }) ?? (() => {});
+    const unsubscribeRetentionStatus = window.murmurMain?.onHistoryRetentionStatus?.((status) => {
+      historyRetention = status.retention;
+      retentionStatus = status;
     }) ?? (() => {});
     const unsubscribeRetentionPruned = window.murmurMain?.onHistoryRetentionPruned?.((result) => {
       if (result.deletedCount > 0) void loadEntries(true);
@@ -492,6 +517,7 @@
       if (document.visibilityState === 'visible') {
         flushExpiredDeferredHistoryDeletes();
         void loadEntries(true);
+        refreshRetentionStatus();
       } else void flushDeferredHistoryDeletes();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -515,6 +541,7 @@
       window.removeEventListener('history-delete-committed', onDeleteCommitted);
       unsubscribeNewHistoryEntry();
       unsubscribeSettings();
+      unsubscribeRetentionStatus();
       unsubscribeRetentionPruned();
       if (searchTimeout) clearTimeout(searchTimeout);
     };
@@ -668,6 +695,12 @@
         {/if}
       </div>
     </div>
+    {/if}
+
+    {#if retentionStatus?.clockSkewDetected && historyRetention !== 'forever'}
+      <p data-history-retention-warning class="retention-warning" role="status">
+        Automatic History cleanup is paused because your system clock appears earlier than your newest entry{retentionStatus.newestTimestamp !== null ? ` (${formatFullDate(retentionStatus.newestTimestamp)})` : ''}.
+      </p>
     {/if}
 
     {#if pendingDeletes.length > 0}
@@ -931,6 +964,7 @@
   .retention-option-label { font-size: 12.5px; }
   .retention-option-description { color: var(--fg3); font-size: 10.5px; line-height: 1.45; }
   .retention-preview { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line2); color: var(--fg); font-size: 11.5px; line-height: 1.5; }
+  .retention-warning { padding: 8px 0; border-bottom: 1px solid var(--line); color: var(--fg2); font-size: 11px; line-height: 1.5; }
   @media (max-width: 520px) {
     .history-view { padding-right: 0; padding-left: 0; }
     .filter-control-row { gap: 10px; }

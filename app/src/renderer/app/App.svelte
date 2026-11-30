@@ -104,6 +104,11 @@
       settingsRevision += 1;
       appearance = settings.appearance;
     });
+    const stopRetentionPruned = window.murmurMain?.onHistoryRetentionPruned?.((result) => {
+      if (result.deletedCount > 0) {
+        window.dispatchEvent(new CustomEvent('history-delete-committed', { detail: { ids: result.deletedIds, deleted: true } }));
+      }
+    }) ?? (() => {});
     const resizeObserver = new ResizeObserver(updateIndicator);
     if (navElement) resizeObserver.observe(navElement);
     window.addEventListener('resize', updateIndicator);
@@ -119,6 +124,7 @@
     return () => {
       stopRecording();
       stopSettings();
+      stopRetentionPruned();
       disposeServerStatus();
       resizeObserver.disconnect();
       window.removeEventListener('resize', updateIndicator);
