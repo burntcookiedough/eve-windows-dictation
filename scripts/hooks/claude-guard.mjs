@@ -84,6 +84,13 @@ function isPlainReleaseCommand(words, context, changedBefore) {
     && !['(', '{'].includes(words.terminator) && words.raw.every(isLiteralWord);
 }
 
+// `git remote` accepts -v/--verbose before its subcommand, so skip them first.
+// Listing remotes, `show`, and `get-url` only read configuration.
+function isRemoteWrite(operands) {
+  const rest = operands.filter((arg) => arg !== '-v' && arg !== '--verbose');
+  return rest.length > 0 && !['show', 'get-url'].includes(rest[0]);
+}
+
 function isTrunk(ref) {
   return ref === 'trunk' || ref === 'refs/heads/trunk';
 }
@@ -325,8 +332,9 @@ function blockedGitHubOperation(words, cwd, context, changedBefore) {
   }
   if (args[top] === 'api') return blockedGitHubApi(words, top, context);
   // `gh repo set-default` changes which repository later gh commands target.
+  // Only the bare read-only form is exempt: a later --view=false would re-enable writing.
   if (args[top] === 'repo' && args[subcommand] === 'set-default'
-    && !args.slice(subcommand + 1).some((arg) => ['-v', '--view'].includes(arg))) {
+    && !(args.length === subcommand + 2 && ['-v', '--view'].includes(args[subcommand + 1]))) {
     context.configChanged = true;
   }
   if (args[top] !== 'release') return;
@@ -394,8 +402,7 @@ function blockedOperation(words, cwd, context) {
   // same command makes that read stale. Only explicit reads leave config unchanged.
   if ((operation === 'config' && !operands.some((arg) => /^--get/.test(arg)
       || ['-l', '--list', 'get', 'list'].includes(arg)))
-    || (operation === 'remote' && operands.length
-      && !['-v', '--verbose', 'show', 'get-url'].includes(operands[0]))) {
+    || (operation === 'remote' && isRemoteWrite(operands))) {
     context.configChanged = true;
   }
 

@@ -611,10 +611,18 @@ test('allows replacing only a release description from a notes file', () => {
     'git config remote.origin.url https://github.com/example/other.git && gh release edit v1.2.3 --notes-file notes.md',
     'gh repo set-default example/other; gh release edit v1.2.3 --notes-file notes.md',
     'gh repo set-default example/other; gh release create v1.2.3 --draft --verify-tag',
+    'gh repo set-default example/other --view --view=false; gh release edit v1.2.3 --notes-file notes.md',
+    'gh repo set-default --view example/other; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote -v set-url origin https://github.com/example/other.git; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote --verbose add other https://github.com/example/other.git; gh release edit v1.2.3 --notes-file notes.md',
   ], /after changing Git config, remotes, or the gh default repository/);
   expectAllowed([
     'gh repo set-default --view; gh release edit v1.2.3 --notes-file notes.md',
     'git remote -v; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote -v show origin; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote get-url origin; gh release edit v1.2.3 --notes-file notes.md',
+    'gh repo set-default -v; gh release edit v1.2.3 --notes-file notes.md',
   ]);
 });
 
