@@ -10,6 +10,11 @@ import type {
   HistoryExportResult,
   HistoryFilters,
   HistoryResponse,
+  HistoryRetention,
+  HistoryRetentionDryRun,
+  HistoryRetentionPruneResult,
+  HistoryRetentionSetRequest,
+  HistoryRetentionSetResult,
   Hotkey,
   InsightsRange,
   InsightsResponse,
@@ -43,6 +48,9 @@ declare global {
       exportHistory: (request: HistoryExportRequest) => Promise<HistoryExportResult>;
       deleteHistoryEntry: (id: string) => Promise<void>;
       deleteHistoryEntries: (ids: string[]) => Promise<HistoryDeleteResult>;
+      previewHistoryRetention: (retention: HistoryRetention) => Promise<HistoryRetentionDryRun>;
+      setHistoryRetention: (request: HistoryRetentionSetRequest) => Promise<HistoryRetentionSetResult>;
+      onHistoryRetentionPruned: (callback: (result: HistoryRetentionPruneResult) => void) => () => void;
       getInsights: (range: InsightsRange) => Promise<InsightsResponse | null>;
       rebuildInsights: () => Promise<void>;
       onNewHistoryEntry: (callback: (entry: HistoryEntryWithGroup) => void) => () => void;

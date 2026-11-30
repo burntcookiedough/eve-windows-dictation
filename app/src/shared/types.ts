@@ -279,6 +279,35 @@ export interface HistoryExportResult {
   missingCount: number;
 }
 
+export type HistoryRetention = 'forever' | '30d' | '90d' | '1y';
+
+export const HISTORY_RETENTION_OPTIONS: readonly HistoryRetention[] = ['forever', '30d', '90d', '1y'];
+
+export interface HistoryRetentionDryRun {
+  retention: HistoryRetention;
+  cutoffTimestamp: number | null;
+  expiredCount: number;
+  clockSkewDetected: boolean;
+  newestTimestamp: number | null;
+}
+
+export interface HistoryRetentionPruneResult {
+  retention: HistoryRetention;
+  deletedCount: number;
+  deletedIds: string[];
+  skippedReason?: 'retention_forever' | 'clock_skew' | 'invalid_clock';
+}
+
+export interface HistoryRetentionSetRequest {
+  retention: HistoryRetention;
+  confirmed?: boolean;
+}
+
+export interface HistoryRetentionSetResult {
+  settings: Settings;
+  pruned: HistoryRetentionPruneResult;
+}
+
 export interface InsightSourceEntry {
   id: string;
   timestamp: number;
@@ -418,6 +447,8 @@ export interface Settings {
   // Recognition vocabulary hints
   hotwordsEnabled: boolean;
   hotwordsCsl: string;
+  // History retention
+  historyRetention: HistoryRetention;
 }
 
 // Server settings types (fetched from server REST API)
@@ -560,4 +591,6 @@ export const DEFAULT_SETTINGS: Settings = {
   // Recognition vocabulary hints
   hotwordsEnabled: false,
   hotwordsCsl: '',
+  // History retention
+  historyRetention: 'forever',
 };

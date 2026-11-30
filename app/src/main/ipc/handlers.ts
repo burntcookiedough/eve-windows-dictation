@@ -4,15 +4,21 @@ import { arch, release } from 'node:os';
 import { IPC_CHANNELS } from '../../shared/constants.js';
 import { DEFAULT_SETTINGS, DELIVERY_MODES, type DeliveryMode, type GpuPackState, type HistoryFilters, type Settings, type Hotkey } from '../../shared/types.js';
 import { isHistoryExportRequest, isHistoryFilters } from '../../shared/history-validation.js';
+import {
+  isHistoryRetention,
+  isHistoryRetentionSetRequest,
+  requiresRetentionConfirmation,
+} from '../../shared/history-retention.js';
 import { formatHotwordsCsl, parseHotwordsCsl } from '../../shared/hotwords.js';
 import { isInsightsRange } from '../../shared/insights.js';
 import { copyToClipboard } from '../services/clipboard.js';
 import { formatDiagnosticsReport } from '../services/diagnostics-report.js';
 import type { HistoryService } from '../services/history.js';
 import { exportHistoryToFile } from '../services/history-export.js';
+import { applyHistoryRetentionSetting } from '../services/history-retention.js';
 import type { ServerManager } from '../services/server-manager.js';
 import type { GpuPackManager } from '../services/gpu-pack-manager.js';
-import { getSettings, updateSetting } from '../services/settings.js';
+import { getSetting, getSettings, updateSetting } from '../services/settings.js';
 import { applyMainWindowAppearance } from '../windows/main.js';
 import {
   getServerSettings,
@@ -125,6 +131,14 @@ export function setupIpcHandlers(
       }
       if (key === 'appearance' && value !== 'dark' && value !== 'light') {
         throw new TypeError('Invalid appearance');
+      }
+      if (key === 'historyRetention') {
+        if (!isHistoryRetention(value)) {
+          throw new TypeError('Invalid history retention');
+        }
+        if (requiresRetentionConfirmation(getSetting('historyRetention'), value)) {
+          throw new Error('Explicit confirmation is required to enable History retention');
+        }
       }
       if (key === 'launchOnBoot') {
         const result = applyLaunchOnBoot(app, value, {
@@ -261,6 +275,43 @@ export function setupIpcHandlers(
       throw new Error('History service is unavailable; try again.');
     }
     return historyServiceRef.deleteMany(ids);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.HISTORY_RETENTION_PREVIEW, (_event, retention: unknown) => {
+    if (!isHistoryRetention(retention)) {
+      throw new TypeError('Invalid history retention');
+    }
+    if (!historyServiceRef) {
+      throw new Error('History service is unavailable; try again.');
+    }
+    return historyServiceRef.previewRetention(retention);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.HISTORY_RETENTION_SET, (_event, request: unknown) => {
+    if (!isHistoryRetentionSetRequest(request)) {
+      throw new TypeError('Invalid history retention request');
+    }
+    if (requiresRetentionConfirmation(getSetting('historyRetention'), request.retention) && !historyServiceRef) {
+      throw new Error('History service is unavailable; try again.');
+    }
+    const result = applyHistoryRetentionSetting(
+      {
+        getRetention: () => getSetting('historyRetention'),
+        setRetention: (retention) => updateSetting('historyRetention', retention),
+        getSettings,
+      },
+      historyServiceRef,
+      request,
+    );
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send(IPC_CHANNELS.SETTINGS_CHANGED, result.settings);
+        if (result.pruned.deletedCount > 0) {
+          window.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_PRUNED, result.pruned);
+        }
+      }
+    }
+    return result;
   });
 
   ipcMain.handle(IPC_CHANNELS.INSIGHTS_GET, (_event, range: unknown) => {

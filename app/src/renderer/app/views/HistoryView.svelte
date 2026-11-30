@@ -2,12 +2,20 @@
   import { onMount, tick } from 'svelte';
   import { toast } from '$lib/toast.svelte';
   import Cactus from '../components/Cactus.svelte';
-  import type {
-    HistoryEntryWithGroup,
-    HistoryExportFormat,
-    HistoryExportRequest,
-    HistoryFilters,
+  import {
+    HISTORY_RETENTION_OPTIONS,
+    type HistoryEntryWithGroup,
+    type HistoryExportFormat,
+    type HistoryExportRequest,
+    type HistoryFilters,
+    type HistoryRetention,
+    type HistoryRetentionDryRun,
   } from '$shared/types';
+  import {
+    HISTORY_RETENTION_LABELS,
+    HISTORY_RETENTION_SHORT_LABELS,
+    requiresRetentionConfirmation,
+  } from '$shared/history-retention';
   import EveDropdown from '../components/EveDropdown.svelte';
   import PrimaryPage from '../components/PrimaryPage.svelte';
   import {
@@ -56,6 +64,17 @@
   let bulkDeleteConfirmOpen = $state(false);
   let bulkDeleteDialog: HTMLDivElement | undefined = $state(undefined);
   let bulkDeleteTrigger: HTMLElement | null = null;
+  let historyRetention = $state<HistoryRetention>('forever');
+  let retentionDialogOpen = $state(false);
+  let retentionDialog: HTMLDivElement | undefined = $state(undefined);
+  let retentionTrigger: HTMLElement | null = null;
+  let retentionDraft = $state<HistoryRetention>('forever');
+  let retentionStep = $state<'select' | 'confirm'>('select');
+  let retentionPreview = $state<HistoryRetentionDryRun | null>(null);
+  let retentionPreviewLoading = $state(false);
+  let retentionSaving = $state(false);
+  let retentionFeedback = $state('');
+  let retentionRequestGeneration = 0;
   let selectionToggle: HTMLButtonElement | undefined = $state(undefined);
   let selectionMode = $state(false);
   let selectedIds = $state<Set<string>>(new Set());
@@ -83,6 +102,9 @@
   // Date, duration and confidence live behind More; count them so a collapsed panel still shows they apply.
   let hiddenFilterCount = $derived(countHiddenFilters({ searchQuery, sessionFilter, dateFrom, dateTo, minDuration, maxDuration, minConfidence }));
   let hasActiveFilters = $derived(sessionFilter !== 'all' || hiddenFilterCount > 0);
+  let retentionLabel = $derived(HISTORY_RETENTION_LABELS[historyRetention]);
+  let retentionShortLabel = $derived(HISTORY_RETENTION_SHORT_LABELS[historyRetention]);
+  let retentionNeedsConfirm = $derived(requiresRetentionConfirmation(historyRetention, retentionDraft));
 
   function buildFilters(): HistoryFilters | undefined {
     return buildHistoryFilters(filterDraft());
@@ -243,6 +265,116 @@
 
   function cancelBulkDelete(): void { exitSelectionMode(); closeBulkDeleteDialog(); }
 
+  const RETENTION_DESCRIPTIONS: Readonly<Record<HistoryRetention, string>> = {
+    forever: 'Entries stay in History until you delete them.',
+    '30d': 'Delete entries older than 30 days at startup and once a day.',
+    '90d': 'Delete entries older than 90 days at startup and once a day.',
+    '1y': 'Delete entries older than 1 year at startup and once a day.',
+  };
+
+  function openRetentionDialog(): void {
+    if (exporting || bulkDeleting || retentionSaving) return;
+    retentionTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    retentionRequestGeneration += 1;
+    retentionDraft = historyRetention;
+    retentionStep = 'select';
+    retentionPreview = null;
+    retentionPreviewLoading = false;
+    retentionFeedback = '';
+    retentionDialogOpen = true;
+    void tick().then(() => {
+      if (!retentionDialogOpen) return;
+      const firstControl = retentionDialog?.querySelector<HTMLButtonElement>('button:not([disabled])');
+      (firstControl ?? retentionDialog)?.focus();
+    });
+  }
+
+  function closeRetentionDialog(): void {
+    if (retentionSaving) return;
+    retentionRequestGeneration += 1;
+    retentionDialogOpen = false;
+    retentionPreviewLoading = false;
+    const trigger = retentionTrigger;
+    retentionTrigger = null;
+    void tick().then(() => {
+      if (trigger?.isConnected) trigger.focus();
+    });
+  }
+
+  function selectRetentionOption(option: HistoryRetention): void {
+    if (retentionSaving || retentionPreviewLoading) return;
+    retentionDraft = option;
+    retentionFeedback = '';
+  }
+
+  async function reviewRetentionChoice(): Promise<void> {
+    if (retentionSaving || retentionPreviewLoading || retentionDraft === historyRetention) return;
+    if (!requiresRetentionConfirmation(historyRetention, retentionDraft)) {
+      await commitRetentionChoice(false);
+      return;
+    }
+
+    const generation = ++retentionRequestGeneration;
+    retentionPreviewLoading = true;
+    retentionFeedback = '';
+    try {
+      const preview = await window.murmurMain.previewHistoryRetention(retentionDraft);
+      if (generation !== retentionRequestGeneration || !retentionDialogOpen) return;
+      retentionPreview = preview;
+      retentionStep = 'confirm';
+      await tick();
+      const firstButton = retentionDialog?.querySelector<HTMLButtonElement>('button:not([disabled])');
+      (firstButton ?? retentionDialog)?.focus();
+    } catch (err) {
+      if (generation !== retentionRequestGeneration) return;
+      console.error('Failed to preview History retention:', err);
+      retentionFeedback = 'Could not check how many entries would be deleted. Try again.';
+    } finally {
+      if (generation === retentionRequestGeneration) {
+        retentionPreviewLoading = false;
+      }
+    }
+  }
+
+  async function commitRetentionChoice(confirmed: boolean): Promise<void> {
+    if (retentionSaving || retentionPreviewLoading) return;
+    if (requiresRetentionConfirmation(historyRetention, retentionDraft) && !confirmed) {
+      return;
+    }
+
+    retentionSaving = true;
+    retentionFeedback = '';
+    try {
+      const result = await window.murmurMain.setHistoryRetention({
+        retention: retentionDraft,
+        confirmed,
+      });
+      historyRetention = result.settings.historyRetention;
+      retentionSaving = false;
+      closeRetentionDialog();
+      if (result.pruned.deletedCount > 0) {
+        await loadEntries(true);
+        toast(
+          `Deleted ${result.pruned.deletedCount} expired ${result.pruned.deletedCount === 1 ? 'entry' : 'entries'}; History retention set to ${HISTORY_RETENTION_LABELS[historyRetention]}.`,
+          'info',
+        );
+      } else if (result.pruned.skippedReason === 'clock_skew') {
+        toast(
+          `History retention set to ${HISTORY_RETENTION_LABELS[historyRetention]}; cleanup paused until system clock is corrected.`,
+          'info',
+        );
+      } else {
+        toast(`History retention set to ${HISTORY_RETENTION_LABELS[historyRetention]}.`);
+      }
+    } catch (err) {
+      console.error('Failed to update History retention:', err);
+      retentionFeedback = 'History retention could not be updated. Nothing was changed. Try again.';
+      toast('Failed to update History retention', 'error');
+    } finally {
+      retentionSaving = false;
+    }
+  }
+
   async function confirmBulkDelete(): Promise<void> {
     if (bulkDeleting || exporting || !hasSelection) return;
     const ids = [...selectedIds].filter((id) => !pendingIds.has(id));
@@ -304,7 +436,11 @@
 
   function handleWindowKeydown(event: KeyboardEvent): void {
     if (historyRoot?.closest('[inert]')) return;
-    const activeDialog = bulkDeleteConfirmOpen ? bulkDeleteDialog : undefined;
+    const activeDialog = bulkDeleteConfirmOpen
+      ? bulkDeleteDialog
+      : retentionDialogOpen
+        ? retentionDialog
+        : undefined;
     if (!activeDialog) {
       const target = event.target;
       if (event.key === '/' && target instanceof HTMLElement && !target.closest('input,textarea,select,[contenteditable="true"]')) {
@@ -315,8 +451,9 @@
     }
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (bulkDeleting) return;
-      else if (!bulkDeleting) cancelBulkDelete();
+      if (retentionDialogOpen) {
+        if (!retentionSaving) closeRetentionDialog();
+      } else if (!bulkDeleting) cancelBulkDelete();
       return;
     }
     if (event.key === 'Tab') {
@@ -342,6 +479,15 @@
 
   onMount(() => {
     void loadEntries(true);
+    void window.murmurMain?.getSettings?.().then((loaded) => {
+      if (loaded?.historyRetention) historyRetention = loaded.historyRetention;
+    }).catch(() => {});
+    const unsubscribeSettings = window.murmurMain?.onSettingsChanged?.((updated) => {
+      if (updated?.historyRetention) historyRetention = updated.historyRetention;
+    }) ?? (() => {});
+    const unsubscribeRetentionPruned = window.murmurMain?.onHistoryRetentionPruned?.((result) => {
+      if (result.deletedCount > 0) void loadEntries(true);
+    }) ?? (() => {});
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         flushExpiredDeferredHistoryDeletes();
@@ -368,6 +514,8 @@
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('history-delete-committed', onDeleteCommitted);
       unsubscribeNewHistoryEntry();
+      unsubscribeSettings();
+      unsubscribeRetentionPruned();
       if (searchTimeout) clearTimeout(searchTimeout);
     };
   });
@@ -483,7 +631,10 @@
       </div>
       <div class="toolbar-actions" aria-label="History actions">
         <span class="entry-count" aria-live="polite" aria-label={loadedCountDescription}>{loadedCountLabel}</span>
-        {#if !selectionMode}<button type="button" data-history-export-all class="text-action" aria-label="Export all history" aria-busy={exporting} disabled={exporting} onclick={() => exportHistory('all')}>{exporting ? 'exporting…' : 'export'}</button>{/if}
+        {#if !selectionMode}
+          <button type="button" data-history-retention-trigger class="text-action" aria-label={`History retention: ${retentionLabel}`} disabled={exporting || retentionSaving} onclick={openRetentionDialog}>{retentionShortLabel}</button>
+          <button type="button" data-history-export-all class="text-action" aria-label="Export all history" aria-busy={exporting} disabled={exporting} onclick={() => exportHistory('all')}>{exporting ? 'exporting…' : 'export'}</button>
+        {/if}
         <button type="button" data-history-selection-toggle class="text-action" bind:this={selectionToggle} aria-pressed={selectionMode} disabled={exporting} onclick={toggleSelectionMode}>{selectionMode ? 'done' : 'select'}</button>
       </div>
     </div>
@@ -619,6 +770,80 @@
   </div>
 {/if}
 
+{#if retentionDialogOpen}
+  <div class="dialog-backdrop">
+    <div bind:this={retentionDialog} tabindex="-1" class="bulk-dialog retention-dialog" role="dialog" aria-modal="true" aria-labelledby="retention-dialog-title" aria-describedby="retention-dialog-description">
+      {#if retentionStep === 'select'}
+        <h2 id="retention-dialog-title">History retention</h2>
+        <p id="retention-dialog-description">Choose how long dictations stay in History. Keeping everything forever is the default.</p>
+        <div class="retention-options" role="radiogroup" aria-label="History retention window">
+          {#each HISTORY_RETENTION_OPTIONS as option (option)}
+            <button
+              type="button"
+              role="radio"
+              data-history-retention-option={option}
+              class="retention-option"
+              class:selected={retentionDraft === option}
+              aria-checked={retentionDraft === option}
+              disabled={retentionPreviewLoading || retentionSaving}
+              onclick={() => selectRetentionOption(option)}
+            >
+              <span class="retention-option-label">{HISTORY_RETENTION_LABELS[option]}</span>
+              <span class="retention-option-description">{RETENTION_DESCRIPTIONS[option]}</span>
+            </button>
+          {/each}
+        </div>
+        {#if retentionFeedback}<p class="feedback" role="alert">{retentionFeedback}</p>{/if}
+        <div class="dialog-actions">
+          <button type="button" onclick={closeRetentionDialog} disabled={retentionSaving}>Cancel</button>
+          <button
+            type="button"
+            data-history-retention-continue
+            class="text-action"
+            onclick={reviewRetentionChoice}
+            disabled={retentionDraft === historyRetention || retentionPreviewLoading || retentionSaving}
+            aria-busy={retentionPreviewLoading || retentionSaving}
+          >
+            {#if retentionPreviewLoading}Checking…{:else if retentionSaving}Saving…{:else if retentionNeedsConfirm}Continue{:else}Save{/if}
+          </button>
+        </div>
+      {:else}
+        <h2 id="retention-dialog-title">Confirm {HISTORY_RETENTION_LABELS[retentionDraft]} retention?</h2>
+        <p id="retention-dialog-description">Older entries will be permanently deleted at startup and once a day, and Insights will reflect only retained entries. This cannot be undone.</p>
+        <p class="retention-preview" data-history-retention-preview>
+          {#if retentionPreview?.clockSkewDetected}
+            Your system clock appears earlier than your newest History entry. No entries will be deleted until the clock is corrected.
+          {:else}
+            {@const count = retentionPreview?.expiredCount ?? 0}
+            {count} existing {count === 1 ? 'entry' : 'entries'} older than {HISTORY_RETENTION_LABELS[retentionDraft]} will be permanently deleted now.
+          {/if}
+        </p>
+        {#if retentionFeedback}<p class="feedback" role="alert">{retentionFeedback}</p>{/if}
+        <div class="dialog-actions">
+          <button type="button" onclick={() => { retentionStep = 'select'; retentionFeedback = ''; }} disabled={retentionSaving}>Back</button>
+          <button type="button" onclick={closeRetentionDialog} disabled={retentionSaving}>Cancel</button>
+          <button
+            type="button"
+            data-history-retention-confirm
+            class="delete-action"
+            onclick={() => void commitRetentionChoice(true)}
+            disabled={retentionSaving}
+            aria-busy={retentionSaving}
+          >
+            {#if retentionSaving}
+              Applying…
+            {:else if (retentionPreview?.expiredCount ?? 0) > 0}
+              Delete {retentionPreview!.expiredCount} &amp; enable
+            {:else}
+              Confirm &amp; enable
+            {/if}
+          </button>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
 
 
 <style>
@@ -634,7 +859,7 @@
   .session-filters, .toolbar-actions { display: flex; min-width: 0; align-items: center; }
   .session-filters { flex: none; gap: 16px; }
   .toolbar-actions { width: 100%; justify-content: flex-end; gap: 16px; padding: 7px 0 6px; }
-  .history-toolbar button, .selection-actions button, .entry-actions button, .dialog-actions button { color: var(--fg3); transition: color .2s var(--ease); }
+  .history-toolbar button, .selection-actions button, .entry-actions button, .dialog-actions button { color: var(--fg3); transition: color .2s var(--ease); white-space: nowrap; }
   .session-filters button:hover, .session-filters button.active, .toolbar-actions button:hover:not(:disabled), .selection-actions button:hover:not(:disabled), .entry-actions button:hover, .dialog-actions button:hover:not(:disabled) { color: var(--fg); }
   .history-toolbar button:disabled, .selection-actions button:disabled, .dialog-actions button:disabled { cursor: not-allowed; opacity: .5; }
   .entry-count { color: var(--fg3); font: 10.5px var(--font-mono, "Geist Mono", ui-monospace, monospace); white-space: nowrap; }
@@ -699,6 +924,13 @@
   .bulk-dialog .feedback { color: var(--fg2); }
   .dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 18px; margin-top: 20px; }
   .dialog-actions button { color: var(--fg2); font-size: 11px; }
+  .retention-options { display: flex; flex-direction: column; margin-top: 14px; border-top: 1px solid var(--line); }
+  .retention-option { display: flex; flex-direction: column; gap: 2px; padding: 10px 4px; border-bottom: 1px solid var(--line); background: transparent; text-align: left; color: var(--fg2); cursor: pointer; transition: background .2s var(--ease), color .2s var(--ease); }
+  .retention-option:hover:not(:disabled), .retention-option.selected { background: var(--hover); color: var(--fg); }
+  .retention-option:disabled { cursor: not-allowed; opacity: .5; }
+  .retention-option-label { font-size: 12.5px; }
+  .retention-option-description { color: var(--fg3); font-size: 10.5px; line-height: 1.45; }
+  .retention-preview { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line2); color: var(--fg); font-size: 11.5px; line-height: 1.5; }
   @media (max-width: 520px) {
     .history-view { padding-right: 0; padding-left: 0; }
     .filter-control-row { gap: 10px; }

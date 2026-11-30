@@ -661,6 +661,14 @@ async function startApplication(): Promise<void> {
   // Initialize history service early
   historyService = new HistoryService();
   historyService.initialize();
+  historyService.startRetentionSchedule?.(
+    () => getSetting('historyRetention'),
+    (result) => {
+      if (result.deletedCount > 0 && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_PRUNED, result);
+      }
+    },
+  );
   log.info('History service initialized');
 
   // GPU-pack identity and storage are machine-local; installation requires an explicit user action.

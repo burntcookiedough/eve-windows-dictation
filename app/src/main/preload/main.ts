@@ -7,6 +7,11 @@ import type {
   HistoryExportResult,
   HistoryResponse,
   HistoryEntryWithGroup,
+  HistoryRetention,
+  HistoryRetentionDryRun,
+  HistoryRetentionPruneResult,
+  HistoryRetentionSetRequest,
+  HistoryRetentionSetResult,
   InsightsRange,
   InsightsResponse,
   Settings,
@@ -103,6 +108,22 @@ const murmurMainAPI = {
 
   deleteHistoryEntries: (ids: string[]): Promise<HistoryDeleteResult> => {
     return ipcRenderer.invoke(IPC_CHANNELS.HISTORY_DELETE_BULK, ids);
+  },
+
+  previewHistoryRetention: (retention: HistoryRetention): Promise<HistoryRetentionDryRun> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.HISTORY_RETENTION_PREVIEW, retention);
+  },
+
+  setHistoryRetention: (request: HistoryRetentionSetRequest): Promise<HistoryRetentionSetResult> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.HISTORY_RETENTION_SET, request);
+  },
+
+  onHistoryRetentionPruned: (callback: (result: HistoryRetentionPruneResult) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, result: HistoryRetentionPruneResult) => {
+      callback(result);
+    };
+    ipcRenderer.on(IPC_CHANNELS.HISTORY_RETENTION_PRUNED, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.HISTORY_RETENTION_PRUNED, handler);
   },
 
   getInsights: (range: InsightsRange): Promise<InsightsResponse | null> => {
@@ -268,6 +289,7 @@ const murmurMainAPI = {
     ipcRenderer.removeAllListeners(IPC_CHANNELS.SETTINGS_CHANGED);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_AUDIO_LEVEL);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.HISTORY_NEW_ENTRY);
+    ipcRenderer.removeAllListeners(IPC_CHANNELS.HISTORY_RETENTION_PRUNED);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.SERVER_STATE_CHANGE);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.SERVER_LOG);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_RECORDING);
