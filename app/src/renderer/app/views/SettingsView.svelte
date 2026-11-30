@@ -1092,7 +1092,7 @@
           variant="content"
           collapsible
           summary={advancedSettingsSummary}
-          open={advancedSettingsNeedAttention || troubleshootingNeedsAttention}
+          open={advancedSettingsNeedAttention}
         >
           <div data-advanced-settings class="settings-advanced">
             {#if !serverConnected}
@@ -1113,93 +1113,93 @@
                 {/if}
               </div>
             {/if}
+          </div>
+        </SettingsGroup>
 
-            <SettingsGroup
-              title="Troubleshooting"
-              id="troubleshooting-heading"
-              variant="content"
-              collapsible
-              summary={troubleshootingSummary}
-              open={troubleshootingNeedsAttention}
-            >
-              <div data-settings-troubleshooting class="settings-troubleshooting">
-                <SettingsRow label="Server" description={serverStatusLabel}>
-                  <div class="settings-server-inline" data-state={$serverStatusState.phase}>
-                    <span class="settings-state-mark" aria-hidden="true"></span>
-                    <span>{serverStatusLabel}</span>
-                    <button type="button" class="settings-link settings-secondary-link settings-server-restart" onclick={restartServer} disabled={!canRestartServer} aria-label="Restart managed speech server">
-                      {serverRestarting ? 'restarting…' : 'restart'}
-                    </button>
-                  </div>
-                </SettingsRow>
-                {#if serverConnected && serverSettings}
-                  <div data-engine-internals>
-                    {#if serverSettings.whisper_device && isVisible(serverSettings.whisper_device)}
-                      <SettingsRow label="Device" description="Hardware device used for speech inference.">
-                        <EveDropdown
-                          label="Whisper device"
-                          value={String(getSettingValue('whisper_device') ?? serverSettings.whisper_device.value)}
-                          options={toDropdownOptions(getOptions('whisper_device'))}
-                          onchange={(value) => updateEngineSetting('whisper_device', value)}
-                        />
-                      </SettingsRow>
-                    {/if}
-                    {#if serverSettings.whisper_compute_type}
-                      <SettingsRow label="Precision" description={serverSettings.whisper_compute_type.description ?? 'Numeric precision used by the speech engine.'}>
-                        <EveDropdown
-                          label={serverSettings.whisper_compute_type.label}
-                          value={String(getSettingValue('whisper_compute_type') ?? serverSettings.whisper_compute_type.value)}
-                          options={toDropdownOptions(getWhisperComputeOptions())}
-                          onchange={(value) => updateEngineSetting('whisper_compute_type', value)}
-                        />
-                      </SettingsRow>
-                    {/if}
-                  </div>
-                  {#if sharedEngineStatus}
-                    <div data-engine-status class="settings-engine-details">
-                      <div class="settings-engine-summary">
-                        <span>Engine: {sharedEngineStatus.status === 'ready' && !sharedEngineStatus.pending ? 'ready' : sharedEngineStatus.status === 'error' ? 'needs attention' : 'preparing'}</span>
-                        {#if sharedEngineStatus.info}
-                          <span>~{sharedEngineStatus.info.model_size_gb} GB model</span>
-                        {/if}
-                      </div>
-                      {#if sharedEngineStatus.pending?.message}<span>{sharedEngineStatus.pending.message}</span>{/if}
-                      {#if sharedEngineStatus.message}<span>{sharedEngineStatus.message}</span>{/if}
-                      {#if sharedEngineStatus.info}
-                        {#if sharedEngineStatus.info.gpu_vram_gb != null}
-                          <span title={sharedEngineStatus.info.gpu_name ?? 'GPU'}>{sharedEngineStatus.info.gpu_name ?? 'GPU'} · {sharedEngineStatus.info.gpu_vram_gb.toFixed(1)} GB VRAM</span>
-                        {/if}
-                        {#if sharedEngineStatus.info.estimated_max_duration_s != null}
-                          <span title={estimatedDurationTooltip(sharedEngineStatus.info)}>Estimated max recording: {formatEstimatedDuration(sharedEngineStatus.info.estimated_max_duration_s)}</span>
-                        {/if}
-                      {/if}
-                    </div>
-                  {/if}
-                {/if}
-                <div data-server-diagnostics class="settings-diagnostics">
-                  <ServerView embedded />
-                </div>
+        <SettingsGroup
+          title="Troubleshooting"
+          id="troubleshooting-heading"
+          variant="content"
+          collapsible
+          summary={troubleshootingSummary}
+          open={troubleshootingNeedsAttention}
+        >
+          <div data-settings-troubleshooting class="settings-troubleshooting">
+            <SettingsRow label="Server" description={serverStatusLabel}>
+              <div class="settings-server-inline" data-state={$serverStatusState.phase}>
+                <span class="settings-state-mark" aria-hidden="true"></span>
+                <span>{serverStatusLabel}</span>
+                <button type="button" class="settings-link settings-secondary-link settings-server-restart" onclick={restartServer} disabled={!canRestartServer} aria-label="Restart managed speech server">
+                  {serverRestarting ? 'restarting…' : 'restart'}
+                </button>
               </div>
-            </SettingsGroup>
-
+            </SettingsRow>
             {#if serverConnected && serverSettings}
-              {#if hasPendingCompatibilityChanges(pendingEngine, stagedPreset)}
-                <div data-compatibility-footer class="settings-pending-actions">
-                  <p>Compatibility changes require an engine reload.</p>
-                  {#if !stagedPreset}
-                    <div class="settings-action-row">
-                      <button type="button" class="settings-link" onclick={() => applyEngineSettings()} disabled={engineApplying || enginePreparationActive || refreshingCommittedSettings}>
-                        {engineApplying || enginePreparationActive ? 'preparing…' : preparationFailed ? 'retry changes' : 'apply changes'}
-                      </button>
-                      <button type="button" class="settings-link settings-secondary-link" onclick={revertEngineSettings} disabled={engineApplying || engineRevertDisabled}>revert</button>
-                    </div>
+              <div data-engine-internals>
+                {#if serverSettings.whisper_device && isVisible(serverSettings.whisper_device)}
+                  <SettingsRow label="Device" description="Hardware device used for speech inference.">
+                    <EveDropdown
+                      label="Whisper device"
+                      value={String(getSettingValue('whisper_device') ?? serverSettings.whisper_device.value)}
+                      options={toDropdownOptions(getOptions('whisper_device'))}
+                      onchange={(value) => updateEngineSetting('whisper_device', value)}
+                    />
+                  </SettingsRow>
+                {/if}
+                {#if serverSettings.whisper_compute_type}
+                  <SettingsRow label="Precision" description={serverSettings.whisper_compute_type.description ?? 'Numeric precision used by the speech engine.'}>
+                    <EveDropdown
+                      label={serverSettings.whisper_compute_type.label}
+                      value={String(getSettingValue('whisper_compute_type') ?? serverSettings.whisper_compute_type.value)}
+                      options={toDropdownOptions(getWhisperComputeOptions())}
+                      onchange={(value) => updateEngineSetting('whisper_compute_type', value)}
+                    />
+                  </SettingsRow>
+                {/if}
+              </div>
+              {#if sharedEngineStatus}
+                <div data-engine-status class="settings-engine-details">
+                  <div class="settings-engine-summary">
+                    <span>Engine: {sharedEngineStatus.status === 'ready' && !sharedEngineStatus.pending ? 'ready' : sharedEngineStatus.status === 'error' ? 'needs attention' : 'preparing'}</span>
+                    {#if sharedEngineStatus.info}
+                      <span>~{sharedEngineStatus.info.model_size_gb} GB model</span>
+                    {/if}
+                  </div>
+                  {#if sharedEngineStatus.pending?.message}<span>{sharedEngineStatus.pending.message}</span>{/if}
+                  {#if sharedEngineStatus.message}<span>{sharedEngineStatus.message}</span>{/if}
+                  {#if sharedEngineStatus.info}
+                    {#if sharedEngineStatus.info.gpu_vram_gb != null}
+                      <span title={sharedEngineStatus.info.gpu_name ?? 'GPU'}>{sharedEngineStatus.info.gpu_name ?? 'GPU'} · {sharedEngineStatus.info.gpu_vram_gb.toFixed(1)} GB VRAM</span>
+                    {/if}
+                    {#if sharedEngineStatus.info.estimated_max_duration_s != null}
+                      <span title={estimatedDurationTooltip(sharedEngineStatus.info)}>Estimated max recording: {formatEstimatedDuration(sharedEngineStatus.info.estimated_max_duration_s)}</span>
+                    {/if}
                   {/if}
-                  {#if engineApplyError}<p role="alert" data-state="error">{engineApplyError}</p>{/if}
                 </div>
               {/if}
             {/if}
+            <div data-server-diagnostics class="settings-diagnostics">
+              <ServerView embedded />
+            </div>
           </div>
         </SettingsGroup>
+
+        {#if serverConnected && serverSettings}
+          {#if hasPendingCompatibilityChanges(pendingEngine, stagedPreset)}
+            <div data-compatibility-footer class="settings-pending-actions">
+              <p>Compatibility changes require an engine reload.</p>
+              {#if !stagedPreset}
+                <div class="settings-action-row">
+                  <button type="button" class="settings-link" onclick={() => applyEngineSettings()} disabled={engineApplying || enginePreparationActive || refreshingCommittedSettings}>
+                    {engineApplying || enginePreparationActive ? 'preparing…' : preparationFailed ? 'retry changes' : 'apply changes'}
+                  </button>
+                  <button type="button" class="settings-link settings-secondary-link" onclick={revertEngineSettings} disabled={engineApplying || engineRevertDisabled}>revert</button>
+                </div>
+              {/if}
+              {#if engineApplyError}<p role="alert" data-state="error">{engineApplyError}</p>{/if}
+            </div>
+          {/if}
+        {/if}
       </SettingsSection>
 
       <SettingsSection title="App" id="settings-app" revealOrder={4}>

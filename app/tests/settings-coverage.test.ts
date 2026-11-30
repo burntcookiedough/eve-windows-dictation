@@ -18,16 +18,39 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
+/** Drop log calls: a value that is only logged does not change behavior. */
+function withoutLogCalls(source: string): string {
+  let result = '';
+  let index = 0;
+  for (const match of source.matchAll(/\blog\.(?:debug|info|warn|error)\(/g)) {
+    if (match.index < index) continue;
+    result += source.slice(index, match.index);
+    let depth = 0;
+    let end = match.index + match[0].length - 1;
+    for (; end < source.length; end++) {
+      if (source[end] === '(') depth += 1;
+      else if (source[end] === ')' && --depth === 0) break;
+    }
+    index = end + 1;
+  }
+  return result + source.slice(index);
+}
+
 const mainSources = sourceFiles(mainRoot)
   .filter((path) => !NOT_READERS.has(relative(mainRoot, path).split(sep).join('/')))
-  .map((path) => readFileSync(path, 'utf8'));
+  .map((path) => withoutLogCalls(readFileSync(path, 'utf8')));
 
+/**
+ * A read must come from the settings themselves: a settings object, getSetting,
+ * or a destructured getSettings(). IPC validation (`key === 'x' && ...`) does not
+ * count; a handler block that acts on a changed key (`if (key === 'x') {`) does.
+ */
 function readsSetting(source: string, key: string): boolean {
   return [
-    new RegExp(String.raw`\.${key}\b(?!\s*=(?!=))`), // settings.key, not an assignment
-    new RegExp(String.raw`getSetting\('${key}'\)`),
-    new RegExp(String.raw`\{[^}]*\b${key}\b[^}]*\}\s*=\s*getSettings\(\)`), // const { key } = getSettings()
-    new RegExp(String.raw`key === '${key}'`), // acted on when the setting changes
+    new RegExp(String.raw`\bsettings\.${key}\b(?!\s*=(?!=))`),
+    new RegExp(String.raw`\bgetSetting\('${key}'\)`),
+    new RegExp(String.raw`\{[^}]*\b${key}\b[^}]*\}\s*=\s*getSettings\(\)`),
+    new RegExp(String.raw`\bif \(key === '${key}'\) \{`),
   ].some((form) => form.test(source));
 }
 
@@ -44,6 +67,15 @@ describe('Settings keys', () => {
     const writerOnly = "updateSetting('exampleUnreadSetting', true); store.set('exampleUnreadSetting', true);";
     expect(unreadSettings(['exampleUnreadSetting'], [...mainSources, writerOnly])).toEqual(['exampleUnreadSetting']);
     expect(unreadSettings(['exampleUnreadSetting'], ['if (settings.exampleUnreadSetting) run();'])).toEqual([]);
+  });
+
+  test('a logged or validated value is not a reader', () => {
+    const notReaders = withoutLogCalls([
+      "log.debug('Post-processing', { exampleUnreadSetting: settings.exampleUnreadSetting, nested: f(1) });",
+      "if (key === 'exampleUnreadSetting' && typeof value !== 'boolean') throw new TypeError('Invalid');",
+      'const outcome = result.exampleUnreadSetting;',
+    ].join('\n'));
+    expect(unreadSettings(['exampleUnreadSetting'], [notReaders])).toEqual(['exampleUnreadSetting']);
   });
 });
 
@@ -80,6 +112,9 @@ describe('Settings layout', () => {
       expect(page).toContain(internal);
       expect(primary).not.toContain(internal);
     }
+    // Troubleshooting is its own disclosure beside Advanced, not nested inside it.
+    const advancedToTroubleshooting = page.slice(page.indexOf('title="Advanced"'), page.indexOf('title="Troubleshooting"'));
+    expect(advancedToTroubleshooting).toContain('</SettingsGroup>');
     const troubleshooting = page.slice(page.indexOf('title="Troubleshooting"'));
     for (const internal of ['label="Device"', 'label="Precision"', 'onclick={restartServer}', '<ServerView embedded />']) {
       expect(troubleshooting).toContain(internal);

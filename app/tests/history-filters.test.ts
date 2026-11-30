@@ -1,8 +1,18 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { isHistoryFilters } from '../src/shared/history-validation.js';
+import {
+  SESSION_FILTERS,
+  buildHistoryFilters,
+  hiddenFilterCount,
+  matchesHistoryFilters,
+  type HistoryFilterDraft,
+} from '../src/renderer/app/history-filters';
 
-const historyView = readFileSync(new URL('../src/renderer/app/views/HistoryView.svelte', import.meta.url), 'utf8');
+const empty: HistoryFilterDraft = {
+  searchQuery: '', sessionFilter: 'all', dateFrom: '', dateTo: '',
+  minDuration: null, maxDuration: null, minConfidence: null,
+};
+const entry = { text: 'Release notes', sessionMode: 'quick' as const, timestamp: 1_000, audioDuration: 8.5, confidence: 0.96 };
 
 describe('History filter IPC validation', () => {
   test('accepts the optional filter shape and finite numeric values', () => {
@@ -33,22 +43,44 @@ describe('History filter IPC validation', () => {
 
 describe('History filter controls', () => {
   test('offers only the session types Eve records', () => {
-    expect(historyView).toContain("const SESSION_FILTERS: SessionFilter[] = ['all', 'quick', 'long'];");
-    expect(historyView).not.toContain("'edited'");
-    expect(historyView).not.toContain('editedOnly');
+    expect(SESSION_FILTERS).toEqual(['all', 'quick', 'long']);
   });
 
-  test('keeps duration and confidence behind More and counts them while collapsed', () => {
-    const panelStart = historyView.indexOf('{#if showFilters}');
-    const panelEnd = historyView.indexOf('{/if}', historyView.indexOf('Clear all filters'));
-    expect(panelStart).toBeGreaterThan(-1);
-    for (const control of ['bind:value={minDuration}', 'bind:value={maxDuration}', 'bind:value={minConfidence}']) {
-      const position = historyView.indexOf(control);
-      expect(position).toBeGreaterThan(panelStart);
-      expect(position).toBeLessThan(panelEnd);
-    }
-    expect(historyView).toContain('[dateFrom, dateTo, minDuration, maxDuration, minConfidence].filter(Boolean).length');
-    expect(historyView).toContain('{#if hiddenFilterCount > 0}&nbsp;· {hiddenFilterCount}{/if}');
-    expect(historyView).toContain('`More filters, ${hiddenFilterCount} active`');
+  test('builds no filter until one is set', () => {
+    expect(buildHistoryFilters(empty)).toBeUndefined();
+    expect(hiddenFilterCount(empty)).toBe(0);
+  });
+
+  test('turns the hidden duration and confidence inputs into working filters', () => {
+    const draft = { ...empty, minDuration: 8, maxDuration: '9', minConfidence: 95 };
+    const filters = buildHistoryFilters(draft);
+
+    expect(filters).toEqual({ minDuration: 8, maxDuration: 9, minConfidence: 0.95 });
+    expect(isHistoryFilters(filters)).toBe(true);
+    expect(matchesHistoryFilters(entry, filters)).toBe(true);
+    expect(matchesHistoryFilters({ ...entry, audioDuration: 12 }, filters)).toBe(false);
+    expect(matchesHistoryFilters({ ...entry, confidence: 0.9 }, filters)).toBe(false);
+  });
+
+  test('counts only the filters hidden behind More', () => {
+    expect(hiddenFilterCount({ ...empty, searchQuery: 'release', sessionFilter: 'long' })).toBe(0);
+    expect(hiddenFilterCount({ ...empty, dateFrom: '2026-09-19', minConfidence: 0, maxDuration: '' })).toBe(2);
+  });
+
+  test('matches session type and text the same way the History query does', () => {
+    const filters = buildHistoryFilters({ ...empty, searchQuery: ' release ', sessionFilter: 'quick' });
+
+    expect(filters).toEqual({ text: 'release', sessionMode: 'quick' });
+    expect(matchesHistoryFilters(entry, filters)).toBe(true);
+    expect(matchesHistoryFilters({ ...entry, sessionMode: 'long' }, filters)).toBe(false);
+    expect(matchesHistoryFilters({ ...entry, text: 'Meeting' }, filters)).toBe(false);
+  });
+
+  test('includes the whole To day', () => {
+    const filters = buildHistoryFilters({ ...empty, dateFrom: '2026-09-19', dateTo: '2026-09-19' })!;
+    const lateThatDay = new Date('2026-09-19T23:59:00').getTime();
+
+    expect(matchesHistoryFilters({ ...entry, timestamp: lateThatDay }, filters)).toBe(true);
+    expect(matchesHistoryFilters({ ...entry, timestamp: filters.dateTo! + 1 }, filters)).toBe(false);
   });
 });
