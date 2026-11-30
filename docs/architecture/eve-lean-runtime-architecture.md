@@ -8,7 +8,7 @@
 > - [Installer dependencies](../installer-dependencies.md)
 > - [Building and packaging](../development/building.md)
 
-Status: architecture reference and candidate design. Companion to [the System Design document](eve-lean-runtime-system-design.docx), [measured plan](eve-lean-runtime-plan.md), [blast-radius review](eve-lean-runtime-blast-radius.md), and [GPU pack provenance record](eve-gpu-pack-provenance.md).
+Status: architecture reference and candidate design. Companion to [the System Design document](eve-lean-runtime-system-design.docx), [measured plan](../archive/architecture/eve-lean-runtime-plan.md), [blast-radius review](../archive/architecture/eve-lean-runtime-blast-radius.md), and [GPU pack provenance record](eve-gpu-pack-provenance.md).
 
 The current [GPU pack manager](../../app/src/main/services/gpu-pack-manager.ts)
 pins two Brotli assets with compressed and decompressed hashes. The archive/member

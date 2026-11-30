@@ -1,4 +1,6 @@
-# Eve alpha.9 release plan
+# [Historical] Eve alpha.9 release plan
+
+> **Historical release plan**: This document records the v0.8.2-alpha.9 release candidate gates (2026-10-30). v0.8.2-alpha.9 is published and superseded; see the current [documentation index](../../README.md) and [beta.2 release plan](../../architecture/eve-beta2-release-plan.md).
 
 The user requested PR review, merge, post-merge verification and a new published
 build on 2026-10-30. This plan records the candidate gates for that request.
