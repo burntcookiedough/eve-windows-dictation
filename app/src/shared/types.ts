@@ -290,10 +290,15 @@ export interface HistoryRetentionDryRun {
   confirmationToken?: string;
 }
 
+export type HistoryRetentionPauseReason = 'missing_cutoff' | 'clock_jump';
+
 export interface HistoryRetentionStatus {
   retention: HistoryRetention;
   lastAutoCutoff: number | null;
+  lastAutoRunAt: number | null;
   catchingUp: boolean;
+  paused: boolean;
+  pauseReason?: HistoryRetentionPauseReason;
 }
 
 export interface HistoryRetentionPruneResult {
@@ -303,7 +308,16 @@ export interface HistoryRetentionPruneResult {
   effectiveCutoff: number | null;
   targetCutoff: number | null;
   catchingUp: boolean;
-  skippedReason?: 'retention_forever' | 'invalid_clock';
+  paused: boolean;
+  pauseReason?: HistoryRetentionPauseReason;
+  skippedReason?:
+    | 'retention_forever'
+    | 'invalid_clock'
+    | 'lengthened'
+    | 'missing_last_auto_cutoff'
+    | 'paused_needs_confirmation'
+    | 'cooldown_active'
+    | 'cooldown_future_clock';
 }
 
 export interface HistoryRetentionSetRequest {

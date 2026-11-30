@@ -1,7 +1,10 @@
 import type { HistoryRetention, HistoryRetentionSetRequest } from './types.js';
 
-export const MS_PER_DAY = 24 * 60 * 60 * 1000;
-export const AUTO_RETENTION_MAX_ADVANCE_MS = 48 * 60 * 60 * 1000;
+export const MS_PER_HOUR = 60 * 60 * 1000;
+export const MS_PER_DAY = 24 * MS_PER_HOUR;
+export const AUTO_RETENTION_MAX_ADVANCE_MS = 48 * MS_PER_HOUR;
+export const AUTO_RETENTION_MIN_INTERVAL_MS = 20 * MS_PER_HOUR;
+export const AUTO_RETENTION_MAX_CONSECUTIVE_CATCHUPS = 3;
 
 export const HISTORY_RETENTION_DAYS: Readonly<Record<Exclude<HistoryRetention, 'forever'>, number>> = {
   '90d': 90,
@@ -67,12 +70,27 @@ export function computeBoundedAutoCutoff(
 }
 
 /**
- * Confirmation is required whenever enabling finite retention for the first time
- * or shortening an existing finite retention window, because either can remove
- * existing or future History entries.
+ * Lengthening switches from a shorter finite window (e.g. 7d) to a longer finite
+ * window (e.g. 30d); it cannot expire anything new.
  */
-export function requiresRetentionConfirmation(current: HistoryRetention, next: HistoryRetention): boolean {
-  if (next === 'forever' || next === current) return false;
+export function isRetentionLengthening(current: HistoryRetention, next: HistoryRetention): boolean {
+  const currentDays = getRetentionDays(current);
+  const nextDays = getRetentionDays(next);
+  return currentDays !== null && nextDays !== null && nextDays > currentDays;
+}
+
+/**
+ * Confirmation is required whenever enabling finite retention for the first time,
+ * shortening an existing finite retention window, or re-confirming the current
+ * window after automatic cleanup has paused.
+ */
+export function requiresRetentionConfirmation(
+  current: HistoryRetention,
+  next: HistoryRetention,
+  paused = false,
+): boolean {
+  if (next === 'forever') return false;
+  if (next === current) return paused;
   const currentDays = getRetentionDays(current);
   const nextDays = getRetentionDays(next);
   if (currentDays === null) return true;

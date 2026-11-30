@@ -3,6 +3,8 @@ import { app } from 'electron';
 import path from 'path';
 import { createLogger } from '../lib/logger.js';
 import {
+  AUTO_RETENTION_MAX_CONSECUTIVE_CATCHUPS,
+  AUTO_RETENTION_MIN_INTERVAL_MS,
   computeBoundedAutoCutoff,
   getRetentionCutoffTimestamp,
   isHistoryRetention,
@@ -384,25 +386,64 @@ export class HistoryService {
 
   getRetentionStatus(retention: HistoryRetention, now = Date.now()): HistoryRetentionStatus {
     if (!this.db) throw new Error('Database not initialized');
-    const lastAutoCutoff = this.getRetentionMetaNullableInt('last_auto_cutoff');
+    const lastAutoCutoff = this.getRetentionMetaNullablePositiveInt('last_auto_cutoff');
+    const lastAutoRunAt = this.getRetentionMetaNullablePositiveInt('last_auto_run_at');
+    if (retention === 'forever') {
+      return {
+        retention,
+        lastAutoCutoff: null,
+        lastAutoRunAt: null,
+        catchingUp: false,
+        paused: false,
+      };
+    }
+
+    if (lastAutoCutoff === null) {
+      return {
+        retention,
+        lastAutoCutoff: null,
+        lastAutoRunAt,
+        catchingUp: false,
+        paused: true,
+        pauseReason: 'missing_cutoff',
+      };
+    }
+
+    const paused = this.getRetentionMetaNonNegativeInt('retention_paused') === 1;
+    if (paused) {
+      return {
+        retention,
+        lastAutoCutoff,
+        lastAutoRunAt,
+        catchingUp: false,
+        paused: true,
+        pauseReason: 'clock_jump',
+      };
+    }
+
     const targetCutoff = getRetentionCutoffTimestamp(retention, now);
-    const persistedCatchingUp = this.getRetentionMetaNullableInt('retention_catching_up') === 1;
+    const persistedCatchingUp = this.getRetentionMetaNonNegativeInt('retention_catching_up') === 1;
     const catchingUp =
-      retention !== 'forever' &&
       persistedCatchingUp &&
-      lastAutoCutoff !== null &&
       targetCutoff !== null &&
-      targetCutoff > lastAutoCutoff;
+      targetCutoff > lastAutoCutoff &&
+      this.hasRemainingExpiredEntries(targetCutoff, true);
+
     return {
       retention,
       lastAutoCutoff,
+      lastAutoRunAt,
       catchingUp,
+      paused: false,
     };
   }
 
   clearAutoRetentionState(): void {
     if (!this.db) throw new Error('Database not initialized');
     this.setLastAutoCutoff(null);
+    this.deleteRetentionMetaKey('last_auto_run_at');
+    this.setRetentionMetaInt('consecutive_catchups', 0);
+    this.setRetentionMetaInt('retention_paused', 0);
     this.setRetentionMetaInt('retention_catching_up', 0);
   }
 
@@ -442,6 +483,7 @@ export class HistoryService {
         effectiveCutoff: null,
         targetCutoff: null,
         catchingUp: false,
+        paused: false,
         skippedReason: 'retention_forever',
       };
     }
@@ -456,25 +498,97 @@ export class HistoryService {
         effectiveCutoff: null,
         targetCutoff: null,
         catchingUp: false,
+        paused: false,
         skippedReason: 'invalid_clock',
       };
     }
 
     const prune = this.db.transaction((): HistoryRetentionPruneResult => {
       let effectiveCutoff: number | null;
-      let catchingUp = false;
+      let boundedCatchingUp = false;
 
       if (automatic) {
-        let baseCutoff = this.getRetentionMetaNullableInt('last_auto_cutoff');
-        if (baseCutoff === null) {
-          const oldestRow = this.db!.prepare(
-            'SELECT MIN(timestamp) AS minTimestamp FROM transcriptions'
-          ).get() as { minTimestamp: number | null };
-          baseCutoff = oldestRow.minTimestamp ?? null;
+        const lastAutoCutoff = this.getRetentionMetaNullablePositiveInt('last_auto_cutoff');
+        if (lastAutoCutoff === null) {
+          return {
+            retention,
+            deletedCount: 0,
+            deletedIds: [],
+            effectiveCutoff: null,
+            targetCutoff,
+            catchingUp: false,
+            paused: true,
+            pauseReason: 'missing_cutoff',
+            skippedReason: 'missing_last_auto_cutoff',
+          };
         }
-        const bounded = computeBoundedAutoCutoff(targetCutoff!, baseCutoff);
+
+        if (this.getRetentionMetaNonNegativeInt('retention_paused') === 1) {
+          return {
+            retention,
+            deletedCount: 0,
+            deletedIds: [],
+            effectiveCutoff: lastAutoCutoff,
+            targetCutoff,
+            catchingUp: false,
+            paused: true,
+            pauseReason: 'clock_jump',
+            skippedReason: 'paused_needs_confirmation',
+          };
+        }
+
+        const lastAutoRunAt = this.getRetentionMetaNullablePositiveInt('last_auto_run_at');
+        if (lastAutoRunAt !== null) {
+          const persistedCatchingUp =
+            this.getRetentionMetaNonNegativeInt('retention_catching_up') === 1 &&
+            targetCutoff! > lastAutoCutoff &&
+            this.hasRemainingExpiredEntries(targetCutoff!, true);
+          if (lastAutoRunAt > now) {
+            return {
+              retention,
+              deletedCount: 0,
+              deletedIds: [],
+              effectiveCutoff: lastAutoCutoff,
+              targetCutoff,
+              catchingUp: persistedCatchingUp,
+              paused: false,
+              skippedReason: 'cooldown_future_clock',
+            };
+          }
+          if (now - lastAutoRunAt < AUTO_RETENTION_MIN_INTERVAL_MS) {
+            return {
+              retention,
+              deletedCount: 0,
+              deletedIds: [],
+              effectiveCutoff: lastAutoCutoff,
+              targetCutoff,
+              catchingUp: persistedCatchingUp,
+              paused: false,
+              skippedReason: 'cooldown_active',
+            };
+          }
+        }
+
+        if (targetCutoff! <= lastAutoCutoff) {
+          // After lengthening retention, keep lastAutoCutoff unchanged and delete nothing until target advances past it.
+          this.setRetentionMetaInt('last_auto_run_at', now);
+          this.setRetentionMetaInt('consecutive_catchups', 0);
+          this.setRetentionMetaInt('retention_paused', 0);
+          this.setRetentionMetaInt('retention_catching_up', 0);
+          return {
+            retention,
+            deletedCount: 0,
+            deletedIds: [],
+            effectiveCutoff: lastAutoCutoff,
+            targetCutoff,
+            catchingUp: false,
+            paused: false,
+          };
+        }
+
+        const bounded = computeBoundedAutoCutoff(targetCutoff!, lastAutoCutoff);
         effectiveCutoff = bounded.effectiveCutoff;
-        catchingUp = bounded.catchingUp;
+        boundedCatchingUp = bounded.catchingUp;
       } else {
         effectiveCutoff = options.cutoffTimestamp !== undefined ? options.cutoffTimestamp : targetCutoff;
         if (effectiveCutoff === null || !Number.isFinite(effectiveCutoff)) {
@@ -485,6 +599,7 @@ export class HistoryService {
             effectiveCutoff: null,
             targetCutoff,
             catchingUp: false,
+            paused: false,
             skippedReason: 'invalid_clock',
           };
         }
@@ -534,7 +649,34 @@ export class HistoryService {
       }
 
       this.setLastAutoCutoff(effectiveCutoff);
-      this.setRetentionMetaInt('retention_catching_up', automatic && catchingUp ? 1 : 0);
+
+      if (automatic) {
+        this.setRetentionMetaInt('last_auto_run_at', now);
+        const nextStreak = boundedCatchingUp
+          ? this.getRetentionMetaNonNegativeInt('consecutive_catchups') + 1
+          : 0;
+        const pausedNow = nextStreak >= AUTO_RETENTION_MAX_CONSECUTIVE_CATCHUPS;
+        this.setRetentionMetaInt('consecutive_catchups', nextStreak);
+        this.setRetentionMetaInt('retention_paused', pausedNow ? 1 : 0);
+        const uiCatchingUp = !pausedNow && boundedCatchingUp && this.hasRemainingExpiredEntries(targetCutoff!, true);
+        this.setRetentionMetaInt('retention_catching_up', uiCatchingUp ? 1 : 0);
+
+        return {
+          retention,
+          deletedCount,
+          deletedIds: candidateIds,
+          effectiveCutoff,
+          targetCutoff,
+          catchingUp: uiCatchingUp,
+          paused: pausedNow,
+          ...(pausedNow ? { pauseReason: 'clock_jump' as const } : {}),
+        };
+      }
+
+      this.deleteRetentionMetaKey('last_auto_run_at');
+      this.setRetentionMetaInt('consecutive_catchups', 0);
+      this.setRetentionMetaInt('retention_paused', 0);
+      this.setRetentionMetaInt('retention_catching_up', 0);
 
       return {
         retention,
@@ -542,7 +684,8 @@ export class HistoryService {
         deletedIds: candidateIds,
         effectiveCutoff,
         targetCutoff,
-        catchingUp,
+        catchingUp: false,
+        paused: false,
       };
     });
 
@@ -580,7 +723,12 @@ export class HistoryService {
         const now = Date.now();
         const result = this.pruneExpiredEntries(retention, now, { automatic: true });
         const status = this.getRetentionStatus(retention, now);
-        if (result.catchingUp) {
+        if (result.paused) {
+          log.warn('Automatic History retention cleanup is paused and needs confirmation', {
+            retention,
+            pauseReason: result.pauseReason,
+          });
+        } else if (result.catchingUp) {
           log.info('History retention cleanup is catching up gradually', {
             retention,
             deletedCount: result.deletedCount,
@@ -617,12 +765,38 @@ export class HistoryService {
     `);
   }
 
-  private getRetentionMetaNullableInt(key: string): number | null {
+  private hasRemainingExpiredEntries(cutoffTimestamp: number, excludeCurrentSession: boolean): boolean {
+    if (!this.db || !Number.isFinite(cutoffTimestamp)) return false;
+    if (!excludeCurrentSession || this.currentSessionEntryIds.size === 0) {
+      const row = this.db.prepare(
+        'SELECT 1 AS found FROM transcriptions WHERE timestamp <= @cutoffTimestamp LIMIT 1'
+      ).get({ cutoffTimestamp }) as { found: number } | undefined;
+      return row !== undefined;
+    }
+    const rows = this.db.prepare(
+      'SELECT id FROM transcriptions WHERE timestamp <= @cutoffTimestamp'
+    ).all({ cutoffTimestamp }) as Array<{ id: string }>;
+    return rows.some((row) => !this.currentSessionEntryIds.has(row.id));
+  }
+
+  private getRetentionMetaNullablePositiveInt(key: string): number | null {
     if (!this.db) throw new Error('Database not initialized');
     const row = this.db.prepare('SELECT value FROM history_retention_meta WHERE key = @key').get({ key }) as
-      | { value: number }
+      | { value: unknown }
       | undefined;
-    return row && Number.isFinite(row.value) ? Math.floor(row.value) : null;
+    return row && typeof row.value === 'number' && Number.isFinite(row.value) && row.value > 0
+      ? Math.floor(row.value)
+      : null;
+  }
+
+  private getRetentionMetaNonNegativeInt(key: string): number {
+    if (!this.db) throw new Error('Database not initialized');
+    const row = this.db.prepare('SELECT value FROM history_retention_meta WHERE key = @key').get({ key }) as
+      | { value: unknown }
+      | undefined;
+    return row && typeof row.value === 'number' && Number.isFinite(row.value) && row.value >= 0
+      ? Math.floor(row.value)
+      : 0;
   }
 
   private setRetentionMetaInt(key: string, value: number): void {
@@ -635,10 +809,15 @@ export class HistoryService {
     `).run({ key, value: normalized });
   }
 
+  private deleteRetentionMetaKey(key: string): void {
+    if (!this.db) throw new Error('Database not initialized');
+    this.db.prepare('DELETE FROM history_retention_meta WHERE key = @key').run({ key });
+  }
+
   private setLastAutoCutoff(cutoff: number | null): void {
     if (!this.db) throw new Error('Database not initialized');
     if (cutoff === null || !Number.isFinite(cutoff)) {
-      this.db.prepare("DELETE FROM history_retention_meta WHERE key = 'last_auto_cutoff'").run();
+      this.deleteRetentionMetaKey('last_auto_cutoff');
       return;
     }
     this.setRetentionMetaInt('last_auto_cutoff', cutoff);
@@ -1359,7 +1538,8 @@ function safeNonNegative(value: number): number {
 
 function safeConfidence(sum: number, count: number): number {
   if (!Number.isFinite(sum) || !Number.isFinite(count) || count <= 0) return 0;
-  return Math.min(1, Math.max(0, sum / count));
+  const clamped = Math.min(1, Math.max(0, sum / count));
+  return Math.round(clamped * 1e12) / 1e12;
 }
 
 function safeAdd(first: number, second: number): number {

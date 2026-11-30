@@ -15,6 +15,7 @@
   import {
     HISTORY_RETENTION_LABELS,
     HISTORY_RETENTION_SHORT_LABELS,
+    isRetentionLengthening,
     requiresRetentionConfirmation,
   } from '$shared/history-retention';
   import EveDropdown from '../components/EveDropdown.svelte';
@@ -106,7 +107,13 @@
   let hasActiveFilters = $derived(sessionFilter !== 'all' || hiddenFilterCount > 0);
   let retentionLabel = $derived(HISTORY_RETENTION_LABELS[historyRetention]);
   let retentionShortLabel = $derived(HISTORY_RETENTION_SHORT_LABELS[historyRetention]);
-  let retentionNeedsConfirm = $derived(requiresRetentionConfirmation(historyRetention, retentionDraft));
+  let retentionNeedsConfirm = $derived(
+    requiresRetentionConfirmation(historyRetention, retentionDraft, Boolean(retentionStatus?.paused))
+  );
+  let retentionSelectionUnchanged = $derived(
+    retentionDraft === historyRetention && !retentionStatus?.paused
+  );
+  let retentionIsLengthening = $derived(isRetentionLengthening(historyRetention, retentionDraft));
 
   function buildFilters(): HistoryFilters | undefined {
     return buildHistoryFilters(filterDraft());
@@ -269,9 +276,9 @@
 
   const RETENTION_DESCRIPTIONS: Readonly<Record<HistoryRetention, string>> = {
     forever: 'Entries stay in History until you delete them.',
-    '90d': 'Delete entries older than 90 days at startup and once a day.',
-    '30d': 'Delete entries older than 30 days at startup and once a day.',
-    '7d': 'Delete entries older than 7 days at startup and once a day.',
+    '90d': 'Delete entries older than 90 days at most once every 20 hours.',
+    '30d': 'Delete entries older than 30 days at most once every 20 hours.',
+    '7d': 'Delete entries older than 7 days at most once every 20 hours.',
   };
 
   function openRetentionDialog(): void {
@@ -289,6 +296,13 @@
       const firstControl = retentionDialog?.querySelector<HTMLButtonElement>('button:not([disabled])');
       (firstControl ?? retentionDialog)?.focus();
     });
+  }
+
+  function openRetentionReviewDialog(): void {
+    openRetentionDialog();
+    if (historyRetention !== 'forever') {
+      void reviewRetentionChoice();
+    }
   }
 
   function closeRetentionDialog(): void {
@@ -310,8 +324,8 @@
   }
 
   async function reviewRetentionChoice(): Promise<void> {
-    if (retentionSaving || retentionPreviewLoading || retentionDraft === historyRetention) return;
-    if (!requiresRetentionConfirmation(historyRetention, retentionDraft)) {
+    if (retentionSaving || retentionPreviewLoading || retentionSelectionUnchanged) return;
+    if (!retentionNeedsConfirm) {
       await commitRetentionChoice(false);
       return;
     }
@@ -340,7 +354,7 @@
 
   async function commitRetentionChoice(confirmed: boolean): Promise<void> {
     if (retentionSaving || retentionPreviewLoading) return;
-    if (requiresRetentionConfirmation(historyRetention, retentionDraft) && !confirmed) {
+    if (retentionNeedsConfirm && !confirmed) {
       return;
     }
 
@@ -357,7 +371,10 @@
       retentionStatus = {
         retention: historyRetention,
         lastAutoCutoff: result.pruned.effectiveCutoff ?? null,
-        catchingUp: false,
+        lastAutoRunAt: null,
+        catchingUp: result.pruned.catchingUp,
+        paused: result.pruned.paused,
+        ...(result.pruned.pauseReason ? { pauseReason: result.pruned.pauseReason } : {}),
       };
       retentionSaving = false;
       closeRetentionDialog();
@@ -692,9 +709,20 @@
     </div>
     {/if}
 
-    {#if retentionStatus?.catchingUp && historyRetention !== 'forever'}
+    {#if retentionStatus?.paused && historyRetention !== 'forever'}
+      <div data-history-retention-paused class="retention-note retention-paused" role="status">
+        <span>
+          {#if retentionStatus.pauseReason === 'clock_jump'}
+            Automatic History cleanup is paused after falling behind across 3 runs. Check your system clock, then review and confirm to resume.
+          {:else}
+            Automatic History cleanup is paused until you review and confirm your {HISTORY_RETENTION_LABELS[historyRetention]} retention setting.
+          {/if}
+        </span>
+        <button type="button" data-history-retention-review class="text-action" onclick={openRetentionReviewDialog}>Review and confirm</button>
+      </div>
+    {:else if retentionStatus?.catchingUp && historyRetention !== 'forever'}
       <p data-history-retention-catching-up class="retention-note" role="status">
-        Cleanup is catching up… if this persists, check your system clock.
+        History cleanup is catching up gradually (advancing up to 48 hours of history per automatic pass).
       </p>
     {/if}
 
@@ -821,6 +849,9 @@
             </button>
           {/each}
         </div>
+        {#if retentionIsLengthening}
+          <p class="retention-preview">Existing entries and your current cleanup checkpoint will stay intact when extending retention to {HISTORY_RETENTION_LABELS[retentionDraft]}.</p>
+        {/if}
         {#if retentionFeedback}<p class="feedback" role="alert">{retentionFeedback}</p>{/if}
         <div class="dialog-actions">
           <button type="button" onclick={closeRetentionDialog} disabled={retentionSaving}>Cancel</button>
@@ -829,7 +860,7 @@
             data-history-retention-continue
             class="text-action"
             onclick={reviewRetentionChoice}
-            disabled={retentionDraft === historyRetention || retentionPreviewLoading || retentionSaving}
+            disabled={retentionSelectionUnchanged || retentionPreviewLoading || retentionSaving}
             aria-busy={retentionPreviewLoading || retentionSaving}
           >
             {#if retentionPreviewLoading}Checking…{:else if retentionSaving}Saving…{:else if retentionNeedsConfirm}Continue{:else}Save{/if}
@@ -837,8 +868,9 @@
         </div>
       {:else}
         {@const count = retentionPreview?.expiredCount ?? 0}
+        {@const isEnabling = historyRetention === 'forever'}
         <h2 id="retention-dialog-title">Confirm {HISTORY_RETENTION_LABELS[retentionDraft]} retention?</h2>
-        <p id="retention-dialog-description">Entries older than {HISTORY_RETENTION_LABELS[retentionDraft]} will be deleted at startup and once a day (advancing up to 48 hours per automatic pass), and Insights will reflect only retained entries. This cannot be undone.</p>
+        <p id="retention-dialog-description">Entries older than {HISTORY_RETENTION_LABELS[retentionDraft]} will be deleted at most once every 20 hours (advancing up to 48 hours per automatic pass), and Insights will reflect only retained entries. Automatic cleanup relies on your system clock, so make sure your date and time are accurate. This cannot be undone.</p>
         <p class="retention-preview" data-history-retention-preview>
           {count} existing {count === 1 ? 'entry' : 'entries'} older than {HISTORY_RETENTION_LABELS[retentionDraft]} will be deleted now.
         </p>
@@ -856,10 +888,10 @@
           >
             {#if retentionSaving}
               Applying…
-            {:else if (retentionPreview?.expiredCount ?? 0) > 0}
-              Delete {retentionPreview!.expiredCount} &amp; enable
+            {:else if count > 0}
+              {isEnabling ? `Delete ${count} & enable` : `Delete ${count} & apply`}
             {:else}
-              Confirm &amp; enable
+              {isEnabling ? 'Confirm & enable' : 'Confirm & apply'}
             {/if}
           </button>
         </div>
@@ -956,6 +988,8 @@
   .retention-option-description { color: var(--fg3); font-size: 10.5px; line-height: 1.45; }
   .retention-preview { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line2); color: var(--fg); font-size: 11.5px; line-height: 1.5; }
   .retention-note { padding: 7px 0; border-bottom: 1px solid var(--line); color: var(--fg3); font-size: 11px; line-height: 1.5; }
+  .retention-paused { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 14px; color: var(--fg2); }
+  .retention-paused button { flex: none; font-size: 11px; text-decoration: underline; text-underline-offset: 3px; }
   @media (max-width: 520px) {
     .history-view { padding-right: 0; padding-left: 0; }
     .filter-control-row { gap: 10px; }

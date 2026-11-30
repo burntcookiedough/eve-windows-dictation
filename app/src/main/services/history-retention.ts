@@ -3,6 +3,7 @@ import {
   getRetentionCutoffTimestamp,
   isHistoryRetention,
   isHistoryRetentionSetRequest,
+  isRetentionLengthening,
   requiresRetentionConfirmation,
 } from '../../shared/history-retention.js';
 import {
@@ -119,7 +120,7 @@ export function validateSettingUpdate(
 
 export function previewHistoryRetentionSetting(
   store: Pick<HistoryRetentionStore, 'getRetention'>,
-  historyService: Pick<HistoryRetentionServicePort, 'previewRetention'>,
+  historyService: Pick<HistoryRetentionServicePort, 'previewRetention' | 'getRetentionStatus'>,
   tokenGate: HistoryRetentionConfirmationGate,
   retention: HistoryRetention,
   now = Date.now(),
@@ -127,8 +128,10 @@ export function previewHistoryRetentionSetting(
   if (!isHistoryRetention(retention)) {
     throw new TypeError('Invalid history retention');
   }
+  const current = store.getRetention();
+  const status = historyService.getRetentionStatus(current, now);
   const preview = historyService.previewRetention(retention, now);
-  if (requiresRetentionConfirmation(store.getRetention(), retention)) {
+  if (requiresRetentionConfirmation(current, retention, status.paused)) {
     return {
       ...preview,
       confirmationToken: tokenGate.issue(retention, preview.cutoffTimestamp, now),
@@ -139,12 +142,14 @@ export function previewHistoryRetentionSetting(
 
 /**
  * Validate a main-process confirmation token bound to the previewed cutoff
- * when enabling or tightening retention, delete only entries <= that previewed
- * cutoff, and persist the setting only after cleanup succeeds.
+ * when enabling, shortening, or re-confirming paused retention; delete only
+ * entries <= that previewed cutoff; and persist the setting only after cleanup
+ * succeeds. Lengthening (e.g. 7d -> 30d) never deletes anything or overwrites
+ * `lastAutoCutoff`.
  */
 export function applyHistoryRetentionSetting(
   store: HistoryRetentionStore,
-  historyService: Pick<HistoryRetentionServicePort, 'pruneExpiredEntries' | 'clearAutoRetentionState'> | null,
+  historyService: Pick<HistoryRetentionServicePort, 'pruneExpiredEntries' | 'clearAutoRetentionState' | 'getRetentionStatus'> | null,
   tokenGate: HistoryRetentionConfirmationGate,
   request: HistoryRetentionSetRequest,
   now = Date.now(),
@@ -154,48 +159,78 @@ export function applyHistoryRetentionSetting(
   }
 
   const current = store.getRetention();
-  const needsConfirmation = requiresRetentionConfirmation(current, request.retention);
+  const currentStatus = historyService?.getRetentionStatus(current, now) ?? null;
+  const isPaused = currentStatus?.paused ?? false;
+  const needsConfirmation = requiresRetentionConfirmation(current, request.retention, isPaused);
 
   if (needsConfirmation && !historyService) {
     throw new Error('History service is unavailable; try again.');
   }
 
-  let confirmedCutoff: number | null = null;
-  if (needsConfirmation) {
-    const verification = tokenGate.verify(request.confirmationToken, request.retention, now);
-    if (!verification.valid) {
-      throw new Error('Explicit confirmation with a valid preview token is required to enable History retention');
-    }
-    confirmedCutoff = verification.cutoffTimestamp;
-  }
-
-  const cutoffToApply = needsConfirmation
-    ? confirmedCutoff
-    : getRetentionCutoffTimestamp(request.retention, now);
-
-  const pruned: HistoryRetentionPruneResult =
-    request.retention !== 'forever' && historyService
-      ? historyService.pruneExpiredEntries(request.retention, now, {
-          automatic: false,
-          cutoffTimestamp: cutoffToApply,
-        })
-      : {
-          retention: request.retention,
-          deletedCount: 0,
-          deletedIds: [],
-          effectiveCutoff: null,
-          targetCutoff: null,
-          catchingUp: false,
-          ...(request.retention === 'forever' ? { skippedReason: 'retention_forever' as const } : {}),
-        };
-
   if (request.retention === 'forever') {
     historyService?.clearAutoRetentionState();
+    store.setRetention('forever');
+    return {
+      settings: store.getSettings(),
+      pruned: {
+        retention: 'forever',
+        deletedCount: 0,
+        deletedIds: [],
+        effectiveCutoff: null,
+        targetCutoff: null,
+        catchingUp: false,
+        paused: false,
+        skippedReason: 'retention_forever',
+      },
+    };
   }
 
-  if (needsConfirmation) {
-    tokenGate.consume(request.confirmationToken, request.retention, now);
+  if (isRetentionLengthening(current, request.retention)) {
+    // Lengthening can never expire anything new; keep existing lastAutoCutoff and skip pruning.
+    store.setRetention(request.retention);
+    return {
+      settings: store.getSettings(),
+      pruned: {
+        retention: request.retention,
+        deletedCount: 0,
+        deletedIds: [],
+        effectiveCutoff: currentStatus?.lastAutoCutoff ?? null,
+        targetCutoff: getRetentionCutoffTimestamp(request.retention, now),
+        catchingUp: false,
+        paused: currentStatus?.paused ?? false,
+        ...(currentStatus?.pauseReason ? { pauseReason: currentStatus.pauseReason } : {}),
+        skippedReason: 'lengthened',
+      },
+    };
   }
+
+  if (!needsConfirmation) {
+    return {
+      settings: store.getSettings(),
+      pruned: {
+        retention: request.retention,
+        deletedCount: 0,
+        deletedIds: [],
+        effectiveCutoff: currentStatus?.lastAutoCutoff ?? null,
+        targetCutoff: getRetentionCutoffTimestamp(request.retention, now),
+        catchingUp: currentStatus?.catchingUp ?? false,
+        paused: currentStatus?.paused ?? false,
+        ...(currentStatus?.pauseReason ? { pauseReason: currentStatus.pauseReason } : {}),
+      },
+    };
+  }
+
+  const verification = tokenGate.verify(request.confirmationToken, request.retention, now);
+  if (!verification.valid) {
+    throw new Error('Explicit confirmation with a valid preview token is required to enable History retention');
+  }
+
+  const pruned = historyService!.pruneExpiredEntries(request.retention, now, {
+    automatic: false,
+    cutoffTimestamp: verification.cutoffTimestamp,
+  });
+
+  tokenGate.consume(request.confirmationToken, request.retention, now);
   store.setRetention(request.retention);
 
   return {
@@ -229,7 +264,14 @@ export function createHistoryRetentionIpcHandlers(
       const retention = deps.getRetention();
       const historyService = deps.getHistoryService();
       if (!historyService) {
-        return { retention, lastAutoCutoff: null, catchingUp: false };
+        return {
+          retention,
+          lastAutoCutoff: null,
+          lastAutoRunAt: null,
+          catchingUp: false,
+          paused: retention !== 'forever',
+          ...(retention !== 'forever' ? { pauseReason: 'missing_cutoff' as const } : {}),
+        };
       }
       return historyService.getRetentionStatus(retention, now);
     },
@@ -242,7 +284,13 @@ export function createHistoryRetentionIpcHandlers(
       const result = applyHistoryRetentionSetting(deps, historyService, tokenGate, request, now);
       const status = historyService
         ? historyService.getRetentionStatus(result.settings.historyRetention, now)
-        : { retention: result.settings.historyRetention, lastAutoCutoff: null, catchingUp: false };
+        : {
+            retention: result.settings.historyRetention,
+            lastAutoCutoff: null,
+            lastAutoRunAt: null,
+            catchingUp: false,
+            paused: false,
+          };
       deps.onUpdated?.(result.settings, status);
       return result;
     },
