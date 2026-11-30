@@ -324,10 +324,20 @@ function blockedGitHubOperation(words, cwd, context, changedBefore) {
     return 'GitHub CLI aliases can hide release changes. Run the full gh command instead.';
   }
   if (args[top] === 'api') return blockedGitHubApi(words, top, context);
+  // `gh repo set-default` changes which repository later gh commands target.
+  if (args[top] === 'repo' && args[subcommand] === 'set-default'
+    && !args.slice(subcommand + 1).some((arg) => ['-v', '--view'].includes(arg))) {
+    context.configChanged = true;
+  }
   if (args[top] !== 'release') return;
   const operation = args[subcommand];
   if (!['create', 'new', 'upload', 'delete', 'delete-asset', 'edit'].includes(operation)) return;
   if (context.environment) return environmentMessage;
+  // A remote or default-repository change earlier in the same command can redirect
+  // the release command to another repository.
+  if (context.configChanged) {
+    return 'Run release commands as their own command after changing Git config, remotes, or the gh default repository.';
+  }
   // Release commands always target the repository of the current checkout, so they take
   // no global flags such as --repo or -R before the subcommand.
   if (!isPlainReleaseCommand(words, context, changedBefore) || top !== 0 || subcommand !== 1

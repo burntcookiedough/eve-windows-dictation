@@ -606,6 +606,16 @@ test('allows replacing only a release description from a notes file', () => {
   expectBlocked([
     'GH_REPO=someone/else gh release edit v1.2.3 --notes-file notes.md',
   ], environmentBlocked);
+  expectBlocked([
+    'git remote set-url origin https://github.com/example/other.git; gh release edit v1.2.3 --notes-file notes.md',
+    'git config remote.origin.url https://github.com/example/other.git && gh release edit v1.2.3 --notes-file notes.md',
+    'gh repo set-default example/other; gh release edit v1.2.3 --notes-file notes.md',
+    'gh repo set-default example/other; gh release create v1.2.3 --draft --verify-tag',
+  ], /after changing Git config, remotes, or the gh default repository/);
+  expectAllowed([
+    'gh repo set-default --view; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote -v; gh release edit v1.2.3 --notes-file notes.md',
+  ]);
 });
 
 test('blocks GitHub API release mutations and aliases', () => {
