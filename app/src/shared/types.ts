@@ -279,6 +279,57 @@ export interface HistoryExportResult {
   missingCount: number;
 }
 
+export type HistoryRetention = 'forever' | '90d' | '30d' | '7d';
+
+export const HISTORY_RETENTION_OPTIONS: readonly HistoryRetention[] = ['forever', '90d', '30d', '7d'];
+
+export interface HistoryRetentionDryRun {
+  retention: HistoryRetention;
+  cutoffTimestamp: number | null;
+  expiredCount: number;
+  confirmationToken?: string;
+}
+
+export type HistoryRetentionPauseReason = 'missing_cutoff' | 'clock_jump';
+
+export interface HistoryRetentionStatus {
+  retention: HistoryRetention;
+  lastAutoCutoff: number | null;
+  lastAutoRunAt: number | null;
+  catchingUp: boolean;
+  paused: boolean;
+  pauseReason?: HistoryRetentionPauseReason;
+}
+
+export interface HistoryRetentionPruneResult {
+  retention: HistoryRetention;
+  deletedCount: number;
+  deletedIds: string[];
+  effectiveCutoff: number | null;
+  targetCutoff: number | null;
+  catchingUp: boolean;
+  paused: boolean;
+  pauseReason?: HistoryRetentionPauseReason;
+  skippedReason?:
+    | 'retention_forever'
+    | 'invalid_clock'
+    | 'lengthened'
+    | 'missing_last_auto_cutoff'
+    | 'paused_needs_confirmation'
+    | 'cooldown_active'
+    | 'cooldown_future_clock';
+}
+
+export interface HistoryRetentionSetRequest {
+  retention: HistoryRetention;
+  confirmationToken?: string;
+}
+
+export interface HistoryRetentionSetResult {
+  settings: Settings;
+  pruned: HistoryRetentionPruneResult;
+}
+
 export interface InsightSourceEntry {
   id: string;
   timestamp: number;
@@ -419,6 +470,8 @@ export interface Settings {
   // Recognition vocabulary hints
   hotwordsEnabled: boolean;
   hotwordsCsl: string;
+  // History retention
+  historyRetention: HistoryRetention;
 }
 
 // Server settings types (fetched from server REST API)
@@ -562,4 +615,6 @@ export const DEFAULT_SETTINGS: Settings = {
   // Recognition vocabulary hints
   hotwordsEnabled: false,
   hotwordsCsl: '',
+  // History retention
+  historyRetention: 'forever',
 };

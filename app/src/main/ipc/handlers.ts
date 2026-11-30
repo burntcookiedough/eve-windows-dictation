@@ -11,10 +11,14 @@ import { copyToClipboard } from '../services/clipboard.js';
 import { formatDiagnosticsReport } from '../services/diagnostics-report.js';
 import type { HistoryService } from '../services/history.js';
 import { exportHistoryToFile } from '../services/history-export.js';
+import {
+  createHistoryRetentionIpcHandlers,
+  validateSettingUpdate,
+} from '../services/history-retention.js';
 import type { ServerManager } from '../services/server-manager.js';
 import type { GpuPackManager } from '../services/gpu-pack-manager.js';
 import type { ReleaseUpdateChecker } from '../services/release-check.js';
-import { getSettings, updateSetting } from '../services/settings.js';
+import { getSetting, getSettings, updateSetting } from '../services/settings.js';
 import { applyMainWindowAppearance } from '../windows/main.js';
 import {
   getServerSettings,
@@ -35,6 +39,20 @@ const log = createLogger('IpcHandlers');
 let historyServiceRef: HistoryService | null = null;
 let serverManagerRef: ServerManager | null = null;
 let gpuPackManagerRef: GpuPackManager | null = null;
+const retentionIpcHandlers = createHistoryRetentionIpcHandlers({
+  getRetention: () => getSetting('historyRetention'),
+  setRetention: (retention) => updateSetting('historyRetention', retention),
+  getSettings,
+  getHistoryService: () => historyServiceRef,
+  onUpdated: (settings, status) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send(IPC_CHANNELS.SETTINGS_CHANGED, settings);
+        window.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_STATUS, status);
+      }
+    }
+  },
+});
 let releaseCheckerRef: ReleaseUpdateChecker | null = null;
 let unsubscribeReleaseNotice: (() => void) | null = null;
 
@@ -142,6 +160,7 @@ export function setupIpcHandlers(
       if (key === 'appearance' && value !== 'dark' && value !== 'light') {
         throw new TypeError('Invalid appearance');
       }
+      validateSettingUpdate(key, value, () => getSetting('historyRetention'));
       if (key === 'checkForUpdates') {
         if (typeof value !== 'boolean') {
           throw new TypeError('Invalid checkForUpdates');
@@ -159,6 +178,15 @@ export function setupIpcHandlers(
       }
 
       updateSetting(key, value);
+      if (key === 'historyRetention' && value === 'forever') {
+        try {
+          historyServiceRef?.clearAutoRetentionState();
+        } catch (error) {
+          log.warn('Could not clear History auto-retention metadata after disabling', {
+            error: error as Error,
+          });
+        }
+      }
       if (key === 'checkForUpdates') {
         if (value === true) {
           void releaseCheckerRef?.checkOnLaunch().catch(() => {});
@@ -289,6 +317,18 @@ export function setupIpcHandlers(
       throw new Error('History service is unavailable; try again.');
     }
     return historyServiceRef.deleteMany(ids);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.HISTORY_RETENTION_PREVIEW, (_event, retention: unknown) => {
+    return retentionIpcHandlers.preview(retention);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.HISTORY_RETENTION_STATUS, () => {
+    return retentionIpcHandlers.status();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.HISTORY_RETENTION_SET, (_event, request: unknown) => {
+    return retentionIpcHandlers.set(request);
   });
 
   ipcMain.handle(IPC_CHANNELS.INSIGHTS_GET, (_event, range: unknown) => {

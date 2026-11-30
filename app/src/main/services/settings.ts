@@ -1,9 +1,11 @@
 import Store from 'electron-store';
+import { isHistoryRetention } from '../../shared/history-retention.js';
 import {
   DEFAULT_SETTINGS,
   DELIVERY_MODES,
   deliveryPastes,
   type DeliveryMode,
+  type HistoryRetention,
   type Hotkey,
   type Settings,
   type WindowBounds,
@@ -45,6 +47,10 @@ applyLegacySettingsMigration(store as unknown as MigratableSettingsStore, stored
 
 function storedDelivery(value: unknown): DeliveryMode {
   return DELIVERY_MODES.includes(value as DeliveryMode) ? value as DeliveryMode : DEFAULT_SETTINGS.delivery;
+}
+
+function storedHistoryRetention(value: unknown): HistoryRetention {
+  return isHistoryRetention(value) ? value : DEFAULT_SETTINGS.historyRetention;
 }
 
 // Keep the hotkey path independent of settings-file reads before foreground capture.
@@ -104,12 +110,16 @@ export function getSettings(): Settings {
     checkForUpdates: store.get('checkForUpdates') !== false,
     hotwordsEnabled: store.get('hotwordsEnabled'),
     hotwordsCsl: store.get('hotwordsCsl'),
+    historyRetention: storedHistoryRetention(store.get('historyRetention')),
   };
 }
 
 export function getSetting<K extends keyof Settings>(key: K): Settings[K] {
   if (key === 'hotkey' || key === 'longHotkey') {
     return getStoredHotkey(key) as Settings[K];
+  }
+  if (key === 'historyRetention') {
+    return storedHistoryRetention(store.get(key)) as Settings[K];
   }
   return store.get(key);
 }
