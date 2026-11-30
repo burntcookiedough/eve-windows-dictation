@@ -91,6 +91,8 @@ describe('derivePillView', () => {
     ['success', 'saved', 'Saved to History', false],
     ['notice', 'copied_not_pasted', 'Copied, not pasted', true],
     ['notice', 'saved_not_pasted', 'Saved to History, not pasted', true],
+    ['notice', 'admin_copied', 'Admin app: copied, not pasted', true],
+    ['notice', 'admin_saved', 'Admin app: saved to History', true],
     ['notice', 'paste_skipped', 'Paste skipped', true],
     ['error', 'failed', 'Delivery failed', true],
     ['error', 'history_failed', 'History save failed', true],
