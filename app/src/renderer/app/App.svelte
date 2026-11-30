@@ -3,6 +3,7 @@
   import TitleBar from './components/TitleBar.svelte';
   import Toasts from './components/Toasts.svelte';
   import ModelProgressBanner from './components/ModelProgressBanner.svelte';
+  import ReleaseUpdateNotice from './components/ReleaseUpdateNotice.svelte';
   import LaunchIntro from './components/LaunchIntro.svelte';
   import HistoryView from './views/HistoryView.svelte';
   import InsightsView from './views/InsightsView.svelte';
@@ -12,6 +13,8 @@
   import { disposeServerStatus, initializeServerStatus, serverStatusState } from './server-status';
   import { initializeRecordingRendererState } from './recording-renderer-state';
   import { hasVisibleNavigationBlocker } from './navigation-shortcuts';
+  import { toast } from '$lib/toast.svelte';
+  import type { ReleaseUpdateNotice as ReleaseNotice } from '$shared/release-update';
   import { markLaunchIntroSeen, shouldShowLaunchIntro } from './launch-intro';
   import type { Settings } from '$shared/types';
 
@@ -27,6 +30,8 @@
   });
   let testVisited = $state(false);
   let appearance = $state<Settings['appearance']>('dark');
+  let releaseNotice = $state<ReleaseNotice | null>(null);
+  let releaseNoticeRevision = 0;
   let introVisible = $state(shouldShowLaunchIntro());
   let introReplayed = $state(false);
   let introGeneration = $state(0);
@@ -67,6 +72,22 @@
     introReplayed = true;
     introGeneration += 1;
     introVisible = true;
+  }
+
+  function openReleasePage(url: string): void {
+    void window.murmurMain.openReleasePage?.(url).catch(() => {});
+  }
+
+  function dismissReleaseNotice(version: string): void {
+    const previousNotice = releaseNotice;
+    const revision = ++releaseNoticeRevision;
+    releaseNotice = null;
+    void window.murmurMain.dismissReleaseUpdate?.(version).catch(() => {
+      if (releaseNoticeRevision === revision) {
+        releaseNotice = previousNotice;
+      }
+      toast('Eve could not dismiss the update notice', 'error');
+    });
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {
@@ -113,6 +134,10 @@
       settingsRevision += 1;
       appearance = settings.appearance;
     });
+    const stopReleaseNotice = window.murmurMain.onReleaseUpdateNotice?.((notice) => {
+      releaseNoticeRevision += 1;
+      releaseNotice = notice;
+    }) ?? (() => {});
     const resizeObserver = new ResizeObserver(updateIndicator);
     if (navElement) resizeObserver.observe(navElement);
     window.addEventListener('resize', updateIndicator);
@@ -124,10 +149,16 @@
     }).catch(() => {
       // Dark mode is the persisted default when settings cannot be read.
     });
+    void window.murmurMain.getReleaseUpdateNotice?.().then((notice) => {
+      if (releaseNoticeRevision === 0) releaseNotice = notice;
+    }).catch(() => {
+      // Release update checks fail silently.
+    });
 
     return () => {
       stopRecording();
       stopSettings();
+      stopReleaseNotice();
       disposeServerStatus();
       resizeObserver.disconnect();
       window.removeEventListener('resize', updateIndicator);
@@ -143,6 +174,12 @@
     <ModelProgressBanner
       visible={activeView === 'history' || activeView === 'insights'}
       onNavigate={() => selectView('settings')}
+    />
+    <ReleaseUpdateNotice
+      notice={releaseNotice}
+      visible={!introVisible}
+      onOpenRelease={openReleasePage}
+      onDismiss={dismissReleaseNotice}
     />
     <p class="sr-only" aria-live="polite" aria-atomic="true">{serverSnapshot.announcement}</p>
 

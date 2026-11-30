@@ -632,9 +632,17 @@
     }
   });
 
-  function updateSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+  async function updateSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+    const previous = settings[key];
     settings[key] = value;
-    window.murmurMain.updateSetting(key, value);
+    try {
+      await window.murmurMain.updateSetting(key, value);
+    } catch {
+      if (settings[key] === value) {
+        settings[key] = previous;
+      }
+      toast('Eve could not save that setting', 'error');
+    }
   }
 
   async function updateLaunchOnBoot(enabled: boolean) {
@@ -1215,6 +1223,24 @@
             <button type="button" class="settings-segment" class:selected={settings.appearance === 'light'} aria-pressed={settings.appearance === 'light'} onclick={() => updateSetting('appearance', 'light')}>light</button>
           </div>
         </SettingsRow>
+        <SettingsGroup
+          title="Advanced"
+          id="app-advanced-heading"
+          variant="content"
+          collapsible
+          summary={settings.checkForUpdates ? 'Daily update check on' : 'Daily update check off'}
+        >
+          <SettingsRow
+            label="Check for updates"
+            description="Check GitHub Releases once a day for new Eve versions. GitHub sees your IP address and that Eve is running; no other identifiers or telemetry are sent."
+          >
+            <Toggle
+              enabled={settings.checkForUpdates}
+              onchange={(value) => updateSetting('checkForUpdates', value)}
+              label="Check for updates"
+            />
+          </SettingsRow>
+        </SettingsGroup>
       </SettingsSection>
 
       <footer data-settings-about class="settings-footer" data-r style="--r: 5">

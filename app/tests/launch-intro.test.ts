@@ -231,7 +231,10 @@ beforeAll(async () => {
     `export default function StubComponent(payload) {
       if (payload?.out !== undefined) return;
       return '';
-    }\n`,
+    }
+    export const toastState = { toasts: [], add() {}, remove() {} };
+    export function toast() {}
+    `,
   );
   const stubComponentUrl = pathToFileURL(stubComponentPath).href;
   const noopModulePath = join(probeDir, 'noop-module.mjs');
