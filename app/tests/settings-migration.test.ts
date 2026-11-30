@@ -99,4 +99,40 @@ describe('legacy settings migration', () => {
 
     expect(interrupted.store).toEqual(target.store);
   });
+
+  test.each([
+    { appendPeriod: false, spokenLineBreaks: false, holdToTalk: false }, // The simulated acceptance seed.
+    { appendPeriod: false }, // No key the migration writes last.
+  ])('keeps explicit values in a hand-written profile with no legacy keys: %j', (seed) => {
+    const target = memoryStore(seed);
+
+    applyLegacySettingsMigration(target);
+
+    expect(current(target)).toEqual(seed);
+    expect(target.store[LEGACY_SNAPSHOT_KEY]).toEqual({ dictationMode: { dictationMode: 'clean_prompt' } });
+  });
+
+  test.each([
+    ['missing', undefined],
+    ['corrupted', 'not a snapshot'],
+  ])('a %s snapshot does not clobber values already migrated', (_label, snapshot) => {
+    const target = memoryStore({ dictationMode: 'clean_prompt', appendPeriod: false, spokenLineBreaks: true });
+    if (snapshot !== undefined) target.store[LEGACY_SNAPSHOT_KEY] = snapshot;
+
+    applyLegacySettingsMigration(target);
+    const repaired = structuredClone(target.store);
+    applyLegacySettingsMigration(target);
+
+    expect(current(target)).toEqual({ dictationMode: 'clean_prompt', appendPeriod: false, spokenLineBreaks: true });
+    expect(target.store).toEqual(repaired);
+  });
+
+  test('migrates from the file as found, not from merged defaults', () => {
+    const found = { dictationMode: 'command', appendPeriod: false };
+    const target = memoryStore({ ...found, spokenLineBreaks: false }); // Defaults merged in on open.
+
+    applyLegacySettingsMigration(target, found);
+
+    expect(target.store.spokenLineBreaks).toBe(true);
+  });
 });

@@ -7,6 +7,10 @@ const internalStore = new Store<{ mainWindowBounds?: WindowBounds }>({
   name: 'internal',
 });
 
+// Read the file as found before defaults are merged in (and written back), so the
+// migration can tell keys the user saved from defaults.
+const storedBeforeDefaults = { ...new Store<Record<string, unknown>>({ name: 'settings' }).store };
+
 const store = new Store<Settings>({
   name: 'settings',
   defaults: DEFAULT_SETTINGS,
@@ -23,7 +27,7 @@ const store = new Store<Settings>({
 });
 
 // Translate settings saved by earlier builds before anything reads them.
-applyLegacySettingsMigration(store as unknown as MigratableSettingsStore);
+applyLegacySettingsMigration(store as unknown as MigratableSettingsStore, storedBeforeDefaults);
 
 // Keep the hotkey path independent of settings-file reads before foreground capture.
 export let autoPasteEnabled = store.get('autoPaste');
