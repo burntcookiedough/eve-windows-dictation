@@ -465,9 +465,12 @@ Eve restores the user's clipboard only with positive proof that the clipboard
 still holds exactly Eve's own write. The read-back proves ownership only when
 it finds the dictation's text as plain text alone, with no other format, and
 the sequence read just before and just after it is unchanged. The restore must
-then read content that matches it, after all waits. When the sequence can be
-read, it must match both before and after that content read, so an identical
-copy made during the read's retries is never replaced. A read-back that fails,
+then read content that matches it, after all waits. When the post-write
+sequence is known, the restore also reads the sequence again after that content
+read. It restores only if this read answers and still matches, so a copy made
+during or after the content read is never replaced. If this read fails, the
+restore is skipped and logged, leaving the dictation on the clipboard and in
+History. A read-back that fails,
 for any reason, schedules no restore: the dictation stays on the clipboard,
 and Eve logs that the restore was skipped. A restore whose content read stays
 blocked also leaves the clipboard alone. The next dictation keeps a pending
@@ -494,12 +497,12 @@ A successful dictation write can still be restored after cancellation or
 foreground refusal. When the post-write sequence was known, the delayed restore
 reads the sequence again, retrying once within its 1-second read window if that
 read is unavailable, and then reads the clipboard content with its own
-1-second budget. It requires
-matching text, formats, and payload hashes, and a matching sequence when one
-can be read. If the sequence stays unknown, the content signature is the only
-guard. It can replace a user copy only when that copy is identical to the
-dictation in every format, and History also holds that text. Refusing to
-restore instead would leave the dictation over the user's clipboard.
+1-second budget. It requires matching text, formats, and payload hashes, and a
+matching sequence after the content read, as described above. When the
+post-write sequence was never known, the content signature is the only guard.
+It can replace a user copy only when that copy is identical to the dictation in
+every format, and History also holds that text. Refusing to restore instead
+would leave the dictation over the user's clipboard.
 Electron does not provide a compare-and-swap for the final check and write.
 
 The paste goes only to the window that was foreground at the hotkey keydown,

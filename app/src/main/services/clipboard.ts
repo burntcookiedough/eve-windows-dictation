@@ -452,11 +452,18 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
       });
       if (!currentSnapshot || activePasteSequence !== sequence) return;
       if (currentSnapshot.signature !== sequence.ownedSignature) return;
-      // An identical copy made during the content read's retries moves the
-      // sequence, so check it again after the read that matched.
+      // A copy made during or after the content read moves the sequence, so a
+      // known sequence must still match after the read that matched. If that
+      // read fails, only it could have caught such a copy, so the dictation
+      // stays on the clipboard (History holds it too).
       if (ownedSequence !== null) {
-        const sequenceAfter = await pasteHelper.clipboardSequence(Date.now() + SEQUENCE_READ_MARGIN_MS).catch(() => null);
-        if (isClipboardSequence(sequenceAfter) && sequenceAfter !== ownedSequence) return;
+        const sequenceAfter = await pasteHelper.clipboardSequence(Date.now() + RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS)
+          .catch(() => null);
+        if (!isClipboardSequence(sequenceAfter)) {
+          log.warn('Clipboard restore skipped: the clipboard sequence could not be read again');
+          return;
+        }
+        if (sequenceAfter !== ownedSequence) return;
       }
       if (activePasteSequence !== sequence) return;
       // Tradeoff: with no readable sequence, the signature is the only guard. It

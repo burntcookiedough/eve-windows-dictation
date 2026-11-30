@@ -2487,14 +2487,15 @@ describe('persistent paste helper', () => {
     expect(paste.kill).not.toHaveBeenCalled();
   });
 
-  test('a restore whose sequence reply takes 1.2 s still restores by content', async () => {
+  test('a restore whose first sequence replies take 1.2 s still restores once its final check matches', async () => {
     sequenceRead.mockRestore();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     let reads = 0;
     await readyPasteHelper((request, helper) => {
       if (request.type === 'sequence') {
-        // Two baseline reads and the two around the read-back are fast; the restore reads are slow.
-        const delayMs = ++reads > 4 ? 1200 : 0;
+        // Two baseline reads and the two around the read-back are fast; the restore's
+        // first read and its retry are slow, and its check after the content read is fast.
+        const delayMs = ++reads > 4 && reads < 7 ? 1200 : 0;
         setTimeout(() => helper.reply(request, 'sequence', { sequence: clipboardSequence }), delayMs);
       } else if (request.type === 'paste') helper.reply(request, 'prepared');
       else if (request.type === 'commit') helper.reply(request, 'pasted');
@@ -2653,7 +2654,7 @@ describe('persistent paste helper', () => {
     expect(clipboardText).toBe(syntheticFinal.text);
   });
 
-  test('a slow content read still restores after slow sequence reads use up their budget', async () => {
+  test('a slow content read is not restored when no sequence read after it answers', async () => {
     sequenceRead.mockRestore();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     let reads = 0;
@@ -2672,10 +2673,12 @@ describe('persistent paste helper', () => {
       else if (request.type === 'commit') helper.reply(request, 'pasted');
     });
     expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
-    await Bun.sleep(2800);
-    // Two restore reads, then the unanswered check after the content read.
+    await Bun.sleep(3200);
+    // Two restore reads, then the unanswered check after the content read. A
+    // copy made after the content read could only show in that check, so the
+    // dictation stays on the clipboard.
     expect(reads).toBe(7);
-    expect(clipboardText).toBe('Synthetic baseline');
+    expect(clipboardText).toBe('Synthetic dictation');
   });
 
   for (const frame of ['late handle', 'expired'] as const) {
@@ -3672,6 +3675,27 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'pasted' });
     await settleRestore();
+    expect(clipboardWrites).toEqual(['Synthetic dictation']);
+  });
+
+  // CodeRabbit: with a known sequence, the check after the content read is the
+  // only guard against a copy made after it, so an unreadable check skips.
+  test('a different copy made after the restore\'s content read survives when the final sequence read fails', async () => {
+    const read = clipboardRead.getMockImplementation()!;
+    let reads = 0;
+    clipboardRead.mockImplementation(async () => {
+      const result = await read();
+      if (++reads === 5) {
+        setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Other synthetic copy' })], 'Other synthetic copy');
+        sequenceRead.mockResolvedValue(null);
+      }
+      return result;
+    });
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValue(78);
+
+    expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'pasted' });
+    await settleRestore();
+    expect(clipboardText).toBe('Other synthetic copy');
     expect(clipboardWrites).toEqual(['Synthetic dictation']);
   });
 
