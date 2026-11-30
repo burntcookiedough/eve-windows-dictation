@@ -169,4 +169,48 @@ describe('migration bookkeeping', () => {
 
     expect(current(target)).toMatchObject({ appendPeriod: true, spokenLineBreaks: false, delivery: 'paste_keep_clipboard' });
   });
+
+  test.each([
+    // The simulated acceptance seed: current keys only.
+    { appendPeriod: false, spokenLineBreaks: false, delivery: 'copy_only', holdToTalk: false },
+    { appendPeriod: false }, // No key the migration writes last.
+    { delivery: 'paste_leave_text' },
+  ])('keeps explicit values in a hand-written profile with no legacy keys: %j', (seed) => {
+    const target = memoryStore(seed);
+
+    applyLegacySettingsMigration(target);
+
+    expect(current(target)).toEqual(seed);
+    expect(target.store[LEGACY_SNAPSHOT_KEY]).toEqual({
+      dictationMode: { dictationMode: 'clean_prompt' },
+      delivery: { autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true },
+    });
+  });
+
+  test.each([
+    ['missing', undefined],
+    ['corrupted', 'not a snapshot'],
+  ])('a %s snapshot does not clobber values already migrated', (_label, snapshot) => {
+    const migrated = {
+      ...BETA2_DEFAULTS, appendPeriod: false, spokenLineBreaks: true, delivery: 'copy_only',
+    };
+    const target = memoryStore(migrated);
+    if (snapshot !== undefined) target.store[LEGACY_SNAPSHOT_KEY] = snapshot;
+
+    applyLegacySettingsMigration(target);
+    const repaired = structuredClone(target.store);
+    applyLegacySettingsMigration(target);
+
+    expect(current(target)).toEqual(migrated);
+    expect(target.store).toEqual(repaired);
+  });
+
+  test('migrates from the file as found, not from merged defaults', () => {
+    const found = { dictationMode: 'command', autoPaste: false, autoCopy: false };
+    const target = memoryStore({ ...found, spokenLineBreaks: false, delivery: 'paste_keep_clipboard' }); // Defaults merged in.
+
+    applyLegacySettingsMigration(target, found);
+
+    expect(target.store).toMatchObject({ spokenLineBreaks: true, delivery: 'history_only' });
+  });
 });

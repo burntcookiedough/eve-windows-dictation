@@ -15,6 +15,10 @@ const internalStore = new Store<{ mainWindowBounds?: WindowBounds }>({
   name: 'internal',
 });
 
+// Read the file as found before defaults are merged in (and written back), so the
+// migration can tell keys the user saved from defaults.
+const storedBeforeDefaults = { ...new Store<Record<string, unknown>>({ name: 'settings' }).store };
+
 const store = new Store<Settings>({
   name: 'settings',
   defaults: DEFAULT_SETTINGS,
@@ -31,7 +35,7 @@ const store = new Store<Settings>({
 });
 
 // Translate settings saved by earlier builds before anything reads them.
-applyLegacySettingsMigration(store as unknown as MigratableSettingsStore);
+applyLegacySettingsMigration(store as unknown as MigratableSettingsStore, storedBeforeDefaults);
 
 function storedDelivery(value: unknown): DeliveryMode {
   return DELIVERY_MODES.includes(value as DeliveryMode) ? value as DeliveryMode : DEFAULT_SETTINGS.delivery;
