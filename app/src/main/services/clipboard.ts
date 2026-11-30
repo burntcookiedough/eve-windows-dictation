@@ -588,6 +588,14 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
           const changedDuringRead = isClipboardBaseline(before) && isClipboardBaseline(after) && before !== after;
           // Ownership needs exactly what Eve wrote: its text, alone.
           const owned = !changedDuringRead && sameText(snapshot.text, text) && holdsOnlyPlainText(snapshot);
+          const rawClipboard = clipboard as unknown as { availableFormats?: () => string[] };
+          log.info('TEMP clipboard write-read formats', {
+            availableFormats: typeof rawClipboard.availableFormats === 'function' ? rawClipboard.availableFormats() : null,
+            itemTypes: snapshot.items.map(item => [...item.types].sort()),
+            holdsOnlyPlainText: holdsOnlyPlainText(snapshot),
+            owned,
+            changedDuringRead,
+          });
           return { snapshot, owned, sequence: isClipboardBaseline(before) ? after : null };
         } catch (error) {
           if (baselineSnapshot) log.warn('Clipboard restore skipped: the dictation could not be read back');
