@@ -250,3 +250,21 @@ $keydown = [uint32]::Parse([Console]::ReadLine())
     user32.close();
   }
 }, 60_000);
+
+test.skipIf(!windows)('the snapshot helper runs one capture before Ready, so the first hotkey is warm', () => {
+  // Report each capture barrier while keeping the real passive hook.
+  const declaration = '  [DllImport("user32.dll")]\n  private static extern void NotifyWinEvent(uint eventType, IntPtr hwnd, int idObject, int idChild);';
+  const source = buildForegroundSnapshotScript().replace(/\r\n/g, '\n');
+  expect(source).toContain(declaration);
+  const script = source.replace(declaration, `  [DllImport("user32.dll", EntryPoint = "NotifyWinEvent")]
+  private static extern void NotifyWinEventNative(uint eventType, IntPtr hwnd, int idObject, int idChild);
+  private static void NotifyWinEvent(uint eventType, IntPtr hwnd, int idObject, int idChild) {
+    Console.Error.WriteLine("EVE_TEST_CAPTURE");
+    NotifyWinEventNative(eventType, hwnd, idObject, idChild);
+  }`);
+  const result = Bun.spawnSync(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64')], { stdin: Buffer.from('{"id":1,"type":"ready"}\n'), windowsHide: true });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(result.stdout.toString().trim())).toEqual({ id: 1, type: 'ready' });
+  expect(result.stderr.toString().match(/EVE_TEST_CAPTURE/g)?.length).toBe(1);
+}, 60_000);

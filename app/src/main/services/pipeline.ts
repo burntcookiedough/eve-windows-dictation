@@ -15,7 +15,9 @@ import type { ForegroundSnapshot } from './paste-helper.js';
 import { createLogger } from '../lib/logger.js';
 
 const log = createLogger('Pipeline');
-const CLIPBOARD_FINALIZATION_TIMEOUT_MS = 5000;
+// Starts when the final arrives. Covers a cold helper start (up to 5.8 s under
+// full CPU load) or a cold one-shot paste (up to 3.2 s) plus the guarded paste.
+const CLIPBOARD_FINALIZATION_TIMEOUT_MS = 10_000;
 
 function computeDateGroup(timestamp: number): string {
   const now = new Date();

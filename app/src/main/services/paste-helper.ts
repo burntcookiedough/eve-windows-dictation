@@ -6,12 +6,20 @@ import { buildForegroundSnapshotScript, buildPersistentPasteScript, PasteAbortCo
 import { foregroundRejections, perfTraceManager, type ForegroundRejection, type ForegroundSnapshotFailure } from './perf-trace.js';
 import type { PasteReadiness } from '../../shared/types.js';
 
-const SNAPSHOT_TIMEOUT_MS = 100;
+// Warm captures take about 1.5 ms and cold ones 44 ms at p99 under full CPU load.
+// The helper still rejects any keydown older than its 2-second limit.
+const FOREGROUND_TIMEOUT_MS = 500;
+// Warm reads take about 1.3 ms and cold ones 14 ms at p99 under full CPU load.
+// Oversubscribed CPUs delayed single replies by up to 1.5 s.
+const SEQUENCE_TIMEOUT_MS = 1500;
+// A read-only request still unanswered this long after it expired means a hung helper.
+const STALE_REPLY_LIMIT_MS = 5000;
 // Leave time for the capture RPC inside the native tracker's 2-second keydown window.
 const SNAPSHOT_WARM_WAIT_MS = 1500;
 const PASTE_TIMEOUT_MS = 5000;
 // How long Ready waits for both helpers before reporting auto-paste degraded.
-const PASTE_READY_WAIT_MS = 10_000;
+// Covers one failed start, its retry delay and a second start under load.
+const PASTE_READY_WAIT_MS = 15_000;
 // A slow process can still come online after the UI reports degraded readiness.
 const HELPER_STARTUP_TIMEOUT_MS = 15_000;
 const WARM_RETRY_DELAYS_MS = [500, 1000];
@@ -48,6 +56,8 @@ interface PendingRequest {
   type: Exclude<RequestType, 'discard'> | 'authorizing';
   timeout: ReturnType<typeof setTimeout>;
   expiresAt: number;
+  // The caller has its answer. A late reply only proves the helper is alive.
+  abandoned?: boolean;
   perfTraceId?: string;
   authorize?: AuthorizePaste;
   resolve: (handle: number | null) => void;
@@ -59,7 +69,6 @@ interface HelperConnection {
   child: ChildProcessByStdio<Writable, Readable, Readable>;
   startedAt: number;
   requests: Map<number, PendingRequest>;
-  lastExpiredForegroundId?: number;
   output: string;
   ready: boolean;
   startupFailed?: boolean;
@@ -173,7 +182,7 @@ export class PersistentPasteHelper {
     const connection = this.connections.snapshot;
     if (this.autoPaste || !connection) return;
     for (const pending of connection.requests.values()) {
-      if (pending.type === 'foreground') return;
+      if (pending.type === 'foreground' && !pending.abandoned) return;
     }
     this.disconnect(connection, 'Auto-paste disabled');
   }
@@ -246,7 +255,7 @@ export class PersistentPasteHelper {
     }
     try {
       // The helper reads requests in order and verifies each original keydown.
-      const response = this.request('snapshot', 'foreground', SNAPSHOT_TIMEOUT_MS, { keydownTick });
+      const response = this.request('snapshot', 'foreground', FOREGROUND_TIMEOUT_MS, { keydownTick });
       if (!this.connections.paste) void this.warmChannel('paste', true).catch(() => {});
       const handle = await response;
       return handle === null ? { reason: 'no_hwnd' } : { handle };
@@ -256,20 +265,28 @@ export class PersistentPasteHelper {
     }
   }
 
-  /** Undefined means ready, a promise means warming, and null means unavailable. */
+  /**
+   * Undefined means ready, a promise means warming, and null means unavailable.
+   * A missing helper, for example between startup retries, starts now so the
+   * caller can wait for it instead of skipping the paste.
+   */
   get pasteWarmup(): Promise<number | null> | null | undefined {
     const connection = this.connections.paste;
     if (connection?.ready) return undefined;
-    return this.autoPaste ? (connection?.warming ?? null) : null;
+    if (!connection) void this.warmChannel('paste', true).catch(() => {});
+    return this.autoPaste ? (this.connections.paste?.warming ?? null) : null;
   }
 
   get pasteConnectionGeneration(): number {
     return this.pasteGeneration;
   }
 
-  async clipboardSequence(): Promise<number | null> {
+  /** Reads the native clipboard sequence, giving up at answerByUnixMs at the latest. */
+  async clipboardSequence(answerByUnixMs = Infinity): Promise<number | null> {
     if (!this.connections.paste?.ready) return null;
-    return this.request('paste', 'sequence', SNAPSHOT_TIMEOUT_MS);
+    const timeoutMs = Math.min(SEQUENCE_TIMEOUT_MS, answerByUnixMs - Date.now());
+    if (!(timeoutMs > 0)) return null;
+    return this.request('paste', 'sequence', timeoutMs);
   }
 
   async paste(
@@ -328,7 +345,7 @@ export class PersistentPasteHelper {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const expiresAt = performance.now() + timeoutMs;
-      const timeout = setTimeout(() => this.timeoutRequest(connection, id), timeoutMs);
+      const timeout = setTimeout(() => this.expireAfterDrain(connection, id), timeoutMs);
       const { perfTraceId, authorize, targetWindowHandle, clipboardSequence, deadlineUnixMs, keydownTick } = fields ?? {};
       connection.requests.set(id, { type, timeout, expiresAt, perfTraceId, authorize, resolve, reject });
       if (perfTraceId) perfTraceManager.mark(perfTraceId, 'pasteHelperRequestSentAt');
@@ -339,18 +356,28 @@ export class PersistentPasteHelper {
     });
   }
 
+  // After the main thread was busy in an I/O callback, Node runs expired timers
+  // before it reads pipes. A zero-delay timer runs only after the next pipe read,
+  // so a reply that is already waiting settles the request first.
+  private expireAfterDrain(connection: HelperConnection, id: number): void {
+    setTimeout(() => this.timeoutRequest(connection, id), 0);
+  }
+
   private timeoutRequest(connection: HelperConnection, id: number): void {
     const pending = connection.requests.get(id);
     if (!pending) return;
-    if (pending.type !== 'foreground' || connection.requests.size === 1) {
-      this.disconnect(connection, 'Paste helper request timed out', true);
+    if (pending.abandoned || (pending.type !== 'foreground' && pending.type !== 'sequence')) {
+      this.disconnect(connection, pending.abandoned ? 'Paste helper stopped answering' : 'Paste helper request timed out', true);
       return;
     }
-    // A late snapshot cannot invalidate a newer request on the same tracker.
-    connection.requests.delete(id);
-    connection.lastExpiredForegroundId = Math.max(connection.lastExpiredForegroundId ?? 0, id);
+    // A late read-only reply changes nothing, so keep the helper and ignore that
+    // reply by its id. The helper is replaced only if it never answers.
+    pending.abandoned = true;
     clearTimeout(pending.timeout);
-    pending.reject(new PasteHelperUnavailableError('Foreground snapshot expired', false, true));
+    pending.timeout = setTimeout(() => this.expireAfterDrain(connection, id), STALE_REPLY_LIMIT_MS);
+    pending.reject(new PasteHelperUnavailableError(
+      pending.type === 'foreground' ? 'Foreground snapshot expired' : 'Clipboard sequence timed out', false, true));
+    if (connection.channel === 'snapshot') this.releaseSnapshot();
   }
 
   private start(channel: HelperChannel): HelperConnection {
@@ -431,13 +458,20 @@ export class PersistentPasteHelper {
     const { id, type, handle, sequence, code, error, reason } = response as Record<string, unknown>;
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return false;
     const pending = connection.requests.get(id);
-    if (!pending) {
-      // The serial snapshot helper can still reply to a request whose timer fired.
-      return connection.channel === 'snapshot' && id <= (connection.lastExpiredForegroundId ?? 0)
-        && (type === 'foreground' || type === 'rejected' || type === 'expired');
+    if (!pending) return false;
+    if (pending.abandoned) {
+      const expected = pending.type === 'sequence' ? type === 'sequence'
+        : pending.type === 'foreground' && (type === 'foreground' || type === 'rejected' || type === 'expired');
+      if (!expected) return false;
+      connection.requests.delete(id);
+      clearTimeout(pending.timeout);
+      if (connection.channel === 'snapshot') this.releaseSnapshot();
+      return true;
     }
 
-    if (performance.now() >= pending.expiresAt) {
+    // Other replies are bounded by the helper itself: captures by their native
+    // deadline and commits by the paste deadline. A prepared paste is not.
+    if (pending.type === 'paste' && performance.now() >= pending.expiresAt) {
       this.timeoutRequest(connection, id);
       return true;
     }

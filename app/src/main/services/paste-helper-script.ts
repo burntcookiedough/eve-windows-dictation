@@ -162,6 +162,12 @@ ${ADD_NATIVE_PASTE_TYPE}
   exit 1
 }
 
+# Run the sequence reply path once before Ready so the first request is warm.
+try {
+  $warm = ConvertFrom-Json -InputObject '{"id":0,"type":"sequence"}'
+  $null = ConvertTo-Json -InputObject @{ id = [long]$warm.id; type = $warm.type; sequence = [NativePaste]::GetClipboardSequenceNumber() } -Compress
+} catch {}
+
 $prepared = @{}
 while ($null -ne ($line = [Console]::ReadLine())) {
   $request = ConvertFrom-Json -InputObject $line
@@ -433,7 +439,7 @@ try {
   exit 1
 }
 
-while ($null -ne ($line = [Console]::ReadLine())) {
+function Get-SnapshotReply($line) {
   $request = ConvertFrom-Json -InputObject $line
   $reply = @{ id = [long]$request.id; type = $request.type }
   switch ($request.type) {
@@ -456,7 +462,18 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     }
     default { throw 'Unknown foreground snapshot request.' }
   }
-  [Console]::WriteLine((ConvertTo-Json -InputObject $reply -Compress))
+  ConvertTo-Json -InputObject $reply -Compress
+}
+
+# Run one capture through the request path before Ready so the first hotkey is
+# warm. Tick 0 names no recent keydown, and the reply is discarded either way.
+try {
+  $deadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 250
+  $null = Get-SnapshotReply ('{"id":0,"type":"foreground","keydownTick":0,"deadlineUnixMs":' + $deadline + '}')
+} catch {}
+
+while ($null -ne ($line = [Console]::ReadLine())) {
+  [Console]::WriteLine((Get-SnapshotReply $line))
 }
 `.trim();
 }

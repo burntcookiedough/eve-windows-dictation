@@ -14,6 +14,7 @@ import { HistoryService } from './services/history.js';
 import { ServerManager } from './services/server-manager.js';
 import { createGpuPackManager, PINNED_GPU_PACK_DESCRIPTOR } from './services/gpu-pack-manager.js';
 import { processFinalTranscription } from './services/pipeline.js';
+import { recordingDelivery } from './services/delivery-status.js';
 import { suspendClipboardPaste } from './services/clipboard.js';
 import { isPasteWarmingUp, pasteHelper, type ForegroundSnapshot } from './services/paste-helper.js';
 import { autoPasteEnabled, deliveryMode, getReleaseCheckState, getSettings, getSetting, onAutoPasteChange, setReleaseCheckState } from './services/settings.js';
@@ -364,15 +365,7 @@ async function startRecording(
     );
 
     perfTraceManager.completeTrace(serviceTraceId);
-    const { delivery } = result;
-    if (delivery.kind === 'skipped_unsafe') {
-      if (delivery.copied) return result.historyFailed ? 'history_failed' : 'copied_not_pasted';
-      if (!result.entryWithGroup) return 'failed';
-      return delivery.reason === 'foreground_changed' || delivery.reason === 'clipboard_sequence_unavailable'
-        ? 'saved' : 'paste_skipped';
-    }
-    if (delivery.kind !== 'failed' && result.historyFailed) return 'history_failed';
-    return delivery.kind;
+    return recordingDelivery(result);
   });
 
   service.onClose(() => {

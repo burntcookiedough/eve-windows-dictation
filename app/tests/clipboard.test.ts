@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
@@ -9,6 +9,7 @@ import { buildPersistentPasteScript, PasteAbortCode } from '../src/main/services
 import type { ClipboardCopyOutcome } from '../src/main/services/clipboard.js';
 import { CaptureSession } from '../src/main/services/capture-session.js';
 import { isPasteWarmingUp } from '../src/main/services/paste-helper.js';
+import { recordingDelivery } from '../src/main/services/delivery-status.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
 import type { TextFrameFinal } from '../src/shared/protocol.js';
 import { DEFAULT_SETTINGS, finalDelivery } from '../src/shared/types.js';
@@ -192,6 +193,14 @@ class FakePasteHelper extends EventEmitter {
   crash() {
     this.emit('close', 1);
   }
+}
+
+// Abandoned read-only requests are replaced after 5 s. Tests shorten only that timer.
+const STALE_LIMIT_IN_TESTS_MS = 60;
+function shortenStaleReplyLimit() {
+  const setRealTimeout = globalThis.setTimeout;
+  return spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number, ...args: unknown[]) =>
+    setRealTimeout(callback, delay === 5000 ? STALE_LIMIT_IN_TESTS_MS : delay, ...args)) as typeof setTimeout);
 }
 
 describe('pasteText', () => {
@@ -388,6 +397,12 @@ describe('pasteText', () => {
     }
     expect(await copyToClipboard('Next write')).toEqual({ kind: 'copied' });
     expect(clipboardWrites).toEqual(['Next write']);
+  });
+
+  test('a copy whose second sequence read fails is still verified by its text', async () => {
+    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockRejectedValueOnce(new Error('Synthetic sequence timeout'));
+    expect(await copyToClipboard('Synthetic copy')).toEqual({ kind: 'copied' });
+    expect(clipboardText).toBe('Synthetic copy');
   });
 
   test.each([false, true])('checks the queued copy deadline before the timeout callback runs (auto-paste: %s)', async (autoPaste) => {
@@ -590,11 +605,22 @@ describe('pasteText', () => {
     expect(execFile.mock.calls[0]?.[1]).toContain('-TargetWindowHandle');
     expect(execFile.mock.calls[0]?.[1]).toContain('12345');
     expect(execFile.mock.calls[0]?.[2]).toEqual({
-      windowsHide: true, timeout: 5000, signal: expect.any(AbortSignal),
+      windowsHide: true, timeout: 8000, signal: expect.any(AbortSignal),
     });
     expect(clipboardText).toBe('new text');
 
     await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(clipboardText).toBe('previous');
+  });
+
+  test('a dictation right after one whose sequence was lost still restores the original clipboard', async () => {
+    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
+    expect(await pasteText('first dictation', { restoreClipboard: true, targetWindowHandle: 12345 }))
+      .toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
+    sequenceRead.mockResolvedValue(clipboardSequence + 1);
+    expect(await pasteText('second dictation', { restoreClipboard: true, targetWindowHandle: 12345 })).toEqual({ kind: 'pasted' });
+    await new Promise((resolve) => setTimeout(resolve, 850));
+    expect(clipboardWrites).toEqual(['first dictation', 'second dictation', 'previous']);
     expect(clipboardText).toBe('previous');
   });
 
@@ -1549,10 +1575,14 @@ describe('persistent paste helper', () => {
         clock.mockReturnValue(now + 1000);
         const second = helper.foreground(KEYDOWN_TICK + 1);
         expect(types(snapshot)).toEqual(['ready', 'foreground', 'foreground']);
-        if (timerFired) expireFirst();
+        if (timerFired) {
+          expireFirst();
+          await Bun.sleep(5);
+        }
         snapshot.reply(snapshot.requests[1]!, 'foreground', { handle: 12345 });
         snapshot.reply(snapshot.requests[2]!, 'foreground', { handle: 23456 });
-        expect(await first).toEqual({ reason: 'rpc_timeout' });
+        // A reply read before the timeout runs is used; the native deadline bounds it.
+        expect(await first).toEqual(timerFired ? { reason: 'rpc_timeout' } : { handle: 12345 });
         expect(await second).toEqual({ handle: 23456 });
         expect(snapshot.kill).not.toHaveBeenCalled();
       } finally {
@@ -1621,7 +1651,7 @@ describe('persistent paste helper', () => {
       beginOverlaySession: () => ++generation, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
       autoPasteEnabled: true, deliveryMode: settings.delivery, finalDelivery, getSettings: () => settings, getSetting: () => false,
-      pasteHelper, isPasteWarmingUp, processFinalTranscription, CaptureSession, TranscriptionService: Service,
+      pasteHelper, isPasteWarmingUp, processFinalTranscription, recordingDelivery, CaptureSession, TranscriptionService: Service,
       updateConnectionState: () => {}, sendOverlayRecordingState: () => {},
       updateRecordingState: () => {}, scheduleOverlayDismiss: () => {},
       positionOverlayOnActiveDisplay: () => {}, showOverlay: () => {}, log: { info: () => {} },
@@ -1730,7 +1760,8 @@ describe('persistent paste helper', () => {
       child.reply(foregroundRequest, 'foreground', { handle: foreground });
       expect(target).toEqual({ reason: outcome === 'focus changed during timeout' ? 'rpc_timeout' : 'helper_absent' });
       expect(child.requests.map(({ type }) => type)).toEqual(['ready', 'foreground']);
-      expect(child.kill).toHaveBeenCalledTimes(1);
+      // The late reply is ignored by id, and a crash still replaces the helper.
+      expect(child.kill).toHaveBeenCalledTimes(outcome === 'focus changed during timeout' ? 0 : 1);
 
       const saved: TranscriptionEntry[] = [];
       const autoCopy = outcome === 'focus changed during timeout';
@@ -1743,7 +1774,7 @@ describe('persistent paste helper', () => {
       expect(clipboardText).toBe(autoCopy ? 'Synthetic dictation' : 'previous');
       expect(saved.map(entry => entry.text)).toEqual(['Synthetic dictation']);
       expect(execFile).not.toHaveBeenCalled();
-      expect(spawn).toHaveBeenCalledTimes(3);
+      expect(spawn).toHaveBeenCalledTimes(outcome === 'focus changed during timeout' ? 2 : 3);
       expect(paste.requests.map(({ type }) => type)).toEqual(['ready']);
     });
   }
@@ -1787,7 +1818,7 @@ describe('persistent paste helper', () => {
     }
   });
 
-  test('reports a copy when the sequence becomes unavailable only after a restore-enabled write', async () => {
+  test('restores the baseline when the sequence becomes unavailable only after a restore-enabled write', async () => {
     const paste = await readyPasteHelper();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     clipboardWriteText.mockClear();
@@ -1798,12 +1829,27 @@ describe('persistent paste helper', () => {
       appendPeriod: false,
     }, { save }, 'quick', 12345);
 
-    expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: true });
+    expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
     expect(save).toHaveBeenCalledTimes(1);
     expect(types(paste)).toEqual(['ready']);
     await Bun.sleep(850);
+    expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text], ['Synthetic baseline']]);
+    expect(clipboardText).toBe('Synthetic baseline');
+  });
+
+  test('keeps a user copy made after a restore-enabled write whose sequence was unavailable', async () => {
+    await readyPasteHelper();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    clipboardWriteText.mockClear();
+    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
+    const { delivery } = await processFinalTranscription(syntheticFinal, {
+      ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard', appendPeriod: false,
+    }, { save: () => {} }, 'quick', 12345);
+    expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'New synthetic copy' })], 'New synthetic copy');
+    await Bun.sleep(850);
     expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text]]);
-    expect(clipboardText).toBe(syntheticFinal.text);
+    expect(clipboardText).toBe('New synthetic copy');
   });
 
   test('keeps History and the copy when the captured target disappears before commit', async () => {
@@ -2166,30 +2212,251 @@ describe('persistent paste helper', () => {
     }
   });
 
-  test('a snapshot helper that never answers times out once and is replaced', async () => {
+  test('a snapshot helper that never answers times out, then is replaced once it stays silent', async () => {
     nextHelper();
     const silent = nextHelper((request, helper) => {
       if (request.type === 'ready') helper.reply(request, 'ready');
     });
     const replacement = nextHelper();
     const helper = new PersistentPasteHelper();
+    const stale = shortenStaleReplyLimit();
     try {
       await helper.warmUp();
       const sentAt = performance.now();
       expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ reason: 'rpc_timeout' });
-      expect(performance.now() - sentAt).toBeGreaterThanOrEqual(90);
+      expect(performance.now() - sentAt).toBeGreaterThanOrEqual(490);
       expect(types(silent)).toEqual(['ready', 'foreground']);
+      expect(silent.kill).not.toHaveBeenCalled();
+      expect(types(replacement)).toEqual([]);
+      await Bun.sleep(STALE_LIMIT_IN_TESTS_MS + 20);
       expect(silent.kill).toHaveBeenCalledTimes(1);
       expect(types(replacement)).toEqual(['ready']);
       await settle();
       expect(await helper.foreground(KEYDOWN_TICK)).toEqual({ handle: 12345 });
     } finally {
+      stale.mockRestore();
+      helper.shutdown();
+    }
+  });
+
+  for (const restoreClipboard of [false, true]) {
+    test(`a 300 ms sequence reply still pastes once and keeps the helper (restore: ${restoreClipboard})`, async () => {
+      sequenceRead.mockRestore();
+      setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+      const paste = await readyPasteHelper((request, helper) => {
+        if (request.type === 'sequence') setTimeout(() => helper.reply(request, 'sequence', { sequence: clipboardSequence }), 300);
+        else if (request.type === 'paste') helper.reply(request, 'prepared');
+        else if (request.type === 'commit') helper.reply(request, 'pasted');
+      });
+      const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard });
+      expect(outcome).toEqual({ kind: 'pasted' });
+      const sequences = restoreClipboard ? ['sequence', 'sequence', 'sequence'] : ['sequence'];
+      expect(types(paste)).toEqual(['ready', ...sequences, 'paste', 'commit']);
+      expect(paste.kill).not.toHaveBeenCalled();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      if (restoreClipboard) {
+        await Bun.sleep(1150);
+        expect(clipboardText).toBe('Synthetic baseline');
+      }
+      expect(execFile).not.toHaveBeenCalled();
+    }, 10_000);
+  }
+
+  test('a 300 ms foreground reply still returns the keydown window and keeps the helper', async () => {
+    nextHelper();
+    const snapshot = nextHelper((request, helper) => {
+      if (request.type === 'ready') helper.reply(request, 'ready');
+      else setTimeout(() => helper.reply(request, 'foreground', { handle: 23456 }), 300);
+    });
+    await pasteHelper.warmUp();
+    expect(await pasteHelper.foreground(KEYDOWN_TICK)).toEqual({ handle: 23456 });
+    expect(snapshot.kill).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  // A busy main thread lets Node run the expired timer before it reads the pipe.
+  // Pausing stdout holds the reply in the pipe while the timer callback runs.
+  function captureTimer(delayMs: number) {
+    const setRealTimeout = globalThis.setTimeout;
+    const captured: { fire?: () => void } = {};
+    const spy = spyOn(globalThis, 'setTimeout').mockImplementation(((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      if (delay === delayMs) captured.fire = () => callback(...args);
+      return setRealTimeout(callback, delay, ...args);
+    }) as typeof setTimeout);
+    return { captured, spy };
+  }
+
+  test('a sequence reply waiting in the pipe when its timer fires still pastes without replacing the helper', async () => {
+    sequenceRead.mockRestore();
+    const { captured, spy } = captureTimer(1500);
+    try {
+      const paste = await readyPasteHelper((request, helper) => {
+        if (request.type === 'sequence') {
+          helper.stdout.pause();
+          helper.reply(request, 'sequence', { sequence: clipboardSequence });
+          expect(captured.fire).toBeDefined();
+          captured.fire?.();
+          helper.stdout.resume();
+        } else if (request.type === 'paste') helper.reply(request, 'prepared');
+        else if (request.type === 'commit') helper.reply(request, 'pasted');
+      });
+      const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: false });
+      expect(outcome).toEqual({ kind: 'pasted' });
+      expect(types(paste)).toEqual(['ready', 'sequence', 'paste', 'commit']);
+      expect(paste.kill).not.toHaveBeenCalled();
+      expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('a foreground reply waiting in the pipe when its timer fires is used without replacing the helper', async () => {
+    const { captured, spy } = captureTimer(500);
+    try {
+      nextHelper();
+      const snapshot = nextHelper((request, helper) => {
+        if (request.type === 'ready') return helper.reply(request, 'ready');
+        helper.stdout.pause();
+        helper.reply(request, 'foreground', { handle: 23456 });
+        expect(captured.fire).toBeDefined();
+        captured.fire?.();
+        helper.stdout.resume();
+      });
+      await pasteHelper.warmUp();
+      expect(await pasteHelper.foreground(KEYDOWN_TICK)).toEqual({ handle: 23456 });
+      expect(snapshot.kill).not.toHaveBeenCalled();
+      expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('a cold replacement paste helper pastes on its first request', async () => {
+    sequenceRead.mockRestore();
+    const original = await readyPasteHelper();
+    const replacement = nextHelper((request, helper) => {
+      if (request.type === 'ready') helper.reply(request, 'ready');
+      // The first reply from a new process is the slowest one.
+      else if (request.type === 'sequence') setTimeout(() => helper.reply(request, 'sequence', { sequence: clipboardSequence }), 300);
+      else if (request.type === 'paste') helper.reply(request, 'prepared');
+      else if (request.type === 'commit') helper.reply(request, 'pasted');
+    });
+    original.crash();
+    await pasteHelper.warmUp();
+    const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: false });
+    expect(outcome).toEqual({ kind: 'pasted' });
+    expect(types(replacement)).toEqual(['ready', 'sequence', 'paste', 'commit']);
+    expect(replacement.kill).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledTimes(3);
+  });
+
+  test('a paste helper that never answers a sequence skips the paste safely, then is replaced', async () => {
+    sequenceRead.mockRestore();
+    const paste = await readyPasteHelper(() => {});
+    const replacement = nextHelper();
+    const stale = shortenStaleReplyLimit();
+    try {
+      const startedAt = performance.now();
+      // The read gives up 1.5 s before the delivery deadline.
+      const outcome = await pasteText('Synthetic dictation', {
+        targetWindowHandle: 12345, restoreClipboard: false, deadlineUnixMs: Date.now() + 1700,
+      });
+      expect(performance.now() - startedAt).toBeLessThan(1000);
+      expect(outcome).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: true });
+      expect(types(paste)).toEqual(['ready', 'sequence']);
+      expect(clipboardText).toBe('Synthetic dictation');
+      expect(paste.kill).not.toHaveBeenCalled();
+      await Bun.sleep(STALE_LIMIT_IN_TESTS_MS + 20);
+      expect(paste.kill).toHaveBeenCalledTimes(1);
+      expect(types(replacement)).toEqual(['ready']);
+      expect(execFile).not.toHaveBeenCalled();
+    } finally {
+      stale.mockRestore();
+    }
+  });
+
+  test('a late sequence reply is ignored by id and the same helper answers the next read', async () => {
+    const paste = nextHelper((request, helper) => {
+      if (request.type === 'ready') helper.reply(request, 'ready');
+    });
+    nextHelper();
+    const helper = new PersistentPasteHelper();
+    try {
+      await helper.warmUp();
+      expect(await helper.clipboardSequence(Date.now() - 1)).toBeNull();
+      expect(types(paste)).toEqual(['ready']);
+      const startedAt = performance.now();
+      await expect(helper.clipboardSequence(Date.now() + 50)).rejects.toMatchObject({ timedOut: true });
+      expect(performance.now() - startedAt).toBeLessThan(400);
+      paste.reply(paste.requests.at(-1)!, 'sequence', { sequence: clipboardSequence - 1 });
+      await settle();
+      const next = helper.clipboardSequence();
+      await settle();
+      paste.reply(paste.requests.at(-1)!, 'sequence', { sequence: clipboardSequence });
+      expect(await next).toBe(clipboardSequence);
+      expect(types(paste)).toEqual(['ready', 'sequence', 'sequence']);
+      expect(paste.kill).not.toHaveBeenCalled();
+      expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      helper.shutdown();
+    }
+  });
+
+  test('a paste during a startup retry gap starts the helper now and pastes', async () => {
+    sequenceRead.mockRestore();
+    nextHelper((request, helper) => {
+      if (request.type === 'ready') helper.crash();
+    });
+    nextHelper();
+    const restarted = nextHelper();
+    await pasteHelper.warmUp().catch(() => {});
+    expect(spawn).toHaveBeenCalledTimes(2);
+    const startedAt = performance.now();
+    const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: false });
+    expect(outcome).toEqual({ kind: 'pasted' });
+    // It did not wait for the 500 ms retry timer.
+    expect(performance.now() - startedAt).toBeLessThan(450);
+    expect(types(restarted)).toEqual(['ready', 'sequence', 'paste', 'commit']);
+    await Bun.sleep(600);
+    expect(spawn).toHaveBeenCalledTimes(3);
+  });
+
+  test('a paste helper that needs 4 s to start still pastes within the delivery deadline', async () => {
+    const paste = nextHelper((request, helper) => {
+      if (request.type === 'ready') setTimeout(() => helper.reply(request, 'ready'), 4000);
+      else if (request.type === 'paste') helper.reply(request, 'prepared');
+      else if (request.type === 'commit') helper.reply(request, 'pasted');
+    });
+    nextHelper();
+    const warming = pasteHelper.warmUp();
+    const { delivery } = await processFinalTranscription(syntheticFinal, {
+      ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false,
+    }, null, 'quick', 12345);
+    await warming;
+    expect(delivery).toEqual({ kind: 'pasted' });
+    expect(types(paste)).toEqual(['ready', 'paste', 'commit']);
+    expect(execFile).not.toHaveBeenCalled();
+  }, 15_000);
+
+  test('Ready reports degraded only after one failed start, its retry and a second start could finish', async () => {
+    nextHelper(() => {});
+    nextHelper(() => {});
+    jest.useFakeTimers();
+    const helper = new PersistentPasteHelper();
+    try {
+      void helper.warmUp().catch(() => {});
+      jest.advanceTimersByTime(14_900);
+      expect(helper.readiness()).toBe('warming');
+      jest.advanceTimersByTime(200);
+      expect(helper.readiness()).toBe('degraded');
+    } finally {
+      jest.useRealTimers();
       helper.shutdown();
     }
   });
 
   for (const frame of ['late handle', 'expired'] as const) {
-    test(`a ${frame} frame that arrives before the timer fires settles as a timeout`, async () => {
+    test(`a ${frame} frame read after the deadline but before the timer fires settles at once`, async () => {
       nextHelper();
       let clock: ReturnType<typeof spyOn> | undefined;
       const snapshot = nextHelper((request, helper) => {
@@ -2212,9 +2479,10 @@ describe('persistent paste helper', () => {
         const result = await helper.foreground(KEYDOWN_TICK);
         const settledAfterMs = Date.now() - sentAt;
         clock?.mockRestore();
-        expect(result).toEqual({ reason: 'rpc_timeout' });
+        // The helper only returns a handle it proved within its own deadline.
+        expect(result).toEqual(frame === 'expired' ? { reason: 'rpc_timeout' } : { handle: 23456 });
         expect(settledAfterMs).toBeLessThan(90);
-        expect(snapshot.kill).toHaveBeenCalledTimes(frame === 'expired' ? 0 : 1);
+        expect(snapshot.kill).not.toHaveBeenCalled();
       } finally {
         clock?.mockRestore();
         helper.shutdown();

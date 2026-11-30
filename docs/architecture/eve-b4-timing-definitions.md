@@ -98,11 +98,14 @@ is registered before the server can report Ready and never waits for the
 helpers. The server state carries `pasteReadiness` (`off`, `warming`, `ready`
 or `degraded`). While it is `warming`, the app shows "dictation ready · paste
 warming up". The hosted harness waits for paste readiness to settle on
-candidates that report it. After 10 seconds without both helpers, Eve reports
+candidates that report it. After 15 seconds without both helpers, Eve reports
 Ready with auto-paste degraded. Each startup has up to 15 seconds to complete.
+Before answering Ready, each helper runs its request path once (a clipboard
+sequence read or a discarded capture), so the first real request is not cold.
 A helper that disconnects after reaching ready gets an immediate replacement.
 If startup fails, Eve retries once after 500 ms and once more after 1 second.
-After that, the next hotkey or enabling auto-paste starts a new warm-up.
+A paste that arrives between those retries starts the helper at once and waits
+for it. After that, the next hotkey or enabling auto-paste starts a new warm-up.
 Disabling auto-paste cancels retries and stops the foreground helper once any
 in-flight capture has settled.
 
@@ -126,7 +129,14 @@ The helper also rejects a keydown older than two seconds, and one that happened
 before its tracker was installed. The foreground helper handles only readiness
 and capture requests, so clipboard sequence queries and paste commits cannot
 delay a capture. Overlapping captures are processed in request order, with each
-request verified against its own keydown and given its own 100 ms deadline.
+request verified against its own keydown and given its own 500 ms deadline.
+Clipboard sequence reads get up to 1.5 seconds, ending no later than 1.5 seconds
+before the delivery deadline. A read-only request that misses its deadline fails
+only that request: Eve ignores its late reply by id and replaces the helper only
+if no reply comes within 5 more seconds. Before declaring any timeout, Eve
+first reads replies already waiting in the pipe, because Node runs expired
+timers before pipe reads after a busy stretch on the main thread. A paste commit
+that loses its reply still replaces the helper and is never retried.
 Eve keeps each result for its session, including when a Long dictation waits
 for the previous dictation to finish.
 
@@ -136,9 +146,12 @@ then asks it to verify the original keydown. When the helper is unavailable or
 its tracker started too late to prove the target, Eve shows "Paste warming up"
 and follows the session's copy and History settings. If a target was captured
 but the paste helper is still starting at stop, Eve waits up to
-2.5 seconds for the helper before writing to the clipboard. This keeps the
-sequence sample adjacent to the write and reserves 1.5 seconds of the delivery
-deadline for the guarded paste or configured copy fallback.
+6 seconds for the helper before writing to the clipboard. This keeps the
+sequence sample adjacent to the write and reserves 1.5 seconds of the 10-second
+delivery deadline for the guarded paste or configured copy fallback. If Eve
+wrote the dictation but cannot read the post-write sequence, it skips the paste.
+With "keep clipboard" delivery it then restores the previous clipboard, guarded
+by the content signature, and reports "Paste skipped".
 
 Completed performance traces include an allowlisted `pastePreDispatchReason`
 when a foreground capture or clipboard preflight prevents dispatch. Capture
