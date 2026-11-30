@@ -373,12 +373,13 @@ export interface Hotkey {
 export type DeliveryMode =
   | 'paste_keep_clipboard' // Paste, then restore the clipboard the user had before.
   | 'paste_leave_text' // Paste and leave the dictated text on the clipboard.
-  | 'copy_only'; // Copy to the clipboard without pasting.
+  | 'copy_only' // Copy to the clipboard without pasting.
+  | 'history_only'; // Leave the clipboard alone; the text is only saved to History.
 
-export const DELIVERY_MODES: readonly DeliveryMode[] = ['paste_keep_clipboard', 'paste_leave_text', 'copy_only'];
+export const DELIVERY_MODES: readonly DeliveryMode[] = ['paste_keep_clipboard', 'paste_leave_text', 'copy_only', 'history_only'];
 
 export function deliveryPastes(delivery: DeliveryMode): boolean {
-  return delivery !== 'copy_only';
+  return delivery === 'paste_keep_clipboard' || delivery === 'paste_leave_text';
 }
 
 // Settings (v0 uses hardcoded values, but define the shape)
