@@ -1,10 +1,8 @@
-# [Historical] Eve v0.9.0-beta.1 release plan
-
-> **Historical release plan**: This document records the v0.9.0-beta.1 release plan (published 2026-11-29). It is superseded by the [beta.2 release plan](../../architecture/eve-beta2-release-plan.md); see the [documentation index](../../README.md).
+# Eve v0.9.0-beta.1 release plan
 
 [v0.9.0-beta.1](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.1) was published as a Windows pre-release on 2026-11-29
 from commit `9fd6bf0f9fdef32b9217fc5825f669da62f709dd`. See the
-[published release notes](../../releases/eve-v0.9.0-beta.1-release-notes.md) for
+[published release notes](../releases/eve-v0.9.0-beta.1-release-notes.md) for
 the verification completed and the checks still pending.
 
 The original plan below used the existing unsigned Windows web installer path
@@ -42,7 +40,7 @@ CTranslate2 wheel pin.
    ./scripts/release-artifacts.ps1 -Mode Verify -ArtifactDir $retainedDir -ExpectedTag v0.9.0-beta.1 -ExpectedCommit $candidate -ExpectedManifestSha256 $manifestHash -AllowUnsigned
    ```
 
-   Follow [procedure B](../../development/alpha-quality-gates.md) to verify installed
+   Follow [procedure B](../development/alpha-quality-gates.md) to verify installed
    bytes and runtime. Pass the retained `qa/candidate-payload-manifest.json` to
    `release-verify.ps1` as `-ManifestPath`. Record the unsigned-wrapper decision,
    runtime results, and artifact hashes.
@@ -65,14 +63,14 @@ CTranslate2 wheel pin.
    seven days. A change to packaging inputs requires a fresh candidate and
    acceptance evidence for its bytes.
 5. Obtain owner approval for exact-artifact testing, then complete the
-   [physical G3–G10 and GPU gates](../../development/alpha-quality-gates.md)
+   [physical G3–G10 and GPU gates](../development/alpha-quality-gates.md)
    with consent and isolated QA state. Apply the [frozen beta pass/fail
    limits](#frozen-beta-passfail-limits) and record reviewed results against the
    accepted hashes before tagging.
 6. After owner approval, create the annotated tag on the accepted commit and
    upload the seven verified files to a prerelease draft with the
-   [beta.1 notes](../../releases/eve-v0.9.0-beta.1-release-notes.md).
-   Use the [protected promotion runbook](../release-gates/gate-6/eve-gate-6c-publication-runbook.md)
+   [beta.1 notes](../releases/eve-v0.9.0-beta.1-release-notes.md).
+   Use the [protected promotion runbook](eve-gate-6c-publication-runbook.md)
    with explicit unsigned-wrapper and name-risk decisions. Verify the public
    prerelease and every download before updating published references.
 

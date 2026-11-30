@@ -50,9 +50,9 @@ pin.
    a fresh candidate and acceptance on those bytes.
 5. With owner approval and participant consent, complete the
    [physical and GPU gates](../development/alpha-quality-gates.md) against the
-   [frozen beta limits](../archive/architecture/eve-beta1-release-plan.md#frozen-beta-passfail-limits).
+   [frozen beta limits](eve-beta1-release-plan.md#frozen-beta-passfail-limits).
 6. After acceptance and with separate owner approval, tag the accepted commit
    and upload the seven verified assets to a prerelease draft with the
    [beta.2 notes](../releases/eve-v0.9.0-beta.2-release-notes.md). Follow the
-   [protected promotion runbook](../archive/release-gates/gate-6/eve-gate-6c-publication-runbook.md) and verify
+   [protected promotion runbook](eve-gate-6c-publication-runbook.md) and verify
    the published downloads before updating download links.
