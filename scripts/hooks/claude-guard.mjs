@@ -6,7 +6,8 @@ const fullSha = /^[\da-f]{40}$/i;
 const tagPushMessage = 'Publishing Git tags requires git push origin refs/tags/<release-tag> with exactly one ref.';
 const releaseMessage = 'GitHub release changes require gh release create <release-tag> --draft --verify-tag'
   + ' [--target <40-hex-commit>], or gh release upload <release-tag> <files> to an existing draft'
-  + ' without --clobber, and no --repo. Publish through release.yml.';
+  + ' without --clobber, or gh release edit <release-tag> --notes-file <file> to replace only the'
+  + ' description, and no --repo. Publish through release.yml.';
 const environmentMessage = 'Run release commands without changing Git or GitHub CLI environment variables'
   + ' in the same command.';
 
@@ -173,6 +174,18 @@ function allowsGitHubRelease(operation, operands) {
   return create ? draft && verifyTag : hasFile;
 }
 
+// Replacing only a release's description is allowed on any release, including a
+// published one: `gh release edit <tag> --notes-file <file>` with no other option. It
+// cannot change the tag, target, draft or prerelease state, title, or assets.
+function allowsReleaseNotesEdit(operands) {
+  const [name, ...args] = operands;
+  if (!releaseTag.test(name ?? '')) return false;
+  const file = args.length === 2 && ['--notes-file', '-F'].includes(args[0]) ? args[1]
+    : args.length === 1 && args[0].startsWith('--notes-file=') ? args[0].slice('--notes-file='.length)
+      : undefined;
+  return typeof file === 'string' && file.length > 0 && !file.startsWith('-');
+}
+
 const draftReleases = new Map();
 
 // Fails closed: any gh error, timeout, or non-draft answer blocks the upload. It always
@@ -318,8 +331,10 @@ function blockedGitHubOperation(words, cwd, context, changedBefore) {
   // Release commands always target the repository of the current checkout, so they take
   // no global flags such as --repo or -R before the subcommand.
   if (!isPlainReleaseCommand(words, context, changedBefore) || top !== 0 || subcommand !== 1
-    || !['create', 'new', 'upload'].includes(operation)
-    || !allowsGitHubRelease(operation, args.slice(subcommand + 1))) {
+    || !['create', 'new', 'upload', 'edit'].includes(operation)
+    || !(operation === 'edit'
+      ? allowsReleaseNotesEdit(args.slice(subcommand + 1))
+      : allowsGitHubRelease(operation, args.slice(subcommand + 1)))) {
     return releaseMessage;
   }
   if (operation === 'upload' && !isDraftRelease(args[subcommand + 1], cwd)) {

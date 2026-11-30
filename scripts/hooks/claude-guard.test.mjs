@@ -570,6 +570,44 @@ test('blocks publishing releases and replacing or deleting assets', () => {
   ], /existing draft release/);
 });
 
+test('allows replacing only a release description from a notes file', () => {
+  expectAllowed([
+    'gh release edit v1.2.3 --notes-file notes.md',
+    'gh release edit v0.1.0-beta.1 --notes-file "E:/release notes/beta.md"',
+    'gh release edit v1.2.3-beta.2 -F notes.md',
+    'gh release edit v1.2.3 --notes-file=notes.md',
+  ]);
+  expectBlocked([
+    'gh release edit v1.2.3',
+    'gh release edit v1.2.3 --notes "new text"',
+    'gh release edit v1.2.3 --notes-file notes.md --draft=false',
+    'gh release edit v1.2.3 --notes-file notes.md --prerelease=false',
+    'gh release edit v1.2.3 --notes-file notes.md --latest',
+    'gh release edit v1.2.3 --notes-file notes.md --tag v9.9.9',
+    'gh release edit v1.2.3 --notes-file notes.md --target trunk',
+    'gh release edit v1.2.3 --notes-file notes.md -t "New title"',
+    'gh release edit v1.2.3 --draft=false --notes-file notes.md',
+    'gh release edit v1.2.3 --notes-file -',
+    'gh release edit v1.2.3 --notes-file --draft=false',
+    'gh release edit v1.2.3 --notes-file=',
+    'gh release edit v1.2.3 -Fnotes.md',
+    'gh release edit v1.2.3 --notes-file',
+    'gh release edit refs/tags/v1.2.3 --notes-file notes.md',
+    'gh release edit latest --notes-file notes.md',
+    'gh release edit v1.2.3 --notes-file notes.md --repo someone/else',
+    'gh -R someone/else release edit v1.2.3 --notes-file notes.md',
+    'gh release edit v1.2.3 --notes-file $NOTES',
+    'gh release edit v1.2.3 --notes-file "$NOTES"',
+    'gh release edit v1.2.3 --notes-file $(echo notes.md --draft=false)',
+    'gh release edit v1.2.3 --notes-file @args',
+    'cd ../other; gh release edit v1.2.3 --notes-file notes.md',
+    'cmd /c gh release edit v1.2.3 --notes-file notes.md',
+  ], releaseBlocked);
+  expectBlocked([
+    'GH_REPO=someone/else gh release edit v1.2.3 --notes-file notes.md',
+  ], environmentBlocked);
+});
+
 test('blocks GitHub API release mutations and aliases', () => {
   expectBlocked([
     'gh api -X PATCH repos/o/r/releases/1 -F draft=false',
