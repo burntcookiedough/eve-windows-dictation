@@ -19,13 +19,58 @@ handoffs out of public diffs and free of private data.
 - Merge only with all required checks green on the exact PR head, a clean review,
   and all conversations resolved. The required checks are `Trunk Integration Target`,
   `Version Consistency`, `App Test And Build`, and `Server Tests`.
-- Agents leave tag creation, tag pushes, and release publication to the release owner.
 - The Claude Code guard is a speed bump for accidental commands. It can miss
   commands after shell reserved words such as `then`. Repository permissions
   and branch protection enforce access, and protected operations require owner
   approval. The guard checks the configured destination for implicit pushes
   and allows them if both push and upstream resolution fail, subject to its
   other checks.
+
+## Release operations
+
+The Claude Code guard allows the following commands for owner-authorized release
+work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
+`-beta.N`, or `-rc.N`, with digits in every numeric component.
+
+- `git tag -a <tag> <40-hex-commit> -m <message>` creates an annotated tag. The
+  `-m <message>` pair may also precede the commit SHA, and the SHA must name a
+  commit.
+- `git push origin refs/tags/<tag>` pushes one full tag ref. The local tag must
+  already exist and be annotated, so create it in an earlier command.
+  `push.followTags` and `remote.origin.mirror` must be unset or false, and
+  `remote.origin.push` must be unset. The push must not follow a `git config`
+  or `git remote` write in the same command. Force, deletion, wildcard,
+  short-name, and mixed branch/tag pushes remain blocked. Push a branch named
+  like a tag by its `refs/heads/` name.
+- `gh release create <tag> --draft --verify-tag --target <40-hex-commit> ...`
+  (or the `gh release new` alias) creates a draft release for a tag that already
+  exists on GitHub. `release.yml` requires `--target` to be the commit the tag
+  points to: without it the draft targets the default branch, and the
+  `verify-draft` and publish checks reject it. The guard allows `--target` only
+  with a 40-hex commit. `-d` works as `--draft`. A later `--draft=false`,
+  `--verify-tag=false`, combined short flags such as `-dp`, or other variants
+  block the command.
+- `gh release upload <tag> <files...>` adds assets without `--clobber`, only
+  when `gh release view <tag> --json isDraft` reports a draft. Any `gh` error
+  blocks the upload.
+
+Release commands always target the current checkout: `--repo`, `-R`, and
+`GH_REPO` are blocked, and Git release commands take no `-C`, `--git-dir`, or
+`--work-tree`. They must also run without an earlier directory or branch change,
+or an environment variable assignment, in the same command.
+Arguments must be literal words: no variables, command substitution, splatting,
+unquoted globs, or `cmd /c` wrappers. Backslashes, backticks, and curly quotes
+are blocked even inside quotes, so write paths with forward slashes. Quote
+arguments that contain spaces.
+
+The guard blocks other tag mutations, direct GitHub release publishing and
+editing, release deletion, asset deletion or replacement, `gh alias set`, and
+Git aliases set through `-c` or `git config`. It also blocks mutating `gh api`
+calls to `releases`, `git/refs`, or `git/tags` paths, and GraphQL mutations
+that create, update, or delete refs or releases. A mutating call whose method,
+path, or query comes from a variable or file is also blocked. Other mutations,
+such as issue comments and `resolveReviewThread`, stay allowed. Publish approved drafts through the protected
+`release.yml` workflow.
 
 ## Final integration
 
