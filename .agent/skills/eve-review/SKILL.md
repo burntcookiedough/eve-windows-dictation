@@ -19,7 +19,7 @@ Product invariants. A breach of any of these is P1:
 
 **Evidence.** Give each finding with file:line, a concrete failure scenario (inputs, then state, then wrong outcome) and your confidence. Prefer a few verified findings over many speculative ones. Say explicitly what you checked and found correct.
 
-**Verify.** Run the focused tests. Where a claim is testable, write a scratch probe or apply a mutation, then delete it. Check that new tests fail without the fix.
+**Verify.** Run the focused tests, under the same check rules as GEMINI.md. Where a claim is testable, you may write a scratch probe or apply a mutation locally, but revert it before finishing and never commit it. A review is read-only for git and GitHub, not for your scratch worktree. Check that new tests fail without the fix.
 
 **Diagnosis.** Check timestamp units (ms vs s) before reasoning about timing. State the root cause with file:line, what the user observed, the minimal fix and what must NOT change.
 

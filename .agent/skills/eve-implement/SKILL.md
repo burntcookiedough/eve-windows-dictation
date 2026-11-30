@@ -11,6 +11,7 @@ description: Use when implementing a feature or fix in Eve (Windows dictation ap
 4. **Get the dangerous defaults right.**
    - Anything that deletes data, opens a URL or makes a network call needs a safe default, a main-process check (never trust a renderer-sent flag) and fail-closed error handling.
    - Ask what happens when the system clock is wrong, the DB is locked, the network stalls or a write fails.
-5. **Test what touches shared code.** If you add a dependency to `index.ts` or `App.svelte`, update the stubs in the tests that load those files.
-6. **Documentation.** When asked to restructure, move text without rewording facts. Before pushing, compare every factual sentence with the original.
-7. **Feedback rounds.** Fix every review finding in one push, update the PR body, and reply to and resolve each review thread.
+5. **Test what touches shared code.** If you add a dependency to `index.ts` or `App.svelte`, update the stubs in the tests that load those files. GEMINI.md shows how to find them.
+6. **Server changes.** Run the focused pytest files, and the full `uv run pytest` if you changed `server/src`. Keep `docs/protocol.md` in sync with any protocol change.
+7. **Documentation.** When asked to restructure, move text without rewording facts. Before pushing, compare every factual sentence with the original.
+8. **Feedback rounds.** Fix every review finding in one push, update the PR body, and reply to and resolve each review thread.
