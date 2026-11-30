@@ -18,8 +18,8 @@ The [lean runtime release plan](../architecture/eve-lean-runtime-release-plan.md
 retains CPU distribution, GPU integrity/legal, compatibility and lifecycle gates.
 [Building](building.md) and [agent workflow](agent-workflow.md) govern Windows
 commands and final integration into trunk. Historical
-[Gate 6](../architecture/eve-gate-6-release-plan.md) and
-[v0.8 preparation](../architecture/eve-v0.8-release-preparation.md) records remain
+[Gate 6](../archive/release-gates/gate-6/eve-gate-6-release-plan.md) and
+[v0.8 preparation](../archive/architecture/eve-v0.8-release-preparation.md) records remain
 frozen; their prior approvals do not authorize a new candidate.
 
 Packaging, signing, installer execution and publication require the applicable
