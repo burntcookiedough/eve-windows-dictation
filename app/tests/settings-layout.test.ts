@@ -42,9 +42,10 @@ describe('Settings redesign contracts', () => {
       'resetLongHotkey',
       "updateSetting('holdToTalk'",
       "updateSetting('selectedDeviceId'",
-      "updateSetting('dictationMode'",
-      "updateSetting('appendPeriod'",
-      "updateSetting('appendSpace'",
+      "{ key: 'appendPeriod', label: 'final period', ariaLabel: 'Add final period' }",
+      "{ key: 'spokenLineBreaks', label: 'line breaks', ariaLabel: 'Spoken line breaks' }",
+      "{ key: 'appendSpace', label: 'space', ariaLabel: 'Add trailing space' }",
+      'onclick={() => updateSetting(option.key, !settings[option.key])}',
       "updateSetting('autoCopy'",
       "updateSetting('autoPaste'",
       "updateSetting('restoreClipboardAfterPaste'",
@@ -55,6 +56,9 @@ describe('Settings redesign contracts', () => {
       'onclick={onReplayIntro}',
     ]) expect(settings).toContain(capability);
 
+    for (const removedMode of ['dictationMode', 'Clean Prompt', 'Codex Prompt', 'Message Rewrite', 'Command Mode']) {
+      expect(settings).not.toContain(removedMode);
+    }
     expect(settings).toContain('onReplayIntro?: () => void;');
     expect(settings).toContain('onReplayIntro = () => {}');
     expect(settings).toContain('function updateSetting<K extends keyof Settings>');

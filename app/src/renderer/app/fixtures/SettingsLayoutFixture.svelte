@@ -53,11 +53,11 @@
           </SettingsSection>
 
           <SettingsSection title="Dictation/output">
-            <SettingsRow label="Dictation mode" description="Local rule-based cleanup before copy or paste">
+            <SettingsRow label="Language" description="Language hint for transcription">
               <EveDropdown
-                label="Dictation mode"
-                value="clean_prompt"
-                options={[{ value: 'clean_prompt', label: 'Clean Prompt' }]}
+                label="Language"
+                value="auto"
+                options={[{ value: 'auto', label: 'Auto-detect' }]}
                 onchange={() => undefined}
               />
             </SettingsRow>

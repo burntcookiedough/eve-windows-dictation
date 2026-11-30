@@ -214,8 +214,8 @@
                   <SettingsRow label="Append period" description="Add a period at the end of transcriptions">
                     <Toggle enabled={false} label="Append period" />
                   </SettingsRow>
-                  <SettingsRow label="Dictation mode" description="Local rule-based cleanup before copy or paste">
-                    <EveDropdown label="Dictation mode" value="clean_prompt" options={[{ value: 'clean_prompt', label: 'Clean Prompt' }]} onchange={() => undefined} />
+                  <SettingsRow label="Language" description="Language hint for transcription">
+                    <EveDropdown label="Language" value="auto" options={[{ value: 'auto', label: 'Auto-detect' }]} onchange={() => undefined} />
                   </SettingsRow>
                 </SettingsGroup>
 

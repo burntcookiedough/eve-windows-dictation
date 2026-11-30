@@ -1,10 +1,15 @@
 import Store from 'electron-store';
 import { DEFAULT_SETTINGS, type Settings, type Hotkey, type WindowBounds } from '../../shared/types.js';
+import { applyLegacySettingsMigration, type MigratableSettingsStore } from './settings-migration.js';
 
 // Separate store for internal app state (not user-facing settings)
 const internalStore = new Store<{ mainWindowBounds?: WindowBounds }>({
   name: 'internal',
 });
+
+// Read the file as found before defaults are merged in (and written back), so the
+// migration can tell keys the user saved from defaults.
+const storedBeforeDefaults = { ...new Store<Record<string, unknown>>({ name: 'settings' }).store };
 
 const store = new Store<Settings>({
   name: 'settings',
@@ -20,6 +25,9 @@ const store = new Store<Settings>({
     },
   },
 });
+
+// Translate settings saved by earlier builds before anything reads them.
+applyLegacySettingsMigration(store as unknown as MigratableSettingsStore, storedBeforeDefaults);
 
 // Keep the hotkey path independent of settings-file reads before foreground capture.
 export let autoPasteEnabled = store.get('autoPaste');
@@ -68,7 +76,7 @@ export function getSettings(): Settings {
     silenceTimeout: store.get('silenceTimeout'),
     appendPeriod: store.get('appendPeriod'),
     appendSpace: store.get('appendSpace'),
-    dictationMode: store.get('dictationMode'),
+    spokenLineBreaks: store.get('spokenLineBreaks'),
     selectedDeviceId: store.get('selectedDeviceId'),
     launchOnBoot: store.get('launchOnBoot'),
     startMinimized: store.get('startMinimized'),

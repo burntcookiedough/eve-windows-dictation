@@ -345,7 +345,7 @@ SETTINGS_METADATA: dict[str, dict[str, Any]] = {
     },
     "whisper_temperature": {
         "label": "Temperature",
-        "description": "0 is deterministic and recommended for prompts and commands.",
+        "description": "0 is deterministic and recommended for dictation.",
         "type": "number",
         "range": [0, 1],
         "requires_reload": True,

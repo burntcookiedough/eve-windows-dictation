@@ -380,7 +380,8 @@ export interface Settings {
   // Post-processing
   appendPeriod: boolean;
   appendSpace: boolean;
-  dictationMode: 'raw' | 'clean_prompt' | 'codex_prompt' | 'message_rewrite' | 'command';
+  /** Turn the spoken phrases "new line" and "new paragraph" into line breaks. */
+  spokenLineBreaks: boolean;
   // Audio
   selectedDeviceId: string; // 'default' uses system default
   // Startup behavior
@@ -526,9 +527,9 @@ export const DEFAULT_SETTINGS: Settings = {
   pasteMethod: 'sendinput',
   silenceTimeout: 15,
   // Post-processing
-  appendPeriod: false,
+  appendPeriod: true,
   appendSpace: false,
-  dictationMode: 'clean_prompt',
+  spokenLineBreaks: false,
   // Audio
   selectedDeviceId: 'default',
   // Startup behavior

@@ -32,13 +32,11 @@
   import { DEFAULT_SETTINGS, type Settings, type Hotkey, type EngineStatus, type GpuPackState, type ModelCatalogItem, type ServerSetting, type ServerSettingOption } from '$shared/types';
   import { HOTWORDS_WARNING_THRESHOLD, formatHotwordsCsl, parseHotwordsCsl } from '$shared/hotwords';
 
-  const DICTATION_MODE_OPTIONS: EveDropdownOption[] = [
-    { value: 'raw', label: 'Raw Dictation' },
-    { value: 'clean_prompt', label: 'Clean Prompt' },
-    { value: 'codex_prompt', label: 'Codex Prompt' },
-    { value: 'message_rewrite', label: 'Message Rewrite' },
-    { value: 'command', label: 'Command Mode' },
-  ];
+  const TEXT_OPTIONS = [
+    { key: 'appendPeriod', label: 'final period', ariaLabel: 'Add final period' },
+    { key: 'spokenLineBreaks', label: 'line breaks', ariaLabel: 'Spoken line breaks' },
+    { key: 'appendSpace', label: 'space', ariaLabel: 'Add trailing space' },
+  ] satisfies readonly { key: 'appendPeriod' | 'spokenLineBreaks' | 'appendSpace'; label: string; ariaLabel: string }[];
   const PASTE_METHOD_OPTIONS: EveDropdownOption[] = [
     { value: 'sendinput', label: 'SendInput' },
     { value: 'vbscript', label: 'VBScript (legacy setting)' },
@@ -221,9 +219,6 @@
     audioDeviceError
       ? 'Microphone unavailable'
       : inputDevices.find((device) => device.id === settings.selectedDeviceId)?.label ?? 'Default input'
-  );
-  let dictationModeSummary = $derived(
-    DICTATION_MODE_OPTIONS.find((option) => option.value === settings.dictationMode)?.label ?? settings.dictationMode
   );
   let speechModelSummary = $derived(
     preparationFailed
@@ -915,18 +910,18 @@
       </SettingsSection>
 
       <SettingsSection title="Output" id="settings-output" revealOrder={2}>
-        <SettingsRow label="Style" description="Choose how Eve prepares each transcription.">
-          <EveDropdown
-            label="Dictation mode"
-            value={settings.dictationMode}
-            options={DICTATION_MODE_OPTIONS}
-            onchange={(value) => updateSetting('dictationMode', value as Settings['dictationMode'])}
-          />
-        </SettingsRow>
-        <SettingsRow label="Append" description="Choose whether to add a period or trailing space.">
-          <div class="settings-segments" role="group" aria-label="Append punctuation and spacing">
-            <button type="button" class="settings-segment" class:selected={settings.appendPeriod} aria-pressed={settings.appendPeriod} onclick={() => updateSetting('appendPeriod', !settings.appendPeriod)}>period</button>
-            <button type="button" class="settings-segment" class:selected={settings.appendSpace} aria-pressed={settings.appendSpace} onclick={() => updateSetting('appendSpace', !settings.appendSpace)}>space</button>
+        <SettingsRow label="Text" description="Add a final period or trailing space. Line breaks turn “new line” and “new paragraph” into breaks.">
+          <div class="settings-segments" role="group" aria-label="Text options">
+            {#each TEXT_OPTIONS as option}
+              <button
+                type="button"
+                class="settings-segment"
+                class:selected={settings[option.key]}
+                aria-pressed={settings[option.key]}
+                aria-label={option.ariaLabel}
+                onclick={() => updateSetting(option.key, !settings[option.key])}
+              >{option.label}</button>
+            {/each}
           </div>
         </SettingsRow>
         <SettingsRow label="Afterwards" description="Restore applies after a paste only when auto-copy is off.">
