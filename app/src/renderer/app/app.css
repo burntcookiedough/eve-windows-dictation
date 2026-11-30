@@ -140,6 +140,14 @@ select:focus-visible,
   color-scheme: light;
 }
 
+.eve-shell__body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
 .mono,
 .section-label,
 .home-date,

@@ -45,9 +45,13 @@
   }
 
   function handleKeydown(event: KeyboardEvent): void {
-    if (staticMode && event.key === 'Escape') {
+    if (!staticMode) return;
+    if (event.key === 'Escape') {
       event.preventDefault();
       onComplete();
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      continueButton?.focus();
     }
   }
 
@@ -90,6 +94,8 @@
   class:app-launch-intro--run={running}
   class:app-launch-intro--fly={flying}
   class:app-launch-intro--static={staticMode}
+  role={staticMode ? 'dialog' : undefined}
+  aria-modal={staticMode ? 'true' : undefined}
   aria-label="Starting Eve"
 >
   <div class="app-launch-intro__plant" bind:this={plant} style:transform={flightTransform}>

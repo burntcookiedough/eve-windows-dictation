@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { compileModule } from 'svelte/compiler';
+import { compile, compileModule } from 'svelte/compiler';
+import { render as renderSvelteServer } from 'svelte/server';
 import ts from 'typescript';
 import {
   hasSeenLaunchIntro,
@@ -80,6 +81,7 @@ interface LaunchIntroProbe {
     staticMode: boolean;
     flightTransform: string;
     statusText: string;
+    continueFocusCalls: number;
   };
   dismissStatic(): void;
   handleKeydown(event: { key: string; preventDefault: () => void }): void;
@@ -87,6 +89,7 @@ interface LaunchIntroProbe {
 }
 
 let createAppProbe: (env: { localStorage: StorageLike; matchMedia: (query: string) => MediaQueryListLike }) => AppProbe;
+let renderAppMarkup: (env: { localStorage: StorageLike; matchMedia: (query: string) => MediaQueryListLike }) => string;
 let createLaunchIntroProbe: (
   props: { phase: string; modelName?: string; progressPercent?: number; replay?: boolean; onComplete: () => void },
   env: {
@@ -188,6 +191,7 @@ beforeAll(async () => {
         clearTimeout: env.clearTimeout ?? (() => {}),
       };
       const tick = () => Promise.resolve();
+      let continueFocusCalls = 0;
       globalThis.window = window;
       try {
         let controls;
@@ -196,10 +200,11 @@ beforeAll(async () => {
           let { phase, modelName, progressPercent, replay = false, onComplete } = props;
           ${nonMountIntroStatements.map((stmt) => stmt.getText(introSource)).join('\n')}
           plant = { querySelector: () => null };
+          continueButton = { focus: () => { continueFocusCalls += 1; } };
           const mountFn = ${mountCallbackText};
           stopMount = mountFn() ?? (() => {});
           controls = {
-            snapshot: () => ({ running, flying, staticMode, flightTransform, statusText }),
+            snapshot: () => ({ running, flying, staticMode, flightTransform, statusText, continueFocusCalls }),
             dismissStatic,
             handleKeydown,
           };
@@ -218,6 +223,54 @@ beforeAll(async () => {
       }
     }
   `;
+
+  // Compile App.svelte's real template (with stubbed child components) for SSR DOM attribute verification.
+  const stubComponentPath = join(probeDir, 'stub-component.mjs');
+  writeFileSync(
+    stubComponentPath,
+    `export default function StubComponent(payload) {
+      if (payload?.out !== undefined) return;
+      return '';
+    }\n`,
+  );
+  const stubComponentUrl = pathToFileURL(stubComponentPath).href;
+  const noopModulePath = join(probeDir, 'noop-module.mjs');
+  writeFileSync(
+    noopModulePath,
+    `import { readable } from ${JSON.stringify(import.meta.resolve('svelte/store'))};
+    export const serverStatusState = readable({ phase: 'connecting', announcement: '', state: null });
+    export function initializeServerStatus() {}
+    export function disposeServerStatus() {}
+    export function initializeRecordingRendererState() { return () => {}; }
+    export function hasVisibleNavigationBlocker() { return false; }
+    `,
+  );
+  const noopModuleUrl = pathToFileURL(noopModulePath).href;
+  const svelteInternalServer = import.meta.resolve('svelte/internal/server');
+
+  const transpiledAppScript = new Bun.Transpiler({ loader: 'ts' }).transformSync(appScript);
+  const appMarkup = appSvelte.replace(/<script lang="ts">[\s\S]*?<\/script>/, `<script>\n${transpiledAppScript}\n</script>`);
+  const compiledAppSsr = compile(appMarkup, { filename: 'App.svelte', generate: 'server', dev: false }).js.code
+    .replaceAll('svelte/internal/server', svelteInternalServer)
+    .replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(import.meta.resolve('svelte'))}`)
+    .replace(/from ['"][^'"]+\.svelte['"]/g, `from ${JSON.stringify(stubComponentUrl)}`)
+    .replace(/from ['"]\.\/launch-intro['"]/g, `from ${JSON.stringify(launchIntroHelperUrl)}`)
+    .replace(/from ['"]\.\/(?:server-status|recording-renderer-state|navigation-shortcuts)['"]/g, `from ${JSON.stringify(noopModuleUrl)}`);
+  const appSsrPath = join(probeDir, 'app-ssr.mjs');
+  writeFileSync(appSsrPath, compiledAppSsr);
+  const appSsrMod = await import(pathToFileURL(appSsrPath).href);
+  renderAppMarkup = (env) => {
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      localStorage: env.localStorage,
+      matchMedia: env.matchMedia,
+    } as unknown as Window & typeof globalThis;
+    try {
+      return renderSvelteServer(appSsrMod.default).body;
+    } finally {
+      globalThis.window = prevWindow;
+    }
+  };
 
   const compileProbe = (name: string, tsSource: string) => {
     const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(tsSource);
@@ -501,7 +554,14 @@ describe('App.svelte and LaunchIntro.svelte behavioral wiring', () => {
         expect(intro.snapshot().staticMode).toBeTrue();
         expect(app.snapshot().introVisible).toBeTrue();
 
+        const focusBeforeTab = intro.snapshot().continueFocusCalls;
         let prevented = false;
+        intro.handleKeydown({ key: 'Tab', preventDefault: () => { prevented = true; } });
+        expect(prevented).toBeTrue();
+        expect(intro.snapshot().continueFocusCalls).toBe(focusBeforeTab + 1);
+        expect(app.snapshot().introVisible).toBeTrue();
+
+        prevented = false;
         intro.handleKeydown({ key: 'Escape', preventDefault: () => { prevented = true; } });
         expect(prevented).toBeTrue();
         expect(app.snapshot().introVisible).toBeFalse();
@@ -512,6 +572,21 @@ describe('App.svelte and LaunchIntro.svelte behavioral wiring', () => {
     } finally {
       app.dispose();
     }
+  });
+
+  test('App shell body is inert and aria-hidden while intro is visible and restored afterwards', () => {
+    const storage = createMemoryStorage();
+    const media = createMediaQueryController(false);
+
+    const duringIntroHtml = renderAppMarkup({ localStorage: storage, matchMedia: media.matchMedia });
+    expect(duringIntroHtml).toMatch(/<div class="eve-shell__body"[^>]*aria-hidden="true"[^>]*inert/);
+    expect(duringIntroHtml).toContain('class="eve-shell app-shell--booting"');
+
+    markLaunchIntroSeen(storage);
+    const afterIntroHtml = renderAppMarkup({ localStorage: storage, matchMedia: media.matchMedia });
+    expect(afterIntroHtml).toContain('<div class="eve-shell__body" aria-hidden="false">');
+    expect(afterIntroHtml).not.toMatch(/<div class="eve-shell__body"[^>]*\binert\b/);
+    expect(afterIntroHtml).not.toContain('app-shell--booting');
   });
 
   test('App.svelte passes replay and completeIntro to LaunchIntro and keeps DEFAULT_SETTINGS clean', () => {
