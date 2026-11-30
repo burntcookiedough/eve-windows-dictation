@@ -196,6 +196,11 @@
   );
   let gpuPackNeedsAttention = $derived(gpuPackState?.status === 'failed' || !!gpuPackActionError);
   let serverDiagnosticsNeedAttention = $derived(sharedServerState?.status === 'error');
+  // Open Troubleshooting for a server error or a pending Device or Precision change.
+  let troubleshootingNeedsAttention = $derived(
+    serverDiagnosticsNeedAttention ||
+    (stagedPreset === null && ('whisper_device' in pendingEngine || 'whisper_compute_type' in pendingEngine))
+  );
   let canRestartServer = $derived(
     !serverRestarting && sharedServerState?.managed === true && sharedServerState.status === 'running'
   );
@@ -237,7 +242,7 @@
       ? 'Server not connected'
       : !serverSettings
         ? 'Loading settings…'
-        : `Device ${getSettingValue<string>('whisper_device') ?? 'auto'} · Precision ${getSettingValue<string>('whisper_compute_type') ?? 'default'}`
+        : `Language ${getSettingValue<string | null>('whisper_language') ?? 'auto detect'}`
   );
   let gpuPackSummary = $derived(
     gpuPackActionError
@@ -282,6 +287,11 @@
           : sharedServerState?.status === 'error'
             ? 'Needs attention'
             : 'Not connected'
+  );
+  let troubleshootingSummary = $derived(
+    serverConnected && serverSettings
+      ? `${serverDiagnosticsSummary} · Device ${getSettingValue<string>('whisper_device') ?? 'auto'} · Precision ${getSettingValue<string>('whisper_compute_type') ?? 'default'}`
+      : serverDiagnosticsSummary
   );
 
   // Whether the current engine supports hotwords, as reported by the server.
@@ -946,20 +956,134 @@
             <span>{speechModelSummary}</span><span class="settings-chevron" aria-hidden="true">›</span>
           </button>
         </SettingsRow>
-        <SettingsRow label="Server" description={serverStatusLabel}>
-          <div class="settings-server-inline" data-state={$serverStatusState.phase}>
-            <span class="settings-state-mark" aria-hidden="true"></span>
-            <span>{serverStatusLabel}</span>
-            <button type="button" class="settings-link settings-secondary-link settings-server-restart" onclick={restartServer} disabled={!canRestartServer} aria-label="Restart managed speech server">
-              {serverRestarting ? 'restarting…' : 'restart'}
-            </button>
-          </div>
-        </SettingsRow>
         {#if engineFailureMessage}
           <p data-settings-readiness role="alert" class="settings-engine-message" data-state="error">{engineFailureMessage}</p>
         {:else if enginePendingMessage}
           <p data-settings-readiness class="settings-engine-message" data-state="pending">{enginePendingMessage}</p>
         {/if}
+
+        <div data-gpu-pack-card class="settings-gpu-support">
+          <div class="settings-gpu-heading">
+            <span>Optional GPU support</span>
+            {#if gpuPackState?.status === 'downloading'}
+              <span>{getGpuPackProgress(gpuPackState)}%</span>
+            {:else if gpuPackState?.status === 'missing'}
+              <div class="settings-gpu-actions">
+              <button
+                type="button"
+                data-gpu-pack-action
+                class="settings-link settings-gpu-action"
+                onclick={installGpuPack}
+                disabled={gpuPackOperating}
+                aria-busy={gpuPackOperating}
+              >
+                {gpuPackOperating ? 'starting…' : 'download GPU support'}
+              </button>
+                <button
+                  type="button"
+                  data-gpu-pack-remove
+                  class="settings-link settings-gpu-action"
+                  onclick={promptRemoveGpuPack}
+                  disabled={gpuPackOperating}
+                  aria-busy={gpuPackOperating}
+                >
+                  remove
+                </button>
+              </div>
+            {:else if gpuPackState?.status === 'ready'}
+              <div class="settings-gpu-actions">
+                <button
+                  type="button"
+                  data-gpu-pack-repair
+                  class="settings-link settings-gpu-action"
+                  onclick={repairGpuPack}
+                  disabled={gpuPackOperating}
+                  aria-busy={gpuPackOperating}
+                >
+                  {gpuPackOperating ? 'working…' : 'repair'}
+                </button>
+                <button
+                  type="button"
+                  data-gpu-pack-remove
+                  class="settings-link settings-gpu-action"
+                  onclick={promptRemoveGpuPack}
+                  disabled={gpuPackOperating}
+                  aria-busy={gpuPackOperating}
+                >
+                  remove
+                </button>
+              </div>
+            {:else if gpuPackState?.status === 'failed'}
+              <div class="settings-gpu-actions">
+                {#if gpuPackState.code === 'pack_invalid' || gpuPackState.code === 'integrity_failed'}
+                  <button type="button" data-gpu-pack-repair class="settings-link settings-gpu-action"
+                    onclick={repairGpuPack} disabled={gpuPackOperating} aria-busy={gpuPackOperating}>
+                    {gpuPackOperating ? 'working…' : 'repair'}
+                  </button>
+                {:else if gpuPackState.retryable}
+                <button
+                  type="button"
+                  data-gpu-pack-action
+                  class="settings-link settings-gpu-action"
+                  onclick={installGpuPack}
+                  disabled={gpuPackOperating}
+                  aria-busy={gpuPackOperating}
+                >
+                  {gpuPackOperating ? 'starting…' : 'try again'}
+                </button>
+                {/if}
+                  <button
+                    type="button"
+                    data-gpu-pack-remove
+                    class="settings-link settings-gpu-action"
+                    onclick={promptRemoveGpuPack}
+                    disabled={gpuPackOperating}
+                    aria-busy={gpuPackOperating}
+                  >
+                    remove
+                  </button>
+              </div>
+            {/if}
+          </div>
+          <p data-gpu-pack-status>
+            {#if !gpuPackState}
+              Checking GPU support…
+            {:else if gpuPackState.status === 'unavailable'}
+              GPU support is unavailable; CPU remains available.
+            {:else if gpuPackState.status === 'missing'}
+              CUDA support is not installed; CPU remains available.
+            {:else if gpuPackState.status === 'downloading'}
+              Downloading {formatGpuPackSize(gpuPackState.receivedBytes)} of {formatGpuPackSize(gpuPackState.totalBytes)}.
+            {:else if gpuPackState.status === 'validating'}
+              Verifying downloaded GPU files…
+            {:else if gpuPackState.status === 'ready'}
+              {sharedServerState?.runtime?.pack_id === gpuPackState.packId
+                ? sharedServerState.runtime?.effective_device === 'cuda'
+                  ? 'Installed · GPU active.'
+                  : sharedServerState.runtime?.effective_device === 'cpu'
+                    ? 'Installed · CPU fallback is active. Your device preference is unchanged.'
+                    : 'Installed · the speech server has not reported its active device.'
+                : 'Installed · restart the speech server to use GPU support.'}
+            {:else if gpuPackState.code === 'busy'}
+              Another operation or running speech server is using GPU support. Stop the server through its owner, then retry.
+            {:else if gpuPackState.code === 'insufficient_space'}
+              Not enough disk space to install GPU support. Free space on the application data drive, then retry.
+            {:else if gpuPackState.code === 'space_unknown'}
+              Could not verify available disk space. Check that application storage is available, then retry.
+            {:else if gpuPackState.code === 'integrity_failed' || gpuPackState.code === 'pack_invalid'}
+              GPU files did not pass integrity checks.
+            {:else if gpuPackState.code === 'download_failed'}
+              The GPU support download was interrupted.
+            {:else}
+              Eve could not verify GPU support.
+            {/if}
+          </p>
+          {#if gpuPackState?.status === 'downloading'}
+            <progress value={getGpuPackProgress(gpuPackState)} max="100" aria-label="GPU support download progress"></progress>
+          {/if}
+          {#if gpuPackActionError}<p role="alert">{gpuPackActionError}</p>{/if}
+          <p class="settings-note">Runtime: {currentRuntimeSummary}. Installing support does not change the selected device.</p>
+        </div>
 
         <SettingsGroup
           title="Advanced"
@@ -967,7 +1091,7 @@
           variant="content"
           collapsible
           summary={advancedSettingsSummary}
-          open={advancedSettingsNeedAttention}
+          open={advancedSettingsNeedAttention || troubleshootingNeedsAttention}
         >
           <div data-advanced-settings class="settings-advanced">
             {#if !serverConnected}
@@ -976,26 +1100,6 @@
               <p class="settings-note">Loading engine settings…</p>
             {:else}
               <div id="compatibility-controls" data-compatibility-controls>
-                {#if serverSettings.whisper_device && isVisible(serverSettings.whisper_device)}
-                  <SettingsRow label="Device" description="Hardware device used for speech inference.">
-                    <EveDropdown
-                      label="Whisper device"
-                      value={String(getSettingValue('whisper_device') ?? serverSettings.whisper_device.value)}
-                      options={toDropdownOptions(getOptions('whisper_device'))}
-                      onchange={(value) => updateEngineSetting('whisper_device', value)}
-                    />
-                  </SettingsRow>
-                {/if}
-                {#if serverSettings.whisper_compute_type}
-                  <SettingsRow label="Precision" description={serverSettings.whisper_compute_type.description ?? 'Numeric precision used by the speech engine.'}>
-                    <EveDropdown
-                      label={serverSettings.whisper_compute_type.label}
-                      value={String(getSettingValue('whisper_compute_type') ?? serverSettings.whisper_compute_type.value)}
-                      options={toDropdownOptions(getWhisperComputeOptions())}
-                      onchange={(value) => updateEngineSetting('whisper_compute_type', value)}
-                    />
-                  </SettingsRow>
-                {/if}
                 {#if serverSettings.whisper_language && isVisible(serverSettings.whisper_language)}
                   <SettingsRow label="Language" description={serverSettings.whisper_language.description ?? 'Language hint for transcription.'}>
                     <EveDropdown
@@ -1007,7 +1111,77 @@
                   </SettingsRow>
                 {/if}
               </div>
+            {/if}
 
+            <SettingsGroup
+              title="Troubleshooting"
+              id="troubleshooting-heading"
+              variant="content"
+              collapsible
+              summary={troubleshootingSummary}
+              open={troubleshootingNeedsAttention}
+            >
+              <div data-settings-troubleshooting class="settings-troubleshooting">
+                <SettingsRow label="Server" description={serverStatusLabel}>
+                  <div class="settings-server-inline" data-state={$serverStatusState.phase}>
+                    <span class="settings-state-mark" aria-hidden="true"></span>
+                    <span>{serverStatusLabel}</span>
+                    <button type="button" class="settings-link settings-secondary-link settings-server-restart" onclick={restartServer} disabled={!canRestartServer} aria-label="Restart managed speech server">
+                      {serverRestarting ? 'restarting…' : 'restart'}
+                    </button>
+                  </div>
+                </SettingsRow>
+                {#if serverConnected && serverSettings}
+                  <div data-engine-internals>
+                    {#if serverSettings.whisper_device && isVisible(serverSettings.whisper_device)}
+                      <SettingsRow label="Device" description="Hardware device used for speech inference.">
+                        <EveDropdown
+                          label="Whisper device"
+                          value={String(getSettingValue('whisper_device') ?? serverSettings.whisper_device.value)}
+                          options={toDropdownOptions(getOptions('whisper_device'))}
+                          onchange={(value) => updateEngineSetting('whisper_device', value)}
+                        />
+                      </SettingsRow>
+                    {/if}
+                    {#if serverSettings.whisper_compute_type}
+                      <SettingsRow label="Precision" description={serverSettings.whisper_compute_type.description ?? 'Numeric precision used by the speech engine.'}>
+                        <EveDropdown
+                          label={serverSettings.whisper_compute_type.label}
+                          value={String(getSettingValue('whisper_compute_type') ?? serverSettings.whisper_compute_type.value)}
+                          options={toDropdownOptions(getWhisperComputeOptions())}
+                          onchange={(value) => updateEngineSetting('whisper_compute_type', value)}
+                        />
+                      </SettingsRow>
+                    {/if}
+                  </div>
+                  {#if sharedEngineStatus}
+                    <div data-engine-status class="settings-engine-details">
+                      <div class="settings-engine-summary">
+                        <span>Engine: {sharedEngineStatus.status === 'ready' && !sharedEngineStatus.pending ? 'ready' : sharedEngineStatus.status === 'error' ? 'needs attention' : 'preparing'}</span>
+                        {#if sharedEngineStatus.info}
+                          <span>~{sharedEngineStatus.info.model_size_gb} GB model</span>
+                        {/if}
+                      </div>
+                      {#if sharedEngineStatus.pending?.message}<span>{sharedEngineStatus.pending.message}</span>{/if}
+                      {#if sharedEngineStatus.message}<span>{sharedEngineStatus.message}</span>{/if}
+                      {#if sharedEngineStatus.info}
+                        {#if sharedEngineStatus.info.gpu_vram_gb != null}
+                          <span title={sharedEngineStatus.info.gpu_name ?? 'GPU'}>{sharedEngineStatus.info.gpu_name ?? 'GPU'} · {sharedEngineStatus.info.gpu_vram_gb.toFixed(1)} GB VRAM</span>
+                        {/if}
+                        {#if sharedEngineStatus.info.estimated_max_duration_s != null}
+                          <span title={estimatedDurationTooltip(sharedEngineStatus.info)}>Estimated max recording: {formatEstimatedDuration(sharedEngineStatus.info.estimated_max_duration_s)}</span>
+                        {/if}
+                      {/if}
+                    </div>
+                  {/if}
+                {/if}
+                <div data-server-diagnostics class="settings-diagnostics">
+                  <ServerView embedded />
+                </div>
+              </div>
+            </SettingsGroup>
+
+            {#if serverConnected && serverSettings}
               {#if hasPendingCompatibilityChanges(pendingEngine, stagedPreset)}
                 <div data-compatibility-footer class="settings-pending-actions">
                   <p>Compatibility changes require an engine reload.</p>
@@ -1022,163 +1196,7 @@
                   {#if engineApplyError}<p role="alert" data-state="error">{engineApplyError}</p>{/if}
                 </div>
               {/if}
-
-              {#if sharedEngineStatus}
-                <div data-engine-status class="settings-engine-details">
-                  <div class="settings-engine-summary">
-                    <span>Engine: {sharedEngineStatus.status === 'ready' && !sharedEngineStatus.pending ? 'ready' : sharedEngineStatus.status === 'error' ? 'needs attention' : 'preparing'}</span>
-                    {#if sharedEngineStatus.info}
-                      <span>~{sharedEngineStatus.info.model_size_gb} GB model</span>
-                    {/if}
-                  </div>
-                  {#if sharedEngineStatus.pending?.message}<span>{sharedEngineStatus.pending.message}</span>{/if}
-                  {#if sharedEngineStatus.message}<span>{sharedEngineStatus.message}</span>{/if}
-                  {#if sharedEngineStatus.info}
-                    {#if sharedEngineStatus.info.gpu_vram_gb != null}
-                      <span title={sharedEngineStatus.info.gpu_name ?? 'GPU'}>{sharedEngineStatus.info.gpu_name ?? 'GPU'} · {sharedEngineStatus.info.gpu_vram_gb.toFixed(1)} GB VRAM</span>
-                    {/if}
-                    {#if sharedEngineStatus.info.estimated_max_duration_s != null}
-                      <span title={estimatedDurationTooltip(sharedEngineStatus.info)}>Estimated max recording: {formatEstimatedDuration(sharedEngineStatus.info.estimated_max_duration_s)}</span>
-                    {/if}
-                  {/if}
-                </div>
-              {/if}
             {/if}
-
-            <div data-gpu-pack-card class="settings-gpu-support">
-              <div class="settings-gpu-heading">
-                <span>Optional GPU support</span>
-                {#if gpuPackState?.status === 'downloading'}
-                  <span>{getGpuPackProgress(gpuPackState)}%</span>
-                {:else if gpuPackState?.status === 'missing'}
-                  <div class="settings-gpu-actions">
-                  <button
-                    type="button"
-                    data-gpu-pack-action
-                    class="settings-link settings-gpu-action"
-                    onclick={installGpuPack}
-                    disabled={gpuPackOperating}
-                    aria-busy={gpuPackOperating}
-                  >
-                    {gpuPackOperating ? 'starting…' : 'download GPU support'}
-                  </button>
-                    <button
-                      type="button"
-                      data-gpu-pack-remove
-                      class="settings-link settings-gpu-action"
-                      onclick={promptRemoveGpuPack}
-                      disabled={gpuPackOperating}
-                      aria-busy={gpuPackOperating}
-                    >
-                      remove
-                    </button>
-                  </div>
-                {:else if gpuPackState?.status === 'ready'}
-                  <div class="settings-gpu-actions">
-                    <button
-                      type="button"
-                      data-gpu-pack-repair
-                      class="settings-link settings-gpu-action"
-                      onclick={repairGpuPack}
-                      disabled={gpuPackOperating}
-                      aria-busy={gpuPackOperating}
-                    >
-                      {gpuPackOperating ? 'working…' : 'repair'}
-                    </button>
-                    <button
-                      type="button"
-                      data-gpu-pack-remove
-                      class="settings-link settings-gpu-action"
-                      onclick={promptRemoveGpuPack}
-                      disabled={gpuPackOperating}
-                      aria-busy={gpuPackOperating}
-                    >
-                      remove
-                    </button>
-                  </div>
-                {:else if gpuPackState?.status === 'failed'}
-                  <div class="settings-gpu-actions">
-                    {#if gpuPackState.code === 'pack_invalid' || gpuPackState.code === 'integrity_failed'}
-                      <button type="button" data-gpu-pack-repair class="settings-link settings-gpu-action"
-                        onclick={repairGpuPack} disabled={gpuPackOperating} aria-busy={gpuPackOperating}>
-                        {gpuPackOperating ? 'working…' : 'repair'}
-                      </button>
-                    {:else if gpuPackState.retryable}
-                    <button
-                      type="button"
-                      data-gpu-pack-action
-                      class="settings-link settings-gpu-action"
-                      onclick={installGpuPack}
-                      disabled={gpuPackOperating}
-                      aria-busy={gpuPackOperating}
-                    >
-                      {gpuPackOperating ? 'starting…' : 'try again'}
-                    </button>
-                    {/if}
-                      <button
-                        type="button"
-                        data-gpu-pack-remove
-                        class="settings-link settings-gpu-action"
-                        onclick={promptRemoveGpuPack}
-                        disabled={gpuPackOperating}
-                        aria-busy={gpuPackOperating}
-                      >
-                        remove
-                      </button>
-                  </div>
-                {/if}
-              </div>
-              <p data-gpu-pack-status>
-                {#if !gpuPackState}
-                  Checking GPU support…
-                {:else if gpuPackState.status === 'unavailable'}
-                  GPU support is unavailable; CPU remains available.
-                {:else if gpuPackState.status === 'missing'}
-                  CUDA support is not installed; CPU remains available.
-                {:else if gpuPackState.status === 'downloading'}
-                  Downloading {formatGpuPackSize(gpuPackState.receivedBytes)} of {formatGpuPackSize(gpuPackState.totalBytes)}.
-                {:else if gpuPackState.status === 'validating'}
-                  Verifying downloaded GPU files…
-                {:else if gpuPackState.status === 'ready'}
-                  {sharedServerState?.runtime?.pack_id === gpuPackState.packId
-                    ? sharedServerState.runtime?.effective_device === 'cuda'
-                      ? 'Installed · GPU active.'
-                      : sharedServerState.runtime?.effective_device === 'cpu'
-                        ? 'Installed · CPU fallback is active. Your device preference is unchanged.'
-                        : 'Installed · the speech server has not reported its active device.'
-                    : 'Installed · restart the speech server to use GPU support.'}
-                {:else if gpuPackState.code === 'busy'}
-                  Another operation or running speech server is using GPU support. Stop the server through its owner, then retry.
-                {:else if gpuPackState.code === 'insufficient_space'}
-                  Not enough disk space to install GPU support. Free space on the application data drive, then retry.
-                {:else if gpuPackState.code === 'space_unknown'}
-                  Could not verify available disk space. Check that application storage is available, then retry.
-                {:else if gpuPackState.code === 'integrity_failed' || gpuPackState.code === 'pack_invalid'}
-                  GPU files did not pass integrity checks.
-                {:else if gpuPackState.code === 'download_failed'}
-                  The GPU support download was interrupted.
-                {:else}
-                  Eve could not verify GPU support.
-                {/if}
-              </p>
-              {#if gpuPackState?.status === 'downloading'}
-                <progress value={getGpuPackProgress(gpuPackState)} max="100" aria-label="GPU support download progress"></progress>
-              {/if}
-              {#if gpuPackActionError}<p role="alert">{gpuPackActionError}</p>{/if}
-              <p class="settings-note">Runtime: {currentRuntimeSummary}. Installing support does not change the selected device.</p>
-            </div>
-
-            <SettingsGroup
-              title="Diagnostics"
-              variant="content"
-              collapsible
-              summary={serverDiagnosticsSummary}
-              open={serverDiagnosticsNeedAttention}
-            >
-              <div data-server-diagnostics class="settings-diagnostics">
-                <ServerView embedded />
-              </div>
-            </SettingsGroup>
           </div>
         </SettingsGroup>
       </SettingsSection>
@@ -1517,6 +1535,10 @@
   .settings-advanced {
     min-width: 0;
     padding-bottom: 9px;
+  }
+
+  .settings-troubleshooting {
+    min-width: 0;
   }
 
   :global(.settings-view .settings-section .settings-disclosure-summary) {

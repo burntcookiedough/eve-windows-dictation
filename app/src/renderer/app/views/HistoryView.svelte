@@ -24,8 +24,8 @@
     { value: 'json', label: 'JSON' },
     { value: 'csv', label: 'CSV' },
   ];
-  type SessionFilter = 'all' | DictationSessionMode | 'edited';
-  const SESSION_FILTERS: SessionFilter[] = ['all', 'quick', 'long', 'edited'];
+  type SessionFilter = 'all' | DictationSessionMode;
+  const SESSION_FILTERS: SessionFilter[] = ['all', 'quick', 'long'];
   interface HistoryDayGroup {
     date: string;
     label: string;
@@ -75,14 +75,15 @@
   let loadedWordCount = $derived(visibleHistory.reduce((sum, item) => sum + (item.wordCount ?? countWords(item.text)), 0));
   let loadedCountLabel = $derived(`${formatInteger(visibleHistory.length)}${hasMore ? '+' : ''} · ${formatInteger(loadedWordCount)}${hasMore ? '+' : ''} words`);
   let loadedCountDescription = $derived(`${visibleHistory.length} ${visibleHistory.length === 1 ? 'entry' : 'entries'} and ${formatInteger(loadedWordCount)} words loaded${hasMore ? ', more history is available' : ', all matching history is loaded'}`);
-  let hasActiveFilters = $derived(Boolean(sessionFilter !== 'all' || dateFrom || dateTo || minDuration || maxDuration || minConfidence));
+  // Date, duration and confidence live behind More; count them so a collapsed panel still shows they apply.
+  let hiddenFilterCount = $derived([dateFrom, dateTo, minDuration, maxDuration, minConfidence].filter(Boolean).length);
+  let hasActiveFilters = $derived(sessionFilter !== 'all' || hiddenFilterCount > 0);
 
   function buildFilters(): HistoryFilters | undefined {
     const filters: HistoryFilters = {};
     let hasFilters = false;
     if (searchQuery.trim()) { filters.text = searchQuery.trim(); hasFilters = true; }
     if (sessionFilter === 'quick' || sessionFilter === 'long') { filters.sessionMode = sessionFilter; hasFilters = true; }
-    if (sessionFilter === 'edited') { filters.editedOnly = true; hasFilters = true; }
     if (dateFrom) {
       const start = new Date(`${dateFrom}T00:00:00`);
       if (Number.isFinite(start.getTime())) { filters.dateFrom = start.getTime(); hasFilters = true; }
@@ -363,7 +364,6 @@
       if (filters?.minDuration !== undefined && entry.audioDuration < filters.minDuration) shouldAdd = false;
       if (filters?.maxDuration !== undefined && entry.audioDuration > filters.maxDuration) shouldAdd = false;
       if (filters?.minConfidence !== undefined && entry.confidence < filters.minConfidence) shouldAdd = false;
-      if (filters?.editedOnly && entry.editedAt === undefined) shouldAdd = false;
       if (pendingIds.has(entry.id)) shouldAdd = false;
       if (shouldAdd && !history.some((item) => item.id === entry.id)) {
         if (loading) {
@@ -484,13 +484,13 @@
           type="button"
           data-history-more-filters
           class="quiet-toggle"
-          class:active={hasActiveFilters}
+          class:active={hiddenFilterCount > 0}
           class:open={showFilters}
-          aria-label={hasActiveFilters ? 'More filters, active' : 'More filters'}
+          aria-label={hiddenFilterCount > 0 ? `More filters, ${hiddenFilterCount} active` : 'More filters'}
           aria-expanded={showFilters}
           onclick={() => showFilters = !showFilters}
         >
-          <span>{showFilters ? 'less filters' : 'more filters'}</span><span class="filter-chevron" aria-hidden="true"></span>
+          <span>{showFilters ? 'less filters' : 'more filters'}{#if hiddenFilterCount > 0}&nbsp;· {hiddenFilterCount}{/if}</span><span class="filter-chevron" aria-hidden="true"></span>
         </button>
       </div>
       <div class="toolbar-actions" aria-label="History actions">

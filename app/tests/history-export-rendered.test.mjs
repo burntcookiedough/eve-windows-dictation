@@ -159,8 +159,8 @@ describe('rendered History export controls', () => {
       all: ['fixture-1', 'fixture-2'],
       quick: ['fixture-1'],
       long: ['fixture-2'],
-      edited: ['fixture-1'],
     });
+    expect(result.historyControls.editedTabPresent).toBeFalse();
   });
 
   test('search, extended filters, expansion, copy, deferred Undo, and delete use History handlers', () => {
