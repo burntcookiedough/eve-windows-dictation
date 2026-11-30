@@ -1,12 +1,17 @@
 """Unit tests for site media capture helpers (without launching Electron)."""
 from __future__ import annotations
 
+import argparse
+import asyncio
 import json
+import os
 import re
+import subprocess
 import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -163,6 +168,130 @@ class CaptureSiteMediaTests(unittest.TestCase):
             self.assertEqual(record["id"], "seed-1")
             self.assertEqual(record["audio_sha256"], clip["sha256"])
             self.assertEqual(record["duration_s"], 3.2)
+
+    def test_run_ffmpeg_checked_passes_timeout_and_raises_on_timeout(self):
+        with mock.patch.object(
+            media.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=12),
+        ) as run_mock:
+            with self.assertRaisesRegex(media.MediaCaptureError, "timed out after 12s"):
+                media._run_ffmpeg_checked(["ffmpeg", "-version"], "ffmpeg postprocess", timeout_s=12)
+            self.assertEqual(run_mock.call_args.kwargs["timeout"], 12)
+
+    def test_capture_gdigrab_recording_stops_with_q_and_kills_on_wait_timeout(self):
+        class FakeStdin:
+            def __init__(self) -> None:
+                self.writes: list[bytes] = []
+                self.flushed = False
+                self.closed = False
+
+            def write(self, data: bytes) -> int:
+                self.writes.append(data)
+                return len(data)
+
+            def flush(self) -> None:
+                self.flushed = True
+
+            def close(self) -> None:
+                self.closed = True
+
+        class FakeProc:
+            def __init__(self, *, time_out_wait: bool) -> None:
+                self.stdin = FakeStdin()
+                self.returncode = 0
+                self.killed = False
+                self.wait_calls: list[int | None] = []
+                self._time_out_wait = time_out_wait
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                self.wait_calls.append(timeout)
+                if self._time_out_wait and len(self.wait_calls) == 1:
+                    raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 15)
+                return self.returncode
+
+            def kill(self) -> None:
+                self.killed = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_video = Path(tmp) / "demo.mkv"
+
+            async def fake_drive() -> float:
+                raw_video.write_bytes(b"video")
+                return 2.5
+
+            graceful = FakeProc(time_out_wait=False)
+            with mock.patch.object(media.subprocess, "Popen", return_value=graceful):
+                delay_ms = asyncio.run(media._capture_gdigrab_recording(raw_video, (10, 20, 800, 500), fake_drive))
+            self.assertIsInstance(delay_ms, int)
+            self.assertEqual(graceful.stdin.writes, [b"q"])
+            self.assertTrue(graceful.stdin.flushed)
+            self.assertTrue(graceful.stdin.closed)
+            self.assertFalse(graceful.killed)
+            self.assertEqual(graceful.wait_calls, [15])
+
+            hung = FakeProc(time_out_wait=True)
+            with mock.patch.object(media.subprocess, "Popen", return_value=hung):
+                asyncio.run(media._capture_gdigrab_recording(raw_video, (10, 20, 800, 500), fake_drive))
+            self.assertEqual(hung.stdin.writes, [b"q"])
+            self.assertTrue(hung.killed)
+            self.assertEqual(hung.wait_calls, [15, 5])
+
+    def test_run_falls_back_to_desktop_editor_on_notepad_attempt_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner_temp = Path(tmp)
+            root = runner_temp / "job"
+            install = root / "install"
+            out_dir = root / "out"
+            install.mkdir(parents=True)
+
+            diag = {"delivery": "saved", "b4_perf": {"pastePreDispatchReason": "clipboard_sequence_unavailable"}}
+            fallback_result = {"target": "desktop-editor", "observed_text": "Eve.", "capture_rect": [0, 0, 800, 500]}
+            calls: list[str] = []
+
+            def fake_reset(path: Path) -> Path:
+                calls.append("reset")
+                return path / "profile" / "Eve"
+
+            async def fake_notepad(*_args, **_kwargs):
+                calls.append("notepad")
+                raise media.NotepadAttemptError("notepad-insertion-mismatch", diag)
+
+            async def fake_fallback(*_args, **_kwargs):
+                calls.append("fallback")
+                return dict(fallback_result)
+
+            async def fake_seed(_root, _install, clips):
+                calls.append(f"seed:{len(clips)}")
+                return [c["text"] for c in clips]
+
+            async def fake_screenshots(*_args, **_kwargs):
+                calls.append("screenshots")
+                return {"home": {"file": "eve-home.png"}}
+
+            args = argparse.Namespace(root=root, install=install, out_dir=out_dir)
+            with (
+                mock.patch.dict(os.environ, {"RUNNER_TEMP": str(runner_temp), "VERIFIED_VERSION": "0.9.0-beta.2"}),
+                mock.patch.object(media, "synthesize_tts_wav", return_value=2.0),
+                mock.patch.object(media, "build_clip_metadata", side_effect=lambda item, wav, dur: {**item, "audio": str(wav), "duration_s": dur}),
+                mock.patch.object(media, "Win32DesktopHelper", return_value=mock.Mock()),
+                mock.patch.object(media, "reset_eve_profile", side_effect=fake_reset),
+                mock.patch.object(media, "record_demo_with_notepad", side_effect=fake_notepad),
+                mock.patch.object(media, "record_demo_with_fallback_editor", side_effect=fake_fallback),
+                mock.patch.object(media, "seed_history", side_effect=fake_seed),
+                mock.patch.object(media, "capture_screenshots", side_effect=fake_screenshots),
+            ):
+                asyncio.run(media.run(args))
+
+            self.assertEqual(calls, ["reset", "notepad", "fallback", "reset", "seed:5", "screenshots"])
+            manifest = json.loads((out_dir / "capture-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["demo"]["target"], "desktop-editor")
+            self.assertEqual(manifest["demo"]["notepad_fallback_reason"], "notepad-insertion-mismatch")
+            self.assertEqual(manifest["demo"]["notepad_diagnostics"], diag)
+            self.assertEqual(manifest["seeded_count"], 5)
 
 
 if __name__ == "__main__":

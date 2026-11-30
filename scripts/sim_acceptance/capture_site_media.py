@@ -608,8 +608,18 @@ def build_postprocess_command(
     ]
 
 
-def _run_ffmpeg_checked(cmd: list[str], label: str) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(cmd, check=False, capture_output=True, text=True, creationflags=NO_WINDOW)
+def _run_ffmpeg_checked(cmd: list[str], label: str, timeout_s: float = 180) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            creationflags=NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MediaCaptureError(f"{label} timed out after {timeout_s}s") from exc
     if result.returncode != 0:
         err_tail = (result.stderr or "")[-1500:]
         raise MediaCaptureError(f"{label} exited {result.returncode}: {err_tail}")

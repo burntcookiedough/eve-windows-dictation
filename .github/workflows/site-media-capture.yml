@@ -39,12 +39,12 @@ jobs:
           python-version: '3.11'
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           version: '0.12.23'
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.2'
 
@@ -117,7 +117,7 @@ jobs:
           }
           ffmpeg -version | Select-Object -First 2
           ffprobe -version | Select-Object -First 2
-          python -m pip install --disable-pip-version-check -r scripts/sim_acceptance/requirements.txt pillow
+          python -m pip install --disable-pip-version-check -r scripts/sim_acceptance/requirements.txt pillow==12.3.0
           if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
 
       - name: Run unit tests for site media capture
