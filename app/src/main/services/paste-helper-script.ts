@@ -81,10 +81,6 @@ public class NativePaste {
   [DllImport("kernel32.dll")]
   public static extern void SetLastError(uint errorCode);
   [DllImport("user32.dll")]
-  public static extern bool OpenClipboard(IntPtr owner);
-  [DllImport("user32.dll")]
-  public static extern bool CloseClipboard();
-  [DllImport("user32.dll")]
   public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("kernel32.dll")]
   public static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
@@ -156,14 +152,6 @@ public class NativePaste {
     SetLastError(0);
     int count = CountClipboardFormats();
     return count == 0 && LastWin32Error() != 0 ? -1 : count;
-  }
-
-  // Whether no other process holds the clipboard open. Opening and closing it
-  // without changes leaves its contents and sequence untouched.
-  public static bool ClipboardFree() {
-    if (!OpenClipboard(IntPtr.Zero)) return false;
-    CloseClipboard();
-    return true;
   }
 
   // Bring the keydown window back only soon after the final, and only while
@@ -307,9 +295,6 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     }
     'formats' {
       $reply.formats = [NativePaste]::CountFormats()
-    }
-    'free' {
-      $reply.free = [NativePaste]::ClipboardFree()
     }
     'paste' {
       $target = [long]$request.targetWindowHandle

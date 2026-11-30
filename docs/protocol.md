@@ -444,29 +444,33 @@ Chromium tries to open a clipboard that another app holds for about 25 ms.
 After that, a read comes back with the standard formats listed but their data
 empty, and a write is dropped. Neither raises an error. Eve treats such a read
 as blocked. A read that lists no format while the paste helper's lock-free
-format count is not 0 is also blocked, because custom formats are listed only
-under the lock. Eve reads again up to 4 times, 25 ms apart, within the
-caller's deadline. This covers the baseline read, the read-back after Eve's
-write, the ownership and authorization checks, and the restore's content read.
-A clipboard that really holds an empty string or a zero-length format reads
-the same way. After the retries, Eve asks the helper whether any process holds
-the clipboard open. When it is free before and after an identical read, that
-read is accepted as the real content. Otherwise the read fails, and a failed
-baseline read aborts the paste before any write.
+format count is not exactly 0 is also blocked, because custom formats are
+listed only under the lock. Eve reads again up to 4 times, 25 ms apart, within
+the caller's deadline. These retries only read. They cover the baseline read,
+the read-back after Eve's write, the ownership and authorization checks, and
+the restore's content read. A read that stays blocked fails. Data that really
+is empty (an empty string, a zero-length format, or a delayed render whose
+owner fails) reads the same as a held clipboard, so it fails too. A failed
+baseline read aborts the paste before any write, and nothing is cleared. This
+case is rare and loses nothing: the dictation stays in History.
 
-The paste helper samples the sequence just before Eve's write in both paste
-modes. When the sequence has not moved since then, the write was dropped and
-Eve writes again, up to 4 times. Before each retry it reads the sequence again
-and never writes once it has moved, so a copy made during the wait wins.
+Eve samples the sequence just before its write in both paste modes. When the
+sequence has not moved since then, the write was dropped and Eve writes again,
+up to 4 times. Just before each retry it reads the sequence again and never
+writes once it has moved, so a copy made during the wait wins. About 1-2 ms
+remain between that check and the write. Electron offers no compare-and-swap,
+so that gap is accepted.
 
-If the read-back stays blocked and the sequence moved past the baseline, Eve
-skips the paste. Another app's copy also moves the sequence, so the restore
-then needs the clipboard to hold Eve's own plain text. If the restore cannot
-read the clipboard, or finds other content, it leaves the clipboard alone and
-logs a warning; the dictation may then stay on the clipboard. A read-back that
-fails for another reason arms no restore. When the read-back did verify the
-dictation and only the restore's content read stays blocked, the restore runs
-when the sequence still proves the dictation is on the clipboard.
+Eve restores the user's clipboard only with positive proof that the clipboard
+still holds exactly Eve's own write. A read-back must have verified the
+dictation, and the restore must then read content that matches it, after all
+waits, plus a matching sequence when one can be read. A read-back that fails,
+for any reason, schedules no restore: the dictation stays on the clipboard,
+and Eve logs that the restore was skipped. A restore whose content read stays
+blocked also leaves the clipboard alone. The next dictation keeps a pending
+restore's baseline only when the clipboard still matches that pending
+dictation. Otherwise the pending restore is discarded and the clipboard Eve
+finds becomes the new baseline.
 
 The read-back compares text with CRLF and LF line breaks treated as equal, so
 another app that rewrites spoken line breaks does not stop the paste. The
@@ -511,8 +515,9 @@ integrity level with its own. A higher level aborts the paste with code 23 and
 no keys sent. Eve then reports "Admin app: copied, not pasted" or "Admin app:
 saved to History", with the same clipboard handling as a foreground refusal. A
 level that cannot be read (SYSTEM, protected or another user's process) aborts
-with code 25 and is reported as not pasted, without the admin label. When `SendInput` inserts no keys, the paste aborts
-with code 24 and is reported as not pasted. A partial batch stays a delivery
+with code 25 and is reported as not pasted, without the admin label. When
+`SendInput` inserts no keys, the paste aborts with code 24 and is reported as
+not pasted. A partial batch stays a delivery
 failure, because some keys may have reached the window.
 Native format round trips and actual editor insertion still require isolated
 Windows product validation. Clipboard contents are retained only in memory.

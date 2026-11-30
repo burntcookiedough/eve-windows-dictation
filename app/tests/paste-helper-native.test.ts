@@ -13,8 +13,6 @@ const NATIVE_STATE = `
   public static uint SequenceNow = 77;
   public static int FormatCount = 1;
   public static int CountError = 0;
-  public static bool ClipboardHeld = false;
-  public static uint ClipboardOpens = 0;
   public static IntPtr Foreground = new IntPtr(12345);
   public static int InputsAccepted = -1;
   public static uint KeysSent = 0;
@@ -38,8 +36,6 @@ const NATIVE_API: Record<string, string> = {
   GetClipboardSequenceNumber: 'return SequenceNow;',
   CountClipboardFormats: 'return FormatCount;',
   SetLastError: '',
-  OpenClipboard: 'if (ClipboardHeld) return false; ClipboardOpens++; return true;',
-  CloseClipboard: 'ClipboardOpens--; return true;',
   GetWindowThreadProcessId: 'processId = TargetProcess; return 1;',
   OpenProcess: 'return (processId == TargetProcess ? TargetReadable : OwnReadable) ? new IntPtr((long)processId) : IntPtr.Zero;',
   OpenProcessToken: 'token = process; return true;',
@@ -300,30 +296,17 @@ test.skipIf(process.platform !== 'win32').each([
   expect(result.stdout.toString().trim()).toBe(String(expected));
 });
 
-test.skipIf(process.platform !== 'win32').each([
-  ['nobody holds the clipboard', '$false', 'True'],
-  ['another app holds the clipboard', '$true', 'False'],
-] as const)('the native lock probe reports free when %s and leaves it closed', (_case, held, free) => {
-  const result = runNativePaste(`
-[NativePaste]::ClipboardHeld = ${held}
-[NativePaste]::ClipboardFree()
-[NativePaste]::ClipboardOpens
-`);
-  expect(result.exitCode, result.stderr.toString()).toBe(0);
-  expect(result.stdout.toString().trim().split(/\s+/)).toEqual([free, '0']);
-});
-
-test.skipIf(process.platform !== 'win32')('the persistent helper answers the lock probe and a failed format count', () => {
+test.skipIf(process.platform !== 'win32')('the persistent helper reports a failed format count as -1', () => {
   const script = stubNative(buildPersistentPasteScript())
     .replace('public static int CountError = 0;', 'public static int CountError = 5;')
     .replace('public static int FormatCount = 1;', 'public static int FormatCount = 0;');
   const result = Bun.spawnSync(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
     Buffer.from(script, 'utf16le').toString('base64')], {
-    stdin: Buffer.from('{"id":1,"type":"free"}\n{"id":2,"type":"formats"}\n'), windowsHide: true,
+    stdin: Buffer.from('{"id":2,"type":"formats"}\n'), windowsHide: true,
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   expect(result.stdout.toString().trim().split(/\r?\n/).map(line => JSON.parse(line))).toEqual([
-    { id: 1, type: 'free', free: true }, { id: 2, type: 'formats', formats: -1 },
+    { id: 2, type: 'formats', formats: -1 },
   ]);
 }, 60_000);
 

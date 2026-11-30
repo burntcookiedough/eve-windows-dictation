@@ -29,9 +29,9 @@ const MAX_REPLY_LENGTH = 4096;
 const MAX_STDERR_LENGTH = 4096;
 const log = createLogger('PasteHelper');
 
-type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'free' | 'paste' | 'commit' | 'discard';
+type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'paste' | 'commit' | 'discard';
 // Requests that only read state. A late reply to one changes nothing.
-const readOnlyRequests: readonly string[] = ['foreground', 'current', 'sequence', 'formats', 'free'];
+const readOnlyRequests: readonly string[] = ['foreground', 'current', 'sequence', 'formats'];
 type HelperChannel = 'paste' | 'snapshot';
 type NativePasteAbortCode = typeof PasteAbortCode[keyof typeof PasteAbortCode];
 
@@ -346,15 +346,6 @@ export class PersistentPasteHelper {
     return this.request('paste', 'formats', timeoutMs);
   }
 
-  /** Whether no process holds the clipboard open right now, or null when unknown. */
-  async clipboardIsFree(answerByUnixMs = Infinity): Promise<boolean | null> {
-    if (!this.connections.paste?.ready) return null;
-    const timeoutMs = Math.min(SEQUENCE_TIMEOUT_MS, answerByUnixMs - Date.now());
-    if (!(timeoutMs > 0)) return null;
-    const free = await this.request('paste', 'free', timeoutMs);
-    return free === null ? null : free === 1;
-  }
-
   async paste(
     targetWindowHandle: number,
     clipboardSequence: number,
@@ -396,7 +387,7 @@ export class PersistentPasteHelper {
 
   private request(
     channel: HelperChannel,
-    type: 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'free' | 'paste',
+    type: 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'paste',
     timeoutMs: number,
     fields?: PasteRequest
   ): Promise<number | null> {
@@ -528,7 +519,7 @@ export class PersistentPasteHelper {
       return false;
     }
     if (!response || typeof response !== 'object') return false;
-    const { id, type, handle, sequence, formats, free, code, error, reason } = response as Record<string, unknown>;
+    const { id, type, handle, sequence, formats, code, error, reason } = response as Record<string, unknown>;
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return false;
     const pending = connection.requests.get(id);
     if (!pending) return false;
@@ -590,10 +581,6 @@ export class PersistentPasteHelper {
         // The helper reports -1 when Windows could not count the formats.
         if (type !== 'formats' || typeof formats !== 'number' || !Number.isSafeInteger(formats) || formats < -1) return false;
         result = formats < 0 ? null : formats;
-        break;
-      case 'free':
-        if (type !== 'free' || typeof free !== 'boolean') return false;
-        result = free ? 1 : 0;
         break;
       case 'commit':
         if (type === 'failed' && typeof error === 'string') failure = new Error(error);
