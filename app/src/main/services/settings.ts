@@ -8,10 +8,20 @@ import {
   type Settings,
   type WindowBounds,
 } from '../../shared/types.js';
+import type { ReleaseUpdateNotice } from '../../shared/release-update.js';
 import { applyLegacySettingsMigration, type MigratableSettingsStore } from './settings-migration.js';
 
+export interface ReleaseCheckStoreState {
+  lastCheckedAt?: number;
+  dismissedVersion?: string;
+  cachedNotice?: ReleaseUpdateNotice | null;
+}
+
 // Separate store for internal app state (not user-facing settings)
-const internalStore = new Store<{ mainWindowBounds?: WindowBounds }>({
+const internalStore = new Store<{
+  mainWindowBounds?: WindowBounds;
+  releaseCheck?: ReleaseCheckStoreState;
+}>({
   name: 'internal',
 });
 
@@ -95,6 +105,7 @@ export function getSettings(): Settings {
     launchOnBoot: store.get('launchOnBoot'),
     startMinimized: store.get('startMinimized'),
     appearance: store.get('appearance') === 'light' ? 'light' : 'dark',
+    checkForUpdates: store.get('checkForUpdates') !== false,
     hotwordsEnabled: store.get('hotwordsEnabled'),
     hotwordsCsl: store.get('hotwordsCsl'),
   };
@@ -124,4 +135,13 @@ export function getMainWindowBounds(): WindowBounds | undefined {
 
 export function setMainWindowBounds(bounds: WindowBounds): void {
   internalStore.set('mainWindowBounds', bounds);
+}
+
+export function getReleaseCheckState(): ReleaseCheckStoreState {
+  const stored = internalStore.get('releaseCheck');
+  return stored && typeof stored === 'object' ? stored : {};
+}
+
+export function setReleaseCheckState(state: ReleaseCheckStoreState): void {
+  internalStore.set('releaseCheck', state);
 }

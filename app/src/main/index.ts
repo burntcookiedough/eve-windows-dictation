@@ -16,7 +16,8 @@ import { createGpuPackManager, PINNED_GPU_PACK_DESCRIPTOR } from './services/gpu
 import { processFinalTranscription } from './services/pipeline.js';
 import { suspendClipboardPaste } from './services/clipboard.js';
 import { isPasteWarmingUp, pasteHelper, type ForegroundSnapshot } from './services/paste-helper.js';
-import { autoPasteEnabled, deliveryMode, getSettings, getSetting, onAutoPasteChange } from './services/settings.js';
+import { autoPasteEnabled, deliveryMode, getReleaseCheckState, getSettings, getSetting, onAutoPasteChange, setReleaseCheckState } from './services/settings.js';
+import { createReleaseUpdateChecker } from './services/release-check.js';
 import { LOCAL_SERVER_URL } from './services/server-api-url.js';
 import type { TextFrameFinal } from '../shared/protocol.js';
 import { GPU_PACK_CTRANSLATE2_BUILD_ID, IPC_CHANNELS } from '../shared/constants.js';
@@ -682,10 +683,17 @@ async function startApplication(): Promise<void> {
   log.info('Server manager initialized');
 
   // Set up IPC handlers before creating windows (renderers call handlers on mount)
-  setupIpcHandlers(historyService, serverManager, gpuPackManager);
+  const releaseChecker = createReleaseUpdateChecker({
+    currentVersion: app.getVersion(),
+    isEnabled: () => getSetting('checkForUpdates'),
+    getState: getReleaseCheckState,
+    setState: setReleaseCheckState,
+  });
+  setupIpcHandlers(historyService, serverManager, gpuPackManager, releaseChecker);
   setupAudioHandler();
   setupMainWindowHandlers();
   setupDisplayChangeHandlers();
+  void releaseChecker.checkOnLaunch();
 
   // The explicit launcher flag shows Eve without changing the saved preference.
   const showOnLaunch = process.argv.includes('--show-window');
