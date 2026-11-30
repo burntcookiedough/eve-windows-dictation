@@ -434,6 +434,54 @@ payloads for formats exposed by Electron's clipboard API, including rich text,
 images and raw file-list formats. Rich and multi-item baselines are restored in
 one atomic write. An unreadable baseline aborts the paste before replacing it;
 when restoration is disabled, old payloads are not read for preservation.
+On hosted Windows, the baseline read rejects when the clipboard holds no format
+at all, as in a fresh session where nothing was copied. When the paste
+helper's lock-free `CountClipboardFormats` reports 0, Eve treats that baseline
+as empty and restores it by clearing. A failed count is unknown, not 0. A
+clipboard with formats that cannot be read still aborts the paste.
+
+Chromium tries to open a clipboard that another app holds for about 25 ms.
+After that, a read comes back with the standard formats listed but their data
+empty, and a write is dropped. Neither raises an error. Eve treats such a read
+as blocked. A read that lists no format while the paste helper's lock-free
+format count is not exactly 0 is also blocked, because custom formats are
+listed only under the lock. Eve reads again up to 4 times, 25 ms apart, within
+the caller's deadline. These retries only read. They cover the baseline read,
+the read-back after Eve's write, the ownership and authorization checks, and
+the restore's content read. A read that stays blocked fails. Data that really
+is empty (an empty string, a zero-length format, or a delayed render whose
+owner fails) reads the same as a held clipboard, so it fails too. A failed
+baseline read aborts the paste before any write, and nothing is cleared. This
+case is rare and loses nothing: the dictation stays in History.
+
+Eve samples the sequence just before its write in both paste modes. When the
+sequence has not moved since then, the write was dropped and Eve writes again,
+up to 4 times. Just before each retry it reads the sequence again and never
+writes once it has moved, so a copy made during the wait wins. About 1-2 ms
+remain between that check and the write. Electron offers no compare-and-swap,
+so that gap is accepted.
+
+Eve restores the user's clipboard only with positive proof that the clipboard
+still holds exactly Eve's own write. The read-back proves ownership only when
+it finds the dictation's text as plain text alone, with no other format, and
+the sequence read just before and just after it is unchanged. The restore must
+then read content that matches it, after all waits. When the post-write
+sequence is known, the restore also reads the sequence again after that content
+read. It restores only if this read answers and still matches, so a copy made
+during or after the content read is never replaced. If this read fails, the
+restore is skipped and logged, leaving the dictation on the clipboard and in
+History. A read-back that fails,
+for any reason, schedules no restore: the dictation stays on the clipboard,
+and Eve logs that the restore was skipped. A restore whose content read stays
+blocked also leaves the clipboard alone. The next dictation keeps a pending
+restore's baseline only when the clipboard still matches that pending
+dictation. Otherwise the pending restore is discarded and the clipboard Eve
+finds becomes the new baseline.
+
+The read-back compares text with CRLF and LF line breaks treated as equal, so
+another app that rewrites spoken line breaks does not stop the paste. The
+post-write sequence is sampled after the read-back, so it includes such a
+rewrite.
 
 Eve samples the Windows clipboard sequence on both sides of the baseline read
 and skips the write if the sequence changed or is unavailable. A baseline
@@ -449,12 +497,12 @@ A successful dictation write can still be restored after cancellation or
 foreground refusal. When the post-write sequence was known, the delayed restore
 reads the sequence again, retrying once within its 1-second read window if that
 read is unavailable, and then reads the clipboard content with its own
-1-second budget. It requires
-matching text, formats, and payload hashes, and a matching sequence when one
-can be read. If the sequence stays unknown, the content signature is the only
-guard. It can replace a user copy only when that copy is identical to the
-dictation in every format, and History also holds that text. Refusing to
-restore instead would leave the dictation over the user's clipboard.
+1-second budget. It requires matching text, formats, and payload hashes, and a
+matching sequence after the content read, as described above. When the
+post-write sequence was never known, the content signature is the only guard.
+It can replace a user copy only when that copy is identical to the dictation in
+every format, and History also holds that text. Refusing to restore instead
+would leave the dictation over the user's clipboard.
 Electron does not provide a compare-and-swap for the final check and write.
 
 The paste goes only to the window that was foreground at the hotkey keydown,
@@ -465,6 +513,18 @@ The native paste checks both rules when it would activate the window, and again
 after restoring a minimized window. Otherwise Eve neither activates the window
 nor pastes, keeps the dictation in History, and reports "Saved to History, not
 pasted", or "Copied, not pasted" when the delivery leaves the text copied.
+
+Windows drops input sent to a window of a higher integrity level (UIPI), such
+as an app run as administrator, and the send can still report success. Before
+any activation, the native paste compares the keydown window's process
+integrity level with its own. A higher level aborts the paste with code 23 and
+no keys sent. Eve then reports "Admin app: copied, not pasted" or "Admin app:
+saved to History", with the same clipboard handling as a foreground refusal. A
+level that cannot be read (SYSTEM, protected or another user's process) aborts
+with code 25 and is reported as not pasted, without the admin label. When
+`SendInput` inserts no keys, the paste aborts with code 24 and is reported as
+not pasted. A partial batch stays a delivery
+failure, because some keys may have reached the window.
 Native format round trips and actual editor insertion still require isolated
 Windows product validation. Clipboard contents are retained only in memory.
 
