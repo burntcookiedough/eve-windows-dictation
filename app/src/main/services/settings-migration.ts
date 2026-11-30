@@ -92,7 +92,10 @@ export function migrateLegacySettings(stored: StoredValues): SettingsMigration {
     if (sameValues(recorded[name], legacy)) continue;
     migratedGroups.push(name);
     const hasLegacyKey = Object.keys(group.defaults).some((key) => key in stored);
-    const alreadyCurrent = !isRecord(recorded[name]) && group.currentKey in stored;
+    // A snapshot group without every legacy key is unusable, like a lost one.
+    const validSnapshot = isRecord(recorded[name])
+      && Object.keys(group.defaults).every((key) => key in (recorded[name] as Record<string, unknown>));
+    const alreadyCurrent = !validSnapshot && group.currentKey in stored;
     if (hasLegacyKey && !alreadyCurrent) Object.assign(updates, group.migrate(legacy));
   }
 
