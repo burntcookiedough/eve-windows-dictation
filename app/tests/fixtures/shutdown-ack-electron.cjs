@@ -82,20 +82,20 @@ const server = http.createServer((request, response) => {
     let flushCalls = 0;
     window.__flushDeferredHistoryDeletesOnQuit = () => {
       const attempt = ++flushCalls;
-      fetch('/attempt/' + attempt);
       if (attempt === 1) {
+        fetch('/attempt/' + attempt);
         return new Promise((resolve, reject) => {
           setTimeout(() => reject(new Error('synthetic flush rejection')), 100);
         });
       }
-      return new Promise((resolve, reject) => {
+      return fetch('/attempt/' + attempt).then(() => new Promise((resolve, reject) => {
         setTimeout(() => {
           fetch('/ack').then((response) => {
             if (!response.ok) throw new Error('synthetic acknowledgement failed');
             resolve();
           }, reject).catch(reject);
         }, 5300);
-      });
+      }));
     };
   </script></body></html>`);
 });

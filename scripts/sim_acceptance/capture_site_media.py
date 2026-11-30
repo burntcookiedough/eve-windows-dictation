@@ -445,22 +445,25 @@ async def wait_for_first_audio(stdout: Path, main: hosted.Cdp) -> None:
     )
 
 
-def postprocess_demo_video(
-    raw_mp4: Path,
+def build_postprocess_command(
+    raw_video: Path,
     audio_wav: Path,
     hotkey_delay_ms: int,
     final_mp4: Path,
-    poster_png: Path,
-) -> dict:
-    """Encode H.264 MP4 with synced TTS audio, extract poster PNG, and return ffprobe metadata."""
-    cmd = [
+) -> list[str]:
+    """Build the single-filter_complex ffmpeg command for H.264 MP4 with synced TTS audio."""
+    delay_ms = max(0, hotkey_delay_ms)
+    filter_complex = (
+        "[0:v]scale='min(960,iw)':-2:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2[vid];"
+        f"[1:a]adelay={delay_ms}:all=1,apad[aud]"
+    )
+    return [
         "ffmpeg", "-y",
-        "-i", str(raw_mp4),
+        "-i", str(raw_video),
         "-i", str(audio_wav),
-        "-filter_complex", f"[1:a]adelay={max(0, hotkey_delay_ms)}:all=1,apad[aud]",
-        "-map", "0:v:0",
+        "-filter_complex", filter_complex,
+        "-map", "[vid]",
         "-map", "[aud]",
-        "-vf", "scale='min(960,iw)':-2:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2",
         "-c:v", "libx264",
         "-preset", "slow",
         "-crf", "20",
@@ -471,27 +474,89 @@ def postprocess_demo_video(
         "-movflags", "+faststart",
         str(final_mp4),
     ]
-    subprocess.run(cmd, check=True, capture_output=True, creationflags=NO_WINDOW)
-    subprocess.run(
+
+
+def _run_ffmpeg_checked(cmd: list[str], label: str) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
+    if result.returncode != 0:
+        err_tail = (result.stderr or "")[-1500:]
+        raise MediaCaptureError(f"{label} exited {result.returncode}: {err_tail}")
+    return result
+
+
+def postprocess_demo_video(
+    raw_video: Path,
+    audio_wav: Path,
+    hotkey_delay_ms: int,
+    final_mp4: Path,
+    poster_png: Path,
+) -> dict:
+    """Encode H.264 MP4 with synced TTS audio, extract poster PNG, and return ffprobe metadata."""
+    _run_ffmpeg_checked(
+        build_postprocess_command(raw_video, audio_wav, hotkey_delay_ms, final_mp4),
+        "ffmpeg postprocess",
+    )
+    _run_ffmpeg_checked(
         [
             "ffmpeg", "-y", "-sseof", "-1.2", "-i", str(final_mp4),
             "-frames:v", "1", "-update", "1", str(poster_png),
         ],
-        check=True,
-        capture_output=True,
-        creationflags=NO_WINDOW,
+        "ffmpeg poster",
     )
-    probe = subprocess.run(
+    probe = _run_ffmpeg_checked(
         [
             "ffprobe", "-v", "error", "-show_entries", "format=duration,size",
             "-show_entries", "stream=width,height,codec_name", "-of", "json", str(final_mp4),
         ],
-        check=True,
-        capture_output=True,
-        text=True,
-        creationflags=NO_WINDOW,
+        "ffprobe",
     )
     return json.loads(probe.stdout)
+
+
+async def _capture_gdigrab_recording(
+    raw_video: Path,
+    capture_rect: tuple[int, int, int, int],
+    drive_dictation,
+) -> int:
+    """Record a desktop region with ffmpeg gdigrab using file-backed stderr to avoid pipe deadlocks."""
+    cap_x, cap_y, cap_w, cap_h = capture_rect
+    log_path = raw_video.with_suffix(".ffmpeg.log")
+    ffmpeg_cmd = [
+        "ffmpeg", "-y", "-f", "gdigrab", "-framerate", "30",
+        "-offset_x", str(cap_x), "-offset_y", str(cap_y),
+        "-video_size", f"{cap_w}x{cap_h}", "-i", "desktop",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
+        str(raw_video),
+    ]
+    with log_path.open("wb") as log_file:
+        ffmpeg_proc = subprocess.Popen(
+            ffmpeg_cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=log_file,
+            creationflags=NO_WINDOW,
+        )
+        try:
+            ffmpeg_started = time.perf_counter()
+            hotkey_started = await drive_dictation()
+        finally:
+            if ffmpeg_proc.poll() is None and ffmpeg_proc.stdin is not None:
+                try:
+                    ffmpeg_proc.stdin.write(b"q")
+                    ffmpeg_proc.stdin.flush()
+                    ffmpeg_proc.stdin.close()
+                except OSError:
+                    pass
+            try:
+                ffmpeg_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                ffmpeg_proc.kill()
+                ffmpeg_proc.wait(timeout=5)
+
+    if ffmpeg_proc.returncode != 0 or not raw_video.exists() or raw_video.stat().st_size == 0:
+        err_text = log_path.read_text(encoding="utf-8", errors="replace")[-1500:] if log_path.exists() else ""
+        raise MediaCaptureError(f"ffmpeg gdigrab exited {ffmpeg_proc.returncode}: {err_text}")
+    return round((hotkey_started - ffmpeg_started) * 1000)
 
 
 async def record_demo_with_notepad(
@@ -502,7 +567,7 @@ async def record_demo_with_notepad(
     win32: Win32DesktopHelper,
 ) -> dict:
     configure_notepad_preferences()
-    raw_mp4 = root / "demo-raw.mp4"
+    raw_mkv = root / "demo-raw.mkv"
     final_mp4 = out_dir / "eve-demo.mp4"
     poster_png = out_dir / "eve-demo-poster.png"
     transcript_txt = out_dir / "eve-demo.txt"
@@ -535,23 +600,8 @@ async def record_demo_with_notepad(
             win32.focus_and_place(hwnd, editor_rect)
             await asyncio.sleep(0.3)
 
-            ffmpeg_cmd = [
-                "ffmpeg", "-y", "-f", "gdigrab", "-framerate", "30",
-                "-offset_x", str(cap_x), "-offset_y", str(cap_y),
-                "-video_size", f"{cap_w}x{cap_h}", "-i", "desktop",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
-                str(raw_mp4),
-            ]
-            ffmpeg_proc = subprocess.Popen(
-                ffmpeg_cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                creationflags=NO_WINDOW,
-            )
-            try:
-                ffmpeg_started = time.perf_counter()
-                await asyncio.sleep(1.1)
+            async def drive() -> float:
+                await asyncio.sleep(1.0)
                 hotkey_started = time.perf_counter()
                 win32.send_vk(VK_F9)
                 await wait_for_first_audio(stdout, main)
@@ -562,22 +612,10 @@ async def record_demo_with_notepad(
                     lambda value: value["state"] == "idle",
                     45,
                 )
-                await asyncio.sleep(2.2)
-            finally:
-                if ffmpeg_proc.poll() is None and ffmpeg_proc.stdin is not None:
-                    try:
-                        ffmpeg_proc.stdin.write(b"q\n")
-                        ffmpeg_proc.stdin.flush()
-                    except OSError:
-                        pass
-                try:
-                    ffmpeg_proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    ffmpeg_proc.kill()
-                    ffmpeg_proc.wait(timeout=5)
-            if ffmpeg_proc.returncode not in (0, None):
-                err_tail = ffmpeg_proc.stderr.read().decode("utf-8", errors="replace")[-500:] if ffmpeg_proc.stderr else ""
-                raise MediaCaptureError(f"ffmpeg gdigrab exited {ffmpeg_proc.returncode}: {err_tail}")
+                await asyncio.sleep(2.0)
+                return hotkey_started
+
+            hotkey_delay_ms = await _capture_gdigrab_recording(raw_mkv, geom["capture"], drive)
 
             state = await main.eval("window.eveQaState")
             finals = state["finals"]
@@ -592,8 +630,7 @@ async def record_demo_with_notepad(
                 notepad.kill()
                 notepad.wait(timeout=5)
 
-    hotkey_delay_ms = round((hotkey_started - ffmpeg_started) * 1000)
-    probe = postprocess_demo_video(raw_mp4, Path(demo_clip["audio"]), hotkey_delay_ms, final_mp4, poster_png)
+    probe = postprocess_demo_video(raw_mkv, Path(demo_clip["audio"]), hotkey_delay_ms, final_mp4, poster_png)
     write_demo_transcript(transcript_txt, demo_clip["text"], final_text.strip(), "Windows Notepad")
     return {
         "target": "notepad",
@@ -611,7 +648,7 @@ async def record_demo_with_fallback_editor(
     win32: Win32DesktopHelper,
 ) -> dict:
     """Fallback to the sim_acceptance Tkinter editor if Notepad is unavailable on the runner."""
-    raw_mp4 = root / "demo-fallback-raw.mp4"
+    raw_mkv = root / "demo-fallback-raw.mkv"
     final_mp4 = out_dir / "eve-demo.mp4"
     poster_png = out_dir / "eve-demo-poster.png"
     transcript_txt = out_dir / "eve-demo.txt"
@@ -640,20 +677,8 @@ async def record_demo_with_fallback_editor(
                 win32.minimize_unrelated_windows({editor_proc.pid, process.pid, os.getpid()})
                 win32.focus_and_place(hwnd, editor_rect)
 
-            ffmpeg_cmd = [
-                "ffmpeg", "-y", "-f", "gdigrab", "-framerate", "30",
-                "-offset_x", str(cap_x), "-offset_y", str(cap_y),
-                "-video_size", f"{cap_w}x{cap_h}", "-i", "desktop",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
-                str(raw_mp4),
-            ]
-            ffmpeg_proc = subprocess.Popen(
-                ffmpeg_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                creationflags=NO_WINDOW,
-            )
-            try:
-                ffmpeg_started = time.perf_counter()
-                await asyncio.sleep(1.1)
+            async def drive() -> float:
+                await asyncio.sleep(1.0)
                 hotkey_started = time.perf_counter()
                 await desktop.send("key", mode="quick")
                 await wait_for_first_audio(stdout, main)
@@ -664,19 +689,11 @@ async def record_demo_with_fallback_editor(
                     lambda value: value["state"] == "idle",
                     45,
                 )
-                await asyncio.sleep(2.2)
-            finally:
-                if ffmpeg_proc.poll() is None and ffmpeg_proc.stdin is not None:
-                    try:
-                        ffmpeg_proc.stdin.write(b"q\n")
-                        ffmpeg_proc.stdin.flush()
-                    except OSError:
-                        pass
-                try:
-                    ffmpeg_proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    ffmpeg_proc.kill()
-                    ffmpeg_proc.wait(timeout=5)
+                await asyncio.sleep(2.0)
+                return hotkey_started
+
+            hotkey_delay_ms = await _capture_gdigrab_recording(raw_mkv, geom["capture"], drive)
+
             state = await main.eval("window.eveQaState")
             finals = state["finals"]
             final_text = finals[0] if len(finals) == 1 else None
@@ -688,8 +705,7 @@ async def record_demo_with_fallback_editor(
             editor_proc.kill()
         await editor_proc.wait()
 
-    hotkey_delay_ms = round((hotkey_started - ffmpeg_started) * 1000)
-    probe = postprocess_demo_video(raw_mp4, Path(demo_clip["audio"]), hotkey_delay_ms, final_mp4, poster_png)
+    probe = postprocess_demo_video(raw_mkv, Path(demo_clip["audio"]), hotkey_delay_ms, final_mp4, poster_png)
     write_demo_transcript(transcript_txt, demo_clip["text"], final_text.strip(), "the test editor")
     return {
         "target": "desktop-editor",

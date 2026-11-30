@@ -94,6 +94,14 @@ class CaptureSiteMediaTests(unittest.TestCase):
             self.assertIn("Windows Notepad", content)
             self.assertIn("Observed sample.", content)
 
+    def test_build_postprocess_command_uses_single_filter_complex_without_vf(self):
+        cmd = media.build_postprocess_command(Path("raw.mkv"), Path("tts.wav"), -50, Path("out.mp4"))
+        self.assertIn("-filter_complex", cmd)
+        self.assertNotIn("-vf", cmd)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("[0:v]scale='min(960,iw)':-2", fc)
+        self.assertIn("[1:a]adelay=0:all=1,apad[aud]", fc)
+
 
 if __name__ == "__main__":
     unittest.main()
