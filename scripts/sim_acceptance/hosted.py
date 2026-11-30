@@ -280,7 +280,7 @@ def candidate_settings(profile):
             "longHotkey": {**hotkey, "keycode": 0x44},
             "holdToTalk": False, "startMinimized": False, "serverAutoStart": True,
             "autoCopy": False, "autoPaste": True, "restoreClipboardAfterPaste": True,
-            "dictationMode": "raw", "silenceTimeout": 15,
+            "appendPeriod": False, "spokenLineBreaks": False, "silenceTimeout": 15,
         })
         write_evidence(profile / "server-settings.json", {"whisper_model": MODEL})
     else:

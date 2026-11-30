@@ -29,41 +29,20 @@ function computeDateGroup(timestamp: number): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-function normalizeWhitespace(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+// Each spoken phrase absorbs the spaces around it and one trailing punctuation mark.
+// "tab key" is not a command; it stays as spoken.
+const SPOKEN_LINE_BREAKS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/[ \t]*\bnew paragraph\b[,.;:!?]?[ \t]*/gi, '\n\n'],
+  [/[ \t]*\bnew line\b[,.;:!?]?[ \t]*/gi, '\n'],
+];
+
+function applySpokenLineBreaks(text: string): string {
+  return SPOKEN_LINE_BREAKS.reduce((result, [phrase, lineBreak]) => result.replace(phrase, lineBreak), text);
 }
 
-function sentenceCase(text: string): string {
-  return text.replace(/(^|[.!?]\s+)([a-z])/g, (_, prefix: string, letter: string) => {
-    return `${prefix}${letter.toUpperCase()}`;
-  });
-}
-
-function ensureTerminalPunctuation(text: string): string {
-  if (!text) return text;
-  return /[.!?;:]$/.test(text) ? text : `${text}.`;
-}
-
-function applyDictationMode(text: string, mode: Settings['dictationMode']): string {
-  const cleaned = normalizeWhitespace(text);
-  switch (mode) {
-    case 'raw':
-      return text;
-    case 'clean_prompt':
-      return ensureTerminalPunctuation(sentenceCase(cleaned));
-    case 'codex_prompt':
-      return ensureTerminalPunctuation(sentenceCase(cleaned));
-    case 'message_rewrite':
-      return ensureTerminalPunctuation(sentenceCase(cleaned));
-    case 'command':
-      return cleaned
-        .replace(/\bnew line\b/gi, '\n')
-        .replace(/\bnew paragraph\b/gi, '\n\n')
-        .replace(/\btab key\b/gi, '\t')
-        .trim();
-    default:
-      return cleaned;
-  }
+// Place the period after the last word, before any trailing whitespace or line breaks.
+function addFinalPeriod(text: string): string {
+  return text.replace(/([^\s.!?;:])(\s*)$/, '$1.$2');
 }
 
 /**
@@ -93,24 +72,13 @@ export function applyPostProcessing(entry: TranscriptionEntry, settings: Setting
   log.debug('Post-processing', {
     appendPeriod: settings.appendPeriod,
     appendSpace: settings.appendSpace,
-    dictationMode: settings.dictationMode,
+    spokenLineBreaks: settings.spokenLineBreaks,
     inputLength: rawText.length,
   });
 
-  text = applyDictationMode(text, settings.dictationMode);
-
-  // Append period if enabled and text doesn't already end with punctuation
-  if (settings.appendPeriod && text.length > 0) {
-    const lastChar = text.charAt(text.length - 1);
-    if (!/[.!?;:]$/.test(lastChar)) {
-      text += '.';
-    }
-  }
-
-  // Append space if enabled
-  if (settings.appendSpace && text.length > 0) {
-    text += ' ';
-  }
+  if (settings.spokenLineBreaks) text = applySpokenLineBreaks(text);
+  if (settings.appendPeriod) text = addFinalPeriod(text);
+  if (settings.appendSpace && text.length > 0) text += ' ';
 
   log.debug('Post-processing complete', { outputLength: text.length });
 

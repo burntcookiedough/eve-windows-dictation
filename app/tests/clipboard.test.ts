@@ -322,7 +322,7 @@ describe('pasteText', () => {
         frame: 'text', type: 'final', text: 'Synthetic dictation',
         confidence: 1, audio_duration: 1, transcription_time: 0.5,
       } as const;
-      const settings = { ...DEFAULT_SETTINGS, autoCopy: false, autoPaste: true, dictationMode: 'raw' } as const;
+      const settings = { ...DEFAULT_SETTINGS, autoCopy: false, autoPaste: true, appendPeriod: false } as const;
       if (stalled === 'read') {
         clipboardReadText.mockImplementationOnce(async () => {
           began.resolve();
@@ -1067,7 +1067,7 @@ describe('persistent paste helper', () => {
       const { delivery } = await processFinalTranscription({
         frame: 'text', type: 'final', text: 'Synthetic dictation',
         confidence: 1, audio_duration: 1, transcription_time: 0.5,
-      }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, pasteMethod: 'vbscript', dictationMode: 'raw' }, null, 'quick', target);
+      }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, pasteMethod: 'vbscript', appendPeriod: false }, null, 'quick', target);
       expect(delivery).toEqual(moved
         ? { kind: 'skipped_unsafe', reason: 'foreground_changed', copied: true }
         : { kind: 'pasted' });
@@ -1113,7 +1113,7 @@ describe('persistent paste helper', () => {
     const { delivery } = await processFinalTranscription({
       frame: 'text', type: 'final', text: 'Synthetic dictation',
       confidence: 1, audio_duration: 1, transcription_time: 0.5,
-    }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw' }, null, 'quick', 12345);
+    }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false }, null, 'quick', 12345);
 
     expect(child.requests.map(({ type }) => type)).toEqual(['ready', 'paste', 'commit']);
     expect(clipboardText).toBe('new copy');
@@ -1614,7 +1614,7 @@ describe('persistent paste helper', () => {
     });
     await pasteHelper.warmUp();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
-    const settings = { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw' } as const;
+    const settings = { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false } as const;
 
     const services: Service[] = [];
     const captureCommands: number[] = [];
@@ -1764,7 +1764,7 @@ describe('persistent paste helper', () => {
 
       const saved: TranscriptionEntry[] = [];
       const autoCopy = outcome === 'focus changed during timeout';
-      const settings: Settings = { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy, dictationMode: 'raw' };
+      const settings: Settings = { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy, appendPeriod: false };
       setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'previous' })], 'previous');
       await processFinalTranscription({
         frame: 'text', type: 'final', text: 'Synthetic dictation',
@@ -1798,7 +1798,7 @@ describe('persistent paste helper', () => {
         const traceId = perfTraceManager.startTrace(stage)!.correlationId;
         const save = mock(() => {});
         const { delivery } = await processFinalTranscription(syntheticFinal, {
-          ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true, dictationMode: 'raw',
+          ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true, appendPeriod: false,
         }, { save }, 'quick', 12345, traceId);
 
         expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_sequence_unavailable', copied: false });
@@ -1825,7 +1825,7 @@ describe('persistent paste helper', () => {
     const save = mock(() => {});
     const { delivery } = await processFinalTranscription(syntheticFinal, {
       ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true,
-      clipboardRestoreDelayMs: 1, dictationMode: 'raw',
+      clipboardRestoreDelayMs: 1, appendPeriod: false,
     }, { save }, 'quick', 12345);
 
     expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: true });
@@ -1843,7 +1843,7 @@ describe('persistent paste helper', () => {
     });
     const save = mock(() => {});
     const result = await processFinalTranscription(syntheticFinal, {
-      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw',
+      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false,
     }, { save }, 'quick', 12345);
 
     expect(result.delivery).toEqual({ kind: 'skipped_unsafe', reason: 'foreground_changed', copied: true });
@@ -1954,7 +1954,7 @@ describe('persistent paste helper', () => {
     });
     const save = mock(() => {});
     const delivery = processFinalTranscription(syntheticFinal, {
-      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true, dictationMode: 'raw',
+      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true, appendPeriod: false,
     }, { save }, 'quick', 12345);
     await Promise.race([started.promise, delivery.then(() => { throw new Error('Baseline read did not start'); })]);
     sequenceRead.mockResolvedValue(clipboardSequence + 1);
@@ -2005,7 +2005,7 @@ describe('persistent paste helper', () => {
       const save = mock(() => {});
       const result = processFinalTranscription(syntheticFinal, {
         ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: !duringBaselineRead, restoreClipboardAfterPaste: true,
-        dictationMode: 'raw',
+        appendPeriod: false,
       }, { save }, 'quick', target);
       try {
         if (duringBaselineRead) {
@@ -2108,7 +2108,7 @@ describe('persistent paste helper', () => {
     try {
       const traceId = perfTraceManager.startTrace('synthetic-stale-authorization')!.correlationId;
       const result = processFinalTranscription(syntheticFinal,
-        { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw' },
+        { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false },
         null, 'quick', 12345, traceId, { clipboardTimeoutMs: 1500 });
       const completedEarly = result.then(() => { throw new Error('Delivery settled before authorization'); });
       await Promise.race([originalStarted.promise, completedEarly]);
@@ -2141,7 +2141,7 @@ describe('persistent paste helper', () => {
     const saved: TranscriptionEntry[] = [];
     const target = pasteHelper.foreground(KEYDOWN_TICK);
     const { delivery } = await processFinalTranscription(syntheticFinal,
-      { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw' },
+      { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false },
       { save: entry => saved.push(entry) }, 'quick', target);
     expect(await target).toEqual({ reason: 'focus_changed' });
     expect(snapshot.requests).toMatchObject([{ type: 'ready' }, { type: 'foreground', keydownTick: KEYDOWN_TICK }]);
@@ -2291,7 +2291,7 @@ describe('persistent paste helper', () => {
     const { delivery } = await processFinalTranscription({
       frame: 'text', type: 'final', text: 'Synthetic dictation',
       confidence: 1, audio_duration: 1, transcription_time: 0.5,
-    }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw' },
+    }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false },
     null, 'quick', 12345, undefined, { clipboardTimeoutMs: 1700 });
     expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'paste_unavailable', copied: true });
     expect(Date.now() - startedAt).toBeLessThan(1000);
@@ -2317,7 +2317,7 @@ describe('persistent paste helper', () => {
         const result = processFinalTranscription({
           frame: 'text', type: 'final', text: 'Synthetic dictation',
           confidence: 1, audio_duration: 1, transcription_time: 0.5,
-        }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, dictationMode: 'raw' },
+        }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false },
         null, 'quick', 12345, undefined, { clipboardTimeoutMs: 1700 });
         if (duringDelivery) {
           await settle();

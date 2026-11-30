@@ -86,8 +86,8 @@ into a small timer pill while you talk, and disappears when the text is pasted.
   and transcribed in chunks, so memory use stays flat. The audio is deleted when the session ends.
 - **Text goes where you need it.** Eve copies the text, pastes it into the active window,
   and can then restore your previous clipboard.
-- **Output styles.** Paste exactly what you said with Raw Dictation, or let Clean Prompt,
-  Codex Prompt, Message Rewrite, or Command Mode tidy it up with local, rule-based cleanup first.
+- **Text as you said it.** Eve pastes the transcription as spoken. Optional toggles add a final
+  period or a trailing space, and turn "new line" and "new paragraph" into line breaks.
 - **Your vocabulary.** Hotwords help Eve spell names, acronyms, and product terms correctly.
 - **Pick your model.** Choose `large-v3-turbo` (recommended, about 1.5 GB), `large-v3` for
   maximum accuracy, or `small` for lighter hardware. The current model keeps working while a new one downloads.

@@ -66,7 +66,7 @@ const marker = 'EVE_ALPHA7_SYNTHETIC_PRIVATE_MARKER_92bf';
 const frame: TextFrameFinal = {
   frame: 'text',
   type: 'final',
-  text: `private marker ${marker}`,
+  text: `Private marker ${marker}`,
   confidence: 0.99,
   transcription_time: 0.2,
   audio_duration: 1,
@@ -76,7 +76,7 @@ const settings = {
   autoCopy: true,
   appendPeriod: true,
   appendSpace: false,
-  dictationMode: 'clean_prompt',
+  spokenLineBreaks: false,
 } as Settings;
 const expectedOutput = `Private marker ${marker}.`;
 const malformedFrame = `not-json:${marker}`;

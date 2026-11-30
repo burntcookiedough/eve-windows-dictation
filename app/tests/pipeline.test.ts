@@ -11,7 +11,7 @@ mock.module('../src/main/services/clipboard.js', () => ({
   copyToClipboard,
 }));
 
-const { processFinalTranscription } = await import('../src/main/services/pipeline.js');
+const { applyPostProcessing, buildEntry, processFinalTranscription } = await import('../src/main/services/pipeline.js');
 
 const settings: Settings = {
   hotkey: { keycode: 3675, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false },
@@ -23,9 +23,9 @@ const settings: Settings = {
   clipboardRestoreDelayMs: 250,
   pasteMethod: 'sendinput',
   silenceTimeout: 15,
-  appendPeriod: false,
+  appendPeriod: true,
   appendSpace: false,
-  dictationMode: 'clean_prompt',
+  spokenLineBreaks: false,
   selectedDeviceId: 'default',
   launchOnBoot: false,
   startMinimized: false,
@@ -37,7 +37,7 @@ const settings: Settings = {
 const frame: TextFrameFinal = {
   frame: 'text',
   type: 'final',
-  text: 'hello from eve',
+  text: 'Hello from eve',
   confidence: 0.95,
   transcription_time: 1.2,
   audio_duration: 3,
@@ -226,5 +226,51 @@ describe('processFinalTranscription', () => {
     expect(result.delivery).toEqual({ kind: 'pasted' });
     expect(result.entryWithGroup).toBeNull();
     expect(result.historyFailed).toBe(true);
+  });
+});
+
+describe('applyPostProcessing', () => {
+  function processText(text: string, overrides: Partial<Settings>): string {
+    const entry = buildEntry({ ...frame, text });
+    return applyPostProcessing(entry, { ...settings, ...overrides }).text;
+  }
+
+  test('leaves the transcription unchanged when every text option is off', () => {
+    expect(processText('hello  world, new line tab key', { appendPeriod: false, spokenLineBreaks: false }))
+      .toBe('hello  world, new line tab key');
+  });
+
+  test('adds a final period only when the text lacks closing punctuation', () => {
+    expect(processText('Send it', { appendPeriod: true })).toBe('Send it.');
+    expect(processText('Send it?', { appendPeriod: true })).toBe('Send it?');
+    expect(processText('', { appendPeriod: true })).toBe('');
+  });
+
+  test('turns both spoken line-break phrases into breaks together with the final period', () => {
+    expect(processText('First point. New line. Second point, new paragraph third point', {
+      appendPeriod: true,
+      spokenLineBreaks: true,
+    })).toBe('First point.\nSecond point,\n\nthird point.');
+  });
+
+  test('places the final period before trailing spoken breaks', () => {
+    expect(processText('Closing thought new paragraph', { appendPeriod: true, spokenLineBreaks: true }))
+      .toBe('Closing thought.\n\n');
+  });
+
+  test('keeps "tab key" as spoken text', () => {
+    expect(processText('Press the tab key new line done', { appendPeriod: false, spokenLineBreaks: true }))
+      .toBe('Press the tab key\ndone');
+  });
+
+  test('keeps casing from the transcription', () => {
+    expect(processText('lowercase start. still lower', { appendPeriod: true })).toBe('lowercase start. still lower.');
+  });
+
+  test('stores the unprocessed transcription as originalText', () => {
+    const entry = buildEntry({ ...frame, text: 'Draft new line text' });
+    const processed = applyPostProcessing(entry, { ...settings, spokenLineBreaks: true, appendSpace: true });
+    expect(processed.text).toBe('Draft\ntext. ');
+    expect(processed.originalText).toBe('Draft new line text');
   });
 });
