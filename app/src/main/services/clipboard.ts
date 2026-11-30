@@ -5,8 +5,11 @@ import { writeFileSync } from 'fs';
 import { join } from 'path';
 import { createLogger } from '../lib/logger.js';
 import { isPerfTraceEnabled, perfTraceManager, type ForegroundSnapshotFailure, type PastePreDispatchReason } from './perf-trace.js';
-import { isClipboardSequence, isPasteAbortCode, NativePasteAbortedError, PasteHelperUnavailableError, pasteHelper } from './paste-helper.js';
-import type { AuthorizePaste } from './paste-helper.js';
+import {
+  isClipboardBaseline, isClipboardSequence, isPasteAbortCode, NativePasteAbortedError, NO_ACTIVATION, PasteHelperUnavailableError,
+  pasteHelper,
+} from './paste-helper.js';
+import type { AuthorizePaste, PasteActivation } from './paste-helper.js';
 import { buildSendInputScriptContent, PasteAbortCode } from './paste-helper-script.js';
 
 export { buildSendInputScriptContent } from './paste-helper-script.js';
@@ -16,10 +19,16 @@ const PASTE_FOCUS_SETTLE_DELAY_MS = 120;
 const RESTORE_DELAY_MS = 750;
 const COPY_READ_TIMEOUT_MS = 1000;
 const RESTORE_READ_TIMEOUT_MS = 1000;
-const PASTE_PROCESS_TIMEOUT_MS = 5000;
+// A sequence read inside a copy or restore window gives up this long before the
+// window closes, so a slow helper leaves time to verify by content instead.
+const SEQUENCE_READ_MARGIN_MS = 200;
+// A cold one-shot paste took up to 3.2 s under full CPU load, plus up to 0.8 s
+// of native focus restoration.
+const PASTE_PROCESS_TIMEOUT_MS = 8000;
 // A paste helper that is still starting gets this long, leaving the rest of the
-// delivery deadline for the guarded paste or the copy fallback.
-const PASTE_WARM_WAIT_MS = 2500;
+// delivery deadline for the guarded paste or the copy fallback. Under full CPU
+// load a helper took up to 5.8 s from spawn to ready.
+const PASTE_WARM_WAIT_MS = 6000;
 const PASTE_DEADLINE_RESERVE_MS = 1500;
 let pasteLifetime = new AbortController();
 
@@ -37,7 +46,9 @@ interface ClipboardSnapshot {
 interface PasteSequence {
   readonly baselineSnapshot: ClipboardSnapshot;
   readonly ownedSignature: string;
-  readonly ownedSequence: number;
+  // Null when the post-write sequence read failed. The restore then relies on
+  // the content signature, as the pre-paste ownership checks do.
+  readonly ownedSequence: number | null;
   restoreTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -86,12 +97,19 @@ export async function copyToClipboard(
       const writtenAt = writeStart !== null ? performance.now() : null;
       const readTimeout = AbortSignal.timeout(COPY_READ_TIMEOUT_MS);
       const readSignal = signal ? AbortSignal.any([signal, readTimeout]) : readTimeout;
+      const sequenceBy = Date.now() + COPY_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS;
       const verified = await readClipboardWhileActive(readSignal, async () => {
-        const sequence = await pasteHelper.clipboardSequence().catch(() => null);
+        // An unknown sequence leaves the text comparison as the proof.
+        const sequence = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
         readSignal.throwIfAborted();
         if (await clipboard.readText() !== text) return false;
         readSignal.throwIfAborted();
-        return sequence === null || await pasteHelper.clipboardSequence() === sequence;
+        if (!isClipboardSequence(sequence)) return true;
+        const after = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
+        if (isClipboardSequence(after)) return after === sequence;
+        // The text read above may be stale after waiting for the sequence.
+        readSignal.throwIfAborted();
+        return await clipboard.readText() === text;
       });
       if (!verified || expired() || generation !== latestPasteGeneration) return { kind: 'failed' };
       if (writeStart !== null && writtenAt !== null) {
@@ -184,6 +202,7 @@ export async function simulatePaste(
   signal = pasteLifetime.signal,
   deadlineUnixMs = Date.now() + PASTE_PROCESS_TIMEOUT_MS,
   onDispatch?: () => void,
+  activation: PasteActivation = NO_ACTIVATION,
 ): Promise<boolean> {
   if (signal.aborted) return false;
   if (!Number.isSafeInteger(targetWindowHandle) || targetWindowHandle <= 0) {
@@ -217,7 +236,7 @@ export async function simulatePaste(
     signal.addEventListener('abort', cancelHelper, { once: true });
     try {
       try {
-        await pasteHelper.paste(targetWindowHandle, clipboardSequence, perfTraceId, dispatchIfAuthorized, deadlineUnixMs);
+        await pasteHelper.paste(targetWindowHandle, clipboardSequence, perfTraceId, dispatchIfAuthorized, deadlineUnixMs, activation);
       } finally {
         signal.removeEventListener('abort', cancelHelper);
       }
@@ -227,7 +246,8 @@ export async function simulatePaste(
       if (Date.now() >= deadlineUnixMs) throw new NativePasteAbortedError(PasteAbortCode.Expired);
       const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ensureSendInputScript(),
         '-TargetWindowHandle', String(targetWindowHandle), '-ClipboardSequence', String(clipboardSequence),
-        '-DeadlineUnixMs', String(deadlineUnixMs)];
+        '-DeadlineUnixMs', String(deadlineUnixMs), '-ActivationDeadlineUnixMs', String(activation.deadlineUnixMs),
+        '-StopForegroundHandle', String(activation.stopForegroundHandle ?? 0)];
       await dispatchIfAuthorized(onHandoff => runOneShotPaste(args, signal, perfTraceId, onHandoff));
     }
   } catch (error) {
@@ -265,6 +285,8 @@ export interface PasteTextOptions {
   snapshotFailure?: ForegroundSnapshotFailure;
   signal?: AbortSignal;
   deadlineUnixMs?: number;
+  /** When the paste may bring the keydown window back. Defaults to never. */
+  activation?: PasteActivation;
   onDispatch?: () => void;
 }
 
@@ -285,7 +307,7 @@ function discardPasteSequence(sequence: PasteSequence): void {
 function activatePasteSequence(
   baselineSnapshot: ClipboardSnapshot,
   ownedSignature: string,
-  ownedSequence: number,
+  ownedSequence: number | null,
 ): PasteSequence {
   if (activePasteSequence) discardPasteSequence(activePasteSequence);
   const sequence: PasteSequence = {
@@ -319,27 +341,49 @@ function schedulePasteRestore(sequence: PasteSequence): void {
 async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
   // Cancelled authorization can start a replacement helper. Its startup is
   // already bounded, and waiting here leaves the clipboard queue available.
-  const warming = pasteHelper.pasteWarmup;
-  if (warming) await warming;
+  // A restore without a sequence never asks the helper, so it does not wait.
+  const warming = sequence.ownedSequence === null ? undefined : pasteHelper.pasteWarmup;
+  if (warming) await warming.catch(() => {});
 
   await enqueuePasteCriticalSection(async () => {
     if (activePasteSequence !== sequence) return;
 
     const signal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
+    const startedAt = Date.now();
+    const sequenceBy = startedAt + RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS;
+    const firstSequenceBy = startedAt + (RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS) / 2;
+    const readSequence = (answerBy: number) =>
+      readClipboardWhileActive(signal, () => pasteHelper.clipboardSequence(answerBy).catch(() => null));
+    // The content read gets its own budget, so slow sequence reads cannot leave
+    // it too little time for a large or multi-format clipboard.
+    let contentSignal: AbortSignal | undefined;
     let restoreStarted = false;
     try {
       // Finish decoding the baseline before checking who owns the clipboard.
       const restore = await readClipboardWhileActive(signal, () => prepareClipboardRestore(sequence.baselineSnapshot));
-      const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
-      const currentSequence = await readClipboardWhileActive(signal, () => pasteHelper.clipboardSequence());
+      const { ownedSequence } = sequence;
+      let currentSequence: number | null = null;
+      if (ownedSequence !== null) {
+        currentSequence = await readSequence(firstSequenceBy);
+        if (!isClipboardSequence(currentSequence)) currentSequence = await readSequence(sequenceBy);
+      }
+      // Read the content after any wait for the sequence, so a copy made during
+      // that wait changes the signature and keeps the restore from running.
       signal.throwIfAborted();
+      contentSignal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
+      const currentSnapshot = await readClipboardWhileActive(contentSignal, readClipboardSnapshot);
       if (activePasteSequence !== sequence) return;
-      if (currentSnapshot.signature !== sequence.ownedSignature || currentSequence !== sequence.ownedSequence) return;
+      if (currentSnapshot.signature !== sequence.ownedSignature) return;
+      // Tradeoff: with no readable sequence, the signature is the only guard. It
+      // can replace a user copy only when that copy is identical to the dictation,
+      // which History also holds. Refusing instead would leave the dictation over
+      // the user's clipboard every time the helper is slow.
+      if (isClipboardSequence(currentSequence) && currentSequence !== ownedSequence) return;
 
       restoreStarted = true;
       await restore();
     } catch {
-      if (signal.aborted && !restoreStarted) log.warn('Clipboard restore read timed out');
+      if ((signal.aborted || contentSignal?.aborted) && !restoreStarted) log.warn('Clipboard restore read timed out');
       else log.error('Failed to restore clipboard');
     } finally {
       discardPasteSequence(sequence);
@@ -378,6 +422,8 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
     let clipboardWrite: 'not_attempted' | 'uncertain' | 'written' = 'not_attempted';
     let failureReason: PastePreDispatchReason = 'clipboard_baseline_read_failed';
     const deadline = options.deadlineUnixMs ?? Infinity;
+    // Sequence reads leave the rest of the deadline for the paste itself.
+    const sequenceBy = deadline - PASTE_DEADLINE_RESERVE_MS;
     try {
       if (isSuperseded()) return skip('superseded');
       if (Date.now() >= deadline) return skip('expired', false, 'paste_expired');
@@ -398,25 +444,27 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       if (options.restoreClipboard) {
         const helperGeneration = pasteHelper.pasteConnectionGeneration;
         const helperChanged = () => pasteHelper.pasteConnectionGeneration !== helperGeneration || pasteHelper.pasteWarmup !== undefined;
-        const baselineSequence = await pasteHelper.clipboardSequence().catch(() => null);
+        const baselineSequence = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
         if (isSuperseded()) return skip('superseded');
-        if (!isClipboardSequence(baselineSequence)) {
+        if (!isClipboardBaseline(baselineSequence)) {
           return skip('clipboard_sequence_unavailable', false, 'clipboard_sequence_unavailable');
         }
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
         const snapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
         if (isSuperseded()) return skip('superseded');
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
-        const currentSequence = await pasteHelper.clipboardSequence().catch(() => null);
+        const currentSequence = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
         if (isSuperseded()) return skip('superseded');
-        if (!isClipboardSequence(currentSequence)) {
+        if (!isClipboardBaseline(currentSequence)) {
           return skip('clipboard_sequence_unavailable', false, 'clipboard_sequence_unavailable');
         }
         if (helperChanged()) return skip('paste_unavailable', false, 'paste_helper_not_ready');
         if (currentSequence !== baselineSequence) return skip('clipboard_changed', false, 'clipboard_ownership_changed');
-        baselineSnapshot = activePasteSequence?.ownedSequence === baselineSequence
-          && activePasteSequence.ownedSignature === snapshot.signature
-          ? activePasteSequence.baselineSnapshot : snapshot;
+        // A pending restore still owns the clipboard, so keep its baseline.
+        const pending = activePasteSequence;
+        baselineSnapshot = pending && (pending.ownedSequence ?? baselineSequence) === baselineSequence
+          && pending.ownedSignature === snapshot.signature
+          ? pending.baselineSnapshot : snapshot;
       }
 
       if (Date.now() >= deadline) return skip('expired', false, 'paste_expired');
@@ -427,7 +475,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       clipboardWrite = 'written';
       if (!options.restoreClipboard && activePasteSequence) discardPasteSequence(activePasteSequence);
       if (signal.aborted && !baselineSnapshot) return skip('superseded');
-      const sequenceRequest = pasteHelper.clipboardSequence().catch(() => null);
+      const sequenceRequest = pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
       if (writeStart !== null) {
         const completedAt = performance.now();
         perfTraceManager.output(options.perfTraceId, 'clipboard', completedAt - writeStart, completedAt);
@@ -444,14 +492,13 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
 
       clipboardOwnershipSignature = writtenSnapshot.signature;
       const clipboardSequence = await sequenceRequest;
-      if (baselineSnapshot && isClipboardSequence(clipboardSequence)) {
-        sequence = activatePasteSequence(baselineSnapshot, clipboardOwnershipSignature, clipboardSequence);
+      const sequenceUnavailable = !isClipboardSequence(clipboardSequence);
+      // Eve has replaced the user's clipboard, so restore it even when the
+      // sequence is unknown and the paste must be skipped.
+      if (baselineSnapshot) {
+        sequence = activatePasteSequence(baselineSnapshot, clipboardOwnershipSignature, sequenceUnavailable ? null : clipboardSequence);
       }
       if (isSuperseded()) return skip('superseded');
-      const sequenceUnavailable = clipboardSequence === null;
-      if (sequenceUnavailable && options.restoreClipboard) {
-        log.warn('Skipped clipboard restoration because the post-write sequence was unavailable');
-      }
       if (!sequenceUnavailable) {
         await delay(PASTE_FOCUS_SETTLE_DELAY_MS);
         if (options.perfTraceId) perfTraceManager.mark(options.perfTraceId, 'pasteSettleCompletedAt');
@@ -469,7 +516,8 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
         return skip('clipboard_changed', false, 'clipboard_ownership_changed');
       }
       if (sequenceUnavailable) {
-        return skip('clipboard_changed', true, 'clipboard_sequence_unavailable');
+        const restorePending = Boolean(sequence) && activePasteSequence === sequence;
+        return skip('clipboard_changed', !restorePending, 'clipboard_sequence_unavailable');
       }
 
       let authorizationFailure: PastePreDispatchReason = 'paste_not_authorized';
@@ -492,7 +540,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       const dispatched = await simulatePaste(target, clipboardSequence, options.perfTraceId, authorize, signal, options.deadlineUnixMs, () => {
         dispatchAttempted = true;
         options.onDispatch?.();
-      });
+      }, options.activation);
       if (signal.aborted) return skip('superseded');
       if (dispatched) return { kind: 'pasted' };
       return isSuperseded() ? skip('superseded') : skip('clipboard_changed', false, authorizationFailure);

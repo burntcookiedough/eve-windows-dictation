@@ -79,13 +79,9 @@
   }
 
   function dismissReleaseNotice(version: string): void {
-    const previousNotice = releaseNotice;
-    const revision = ++releaseNoticeRevision;
+    releaseNoticeRevision += 1;
     releaseNotice = null;
     void window.murmurMain.dismissReleaseUpdate?.(version).catch(() => {
-      if (releaseNoticeRevision === revision) {
-        releaseNotice = previousNotice;
-      }
       toast('Eve could not dismiss the update notice', 'error');
     });
   }

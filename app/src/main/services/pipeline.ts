@@ -15,7 +15,12 @@ import type { ForegroundSnapshot } from './paste-helper.js';
 import { createLogger } from '../lib/logger.js';
 
 const log = createLogger('Pipeline');
-const CLIPBOARD_FINALIZATION_TIMEOUT_MS = 5000;
+// Starts when the final arrives. Covers a cold helper start (up to 5.8 s under
+// full CPU load) or a cold one-shot paste (up to 3.2 s) plus the guarded paste.
+const CLIPBOARD_FINALIZATION_TIMEOUT_MS = 10_000;
+// A paste that is not ready by then still lands in a keydown window that stayed
+// foreground, but never brings that window back.
+const PASTE_ACTIVATION_WINDOW_MS = 3000;
 
 function computeDateGroup(timestamp: number): string {
   const now = new Date();
@@ -101,10 +106,15 @@ export interface DispatchResult {
 
 interface DispatchOptions {
   clipboardTimeoutMs?: number;
+  stopForeground?: StopForeground;
+  /** When the final arrived. The activation window starts here. */
+  finalReceivedAtUnixMs?: number;
   onHistorySaved?: (entry: HistoryEntryWithGroup) => void;
 }
 
 type PasteTargetValue = ForegroundSnapshot | number | null;
+/** The window that was foreground at stop, or null when unknown. */
+type StopForeground = number | null | Promise<number | null>;
 type PasteTarget = PasteTargetValue | Promise<PasteTargetValue>;
 
 async function deliverToClipboard(
@@ -115,18 +125,23 @@ async function deliverToClipboard(
   signal: AbortSignal,
   deadlineUnixMs: number,
   onPasteDispatch: () => void,
+  activationDeadlineUnixMs: number,
+  stopForeground: StopForeground | undefined,
 ): Promise<ClipboardCopyOutcome | ClipboardPasteOutcome> {
   if (!deliveryPastes(settings.delivery)) return copyToClipboard(entry.text, perfTraceId, signal, deadlineUnixMs);
 
   const target = await pasteTarget ?? null;
   const snapshot = typeof target === 'object' ? target : null;
   const targetWindowHandle = typeof target === 'number' ? target : snapshot && 'handle' in snapshot ? snapshot.handle : null;
+  // Without a target nothing can be activated, so do not wait for the stop sample.
+  const stopForegroundHandle = targetWindowHandle === null ? null : await stopForeground ?? null;
   const delivery = await pasteText(entry.text, {
     restoreClipboard: settings.delivery === 'paste_keep_clipboard',
     targetWindowHandle,
     snapshotFailure: snapshot && 'reason' in snapshot ? snapshot.reason : undefined,
     signal,
     deadlineUnixMs,
+    activation: { deadlineUnixMs: activationDeadlineUnixMs, stopForegroundHandle },
     onDispatch: onPasteDispatch,
     ...(perfTraceId ? { perfTraceId } : {}),
   });
@@ -151,6 +166,8 @@ export async function dispatchToOutputs(
   perfTraceId?: string,
   options: DispatchOptions = {},
 ): Promise<DispatchResult> {
+  // Anchored to the final, before the History write can take any time.
+  const activationDeadlineUnixMs = (options.finalReceivedAtUnixMs ?? Date.now()) + PASTE_ACTIVATION_WINDOW_MS;
   let entryWithGroup: HistoryEntryWithGroup | null = null;
   let historyFailed = false;
   if (historyService) {
@@ -197,7 +214,7 @@ export async function dispatchToOutputs(
       delivery = await Promise.race([
         deliverToClipboard(entry, settings, pasteTargetWindowHandle, perfTraceId, controller.signal, deadlineUnixMs, () => {
           pasteDispatchAttempted = true;
-        }),
+        }, activationDeadlineUnixMs, options.stopForeground),
         expiration,
       ]);
     } catch {

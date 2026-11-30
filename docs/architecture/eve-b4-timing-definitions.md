@@ -98,11 +98,14 @@ is registered before the server can report Ready and never waits for the
 helpers. The server state carries `pasteReadiness` (`off`, `warming`, `ready`
 or `degraded`). While it is `warming`, the app shows "dictation ready · paste
 warming up". The hosted harness waits for paste readiness to settle on
-candidates that report it. After 10 seconds without both helpers, Eve reports
+candidates that report it. After 15 seconds without both helpers, Eve reports
 Ready with auto-paste degraded. Each startup has up to 15 seconds to complete.
+Before answering Ready, each helper runs its request path once (a clipboard
+sequence read or a discarded capture), so the first real request is not cold.
 A helper that disconnects after reaching ready gets an immediate replacement.
 If startup fails, Eve retries once after 500 ms and once more after 1 second.
-After that, the next hotkey or enabling auto-paste starts a new warm-up.
+A paste that arrives between those retries starts the helper at once and waits
+for it. After that, the next hotkey or enabling auto-paste starts a new warm-up.
 Disabling auto-paste cancels retries and stops the foreground helper once any
 in-flight capture has settled.
 
@@ -126,7 +129,14 @@ The helper also rejects a keydown older than two seconds, and one that happened
 before its tracker was installed. The foreground helper handles only readiness
 and capture requests, so clipboard sequence queries and paste commits cannot
 delay a capture. Overlapping captures are processed in request order, with each
-request verified against its own keydown and given its own 100 ms deadline.
+request verified against its own keydown and given its own 1.5-second deadline.
+Clipboard sequence reads get up to 1.5 seconds, ending no later than 1.5 seconds
+before the delivery deadline. A read-only request that misses its deadline fails
+only that request: Eve ignores its late reply by id and replaces the helper only
+if no reply comes within 5 more seconds. Before declaring any timeout, Eve
+first reads replies already waiting in the pipe, because Node runs expired
+timers before pipe reads after a busy stretch on the main thread. A paste commit
+that loses its reply still replaces the helper and is never retried.
 Eve keeps each result for its session, including when a Long dictation waits
 for the previous dictation to finish.
 
@@ -136,9 +146,35 @@ then asks it to verify the original keydown. When the helper is unavailable or
 its tracker started too late to prove the target, Eve shows "Paste warming up"
 and follows the session's copy and History settings. If a target was captured
 but the paste helper is still starting at stop, Eve waits up to
-2.5 seconds for the helper before writing to the clipboard. This keeps the
-sequence sample adjacent to the write and reserves 1.5 seconds of the delivery
-deadline for the guarded paste or configured copy fallback.
+6 seconds for the helper before writing to the clipboard. This keeps the
+sequence sample adjacent to the write and reserves 1.5 seconds of the 10-second
+delivery deadline for the guarded paste or configured copy fallback. If Eve
+wrote the dictation but cannot read the post-write sequence, it skips the paste.
+With "keep clipboard" delivery it then restores the previous clipboard, guarded
+by the content signature, and reports "Paste skipped".
+
+Windows reports clipboard sequence 0 until something writes to the clipboard in
+the session. Eve accepts 0 as the sequence before its write, but the sequence
+after its write must be nonzero, and the native paste still refuses 0.
+
+A paste lands in the keydown window whenever that window is still foreground,
+up to the delivery deadline. Eve brings the keydown window back to the
+foreground only within 3 seconds of the final, and only while the window that
+was foreground when the dictation stopped still is. Eve samples that window at
+stop, or when the server ends the dictation. The native paste checks both rules
+at the moment it would activate the window, and again after restoring a
+minimized window. Otherwise it neither activates nor
+pastes, keeps the dictation in History, and shows "Saved to History, not
+pasted" (or "Copied, not pasted" when the delivery leaves the text copied).
+
+Copy verification and clipboard restoration each have a 1-second read window.
+Their sequence reads give up 200 ms before it closes. A copy whose sequence is
+unknown is verified by reading its text again. A restore retries its sequence
+read once, then reads the clipboard content with a fresh 1-second budget, so a
+different copy made during the wait blocks it and a large clipboard still has
+time to be read. If the sequence is still unknown, the content signature is
+the only guard. It can replace a user copy only when that copy is identical to
+the dictation, which History also holds.
 
 Completed performance traces include an allowlisted `pastePreDispatchReason`
 when a foreground capture or clipboard preflight prevents dispatch. Capture
