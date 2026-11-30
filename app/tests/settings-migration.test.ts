@@ -1,13 +1,27 @@
 import { describe, expect, test } from 'bun:test';
-import { applyLegacySettingsMigration, type MigratableSettingsStore } from '../src/main/services/settings-migration.js';
+import {
+  applyLegacySettingsMigration,
+  LEGACY_SNAPSHOT_KEY,
+  type MigratableSettingsStore,
+} from '../src/main/services/settings-migration.js';
 
-function memoryStore(initial: Record<string, unknown>): MigratableSettingsStore & { store: Record<string, unknown> } {
+type MemoryStore = MigratableSettingsStore & { store: Record<string, unknown> };
+
+function memoryStore(initial: Record<string, unknown>): MemoryStore {
   const store = { ...initial };
-  return {
-    store,
-    set: (key, value) => { store[key] = value; },
-    delete: (key) => { delete store[key]; },
-  };
+  return { store, set: (key, value) => { store[key] = value; } };
+}
+
+// v0.9.0-beta.2 merges its defaults into the file whenever it opens the store.
+const BETA2_TEXT_DEFAULTS = { dictationMode: 'clean_prompt', appendPeriod: false, appendSpace: false };
+
+function launchBeta2(target: MemoryStore, changes: Record<string, unknown> = {}): void {
+  Object.assign(target.store, { ...BETA2_TEXT_DEFAULTS, ...target.store }, changes);
+}
+
+function current(target: MemoryStore): Record<string, unknown> {
+  const { [LEGACY_SNAPSHOT_KEY]: _snapshot, ...settings } = target.store;
+  return settings;
 }
 
 describe('legacy settings migration', () => {
@@ -18,34 +32,71 @@ describe('legacy settings migration', () => {
     ['message_rewrite', { appendPeriod: true, spokenLineBreaks: false }],
     ['command', { appendPeriod: false, spokenLineBreaks: true }],
     ['unknown_future_mode', { appendPeriod: false, spokenLineBreaks: false }],
-  ])('maps dictationMode %s to the text toggles and removes it', (dictationMode, expected) => {
-    const target = memoryStore({ dictationMode, appendPeriod: false, spokenLineBreaks: false, hotwordsCsl: 'Eve' });
+  ])('maps dictationMode %s to the text toggles and keeps the legacy key', (dictationMode, expected) => {
+    const target = memoryStore({ dictationMode, appendPeriod: false, hotwordsCsl: 'Eve' });
 
     applyLegacySettingsMigration(target);
 
-    expect(target.store).toEqual({ ...expected, hotwordsCsl: 'Eve' });
+    expect(current(target)).toEqual({ ...expected, dictationMode, hotwordsCsl: 'Eve' });
   });
 
   test('keeps a final period the user already enabled, whatever the old mode', () => {
     for (const dictationMode of ['raw', 'command']) {
-      const target = memoryStore({ dictationMode, appendPeriod: true, spokenLineBreaks: false });
+      const target = memoryStore({ dictationMode, appendPeriod: true });
       applyLegacySettingsMigration(target);
       expect(target.store.appendPeriod).toBe(true);
     }
   });
 
-  test('is a no-op on settings that are already current', () => {
-    const current = { appendPeriod: false, spokenLineBreaks: true, appendSpace: true };
-    const target = memoryStore(current);
+  test('runs once: a second launch changes nothing', () => {
+    const target = memoryStore({ dictationMode: 'command', appendPeriod: false });
+    applyLegacySettingsMigration(target);
+    const afterFirst = structuredClone(target.store);
 
-    expect(applyLegacySettingsMigration(target)).toEqual({ updates: {}, obsoleteKeys: [] });
-    expect(target.store).toEqual(current);
+    expect(applyLegacySettingsMigration(target).migratedGroups).toEqual([]);
+    expect(target.store).toEqual(afterFirst);
   });
 
-  test('converges after an interrupted run left the legacy key behind', () => {
-    const target = memoryStore({ dictationMode: 'command', appendPeriod: false, spokenLineBreaks: true });
+  test('a rollback and re-upgrade keep a choice made after the upgrade', () => {
+    const target = memoryStore({ ...BETA2_TEXT_DEFAULTS });
     applyLegacySettingsMigration(target);
+    expect(target.store.appendPeriod).toBe(true);
+
+    target.store.appendPeriod = false; // The user turns the final period off.
+    launchBeta2(target); // Rollback: beta.2 rewrites its legacy keys unchanged.
+    applyLegacySettingsMigration(target); // Re-upgrade.
+
+    expect(target.store.appendPeriod).toBe(false);
+  });
+
+  test('a fresh profile survives a rollback that writes beta.2 defaults', () => {
+    const target = memoryStore({});
     applyLegacySettingsMigration(target);
-    expect(target.store).toEqual({ appendPeriod: false, spokenLineBreaks: true });
+    target.store.spokenLineBreaks = true;
+
+    launchBeta2(target);
+    applyLegacySettingsMigration(target);
+
+    expect(target.store.spokenLineBreaks).toBe(true);
+  });
+
+  test('a choice changed in beta.2 after a rollback is migrated on re-upgrade', () => {
+    const target = memoryStore({ ...BETA2_TEXT_DEFAULTS });
+    applyLegacySettingsMigration(target);
+
+    launchBeta2(target, { dictationMode: 'command' });
+    applyLegacySettingsMigration(target);
+
+    expect(target.store.spokenLineBreaks).toBe(true);
+  });
+
+  test('an interrupted run before the snapshot repeats with the same result', () => {
+    const target = memoryStore({ dictationMode: 'command', appendPeriod: false });
+    const interrupted = memoryStore({ ...target.store, spokenLineBreaks: true }); // Updates written, no snapshot.
+
+    applyLegacySettingsMigration(target);
+    applyLegacySettingsMigration(interrupted);
+
+    expect(interrupted.store).toEqual(target.store);
   });
 });
