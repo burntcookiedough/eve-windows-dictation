@@ -11,7 +11,7 @@ import { CaptureSession } from '../src/main/services/capture-session.js';
 import { isPasteWarmingUp } from '../src/main/services/paste-helper.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
 import type { TextFrameFinal } from '../src/shared/protocol.js';
-import { DEFAULT_SETTINGS } from '../src/shared/types.js';
+import { DEFAULT_SETTINGS, finalDelivery } from '../src/shared/types.js';
 import type { Settings, TranscriptionEntry } from '../src/shared/types.js';
 
 class MockClipboardItem {
@@ -1620,7 +1620,7 @@ describe('persistent paste helper', () => {
       historyService: { save: (entry: TranscriptionEntry) => saved.push(entry) }, LOCAL_SERVER_URL: 'ws://localhost',
       beginOverlaySession: () => ++generation, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
-      autoPasteEnabled: true, deliveryMode: settings.delivery, getSettings: () => settings, getSetting: () => false,
+      autoPasteEnabled: true, deliveryMode: settings.delivery, finalDelivery, getSettings: () => settings, getSetting: () => false,
       pasteHelper, isPasteWarmingUp, processFinalTranscription, CaptureSession, TranscriptionService: Service,
       updateConnectionState: () => {}, sendOverlayRecordingState: () => {},
       updateRecordingState: () => {}, scheduleOverlayDismiss: () => {},
