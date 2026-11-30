@@ -1,6 +1,8 @@
 # Eve v0.9.0-beta.2 release notes
 
-**Status:** Windows beta candidate, awaiting acceptance.
+**Channel:** Published Windows beta pre-release.
+
+[Download the Windows web installer](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.2/Eve.Web.Setup.0.9.0-beta.2.exe) · [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.2)
 
 ## Fixes since v0.9.0-beta.1
 
@@ -28,6 +30,10 @@ to keep your settings and History. Eve can reuse a compatible NVIDIA GPU pack.
 The web installer needs internet access. Model weights and the optional NVIDIA
 GPU pack are separate downloads on a fresh install.
 
+**Update, 2026-11-30:** After publication, the owner's install was upgraded from
+beta.1 to beta.2. It kept settings, History, and the NVIDIA GPU pack. Eve used
+the pack on CUDA without downloading it again. This covers one machine.
+
 ## Unsigned beta and Windows SmartScreen
 
 The web installer is unsigned. Windows SmartScreen may show “Windows protected
@@ -42,20 +48,11 @@ match and SmartScreen shows the warning, select **More info** → **Run anyway**
 
 ## Acceptance and known limitations
 
-Installer, History, and physical Windows acceptance are pending for this
-candidate. The [beta.1 trials](eve-v0.9.0-beta.1-release-notes.md#trial-results-and-known-limitations)
-provide the following measurements to compare against the candidate.
+This exact installer passed the hosted installer lifecycle (install, upgrade, rollback and removal), packaged History on the same bytes, and the full simulated acceptance run in four acoustic setups. Files, checksums and the build manifest were verified before publication.
 
-- On CPU with the `small` model, median time from stopping Quick Dictation
-  to inserting text was 2.20–3.11 seconds in four simulations, above the
-  1.5-second target. Two setups also missed the 3-second target for the
-  slowest 5% of insertions.
-- Simulated dictations matched 73.79–75.73% of names, numbers, and terms
-  exactly, below the 85% target. Normalizing the text raised the scores
-  to 82.52–85.44%.
-- In one simulated 30-minute Long Dictation, memory use grew 20% between
-  minutes 5 and 30, above the 15% target. Peak memory was 1.15 GiB, below
-  the 2.5 GiB limit.
-- Broader live checks are pending for NVIDIA pack installation, failure
-  recovery and CPU fallback, as well as interrupted network downloads,
-  microphone unplug and driver behavior, and pasting into third-party apps.
+- The first dictation after launch pasted once into the right window in all four simulated setups.
+- Quitting or cancelling while Eve finishes a dictation, and closing the target window before paste, now pass their simulated checks. Both failed in beta.1.
+- Memory use during a 30-minute Long Dictation fell slightly between minutes 5 and 30 in all four setups. Peak memory stayed between 1.10 and 1.15 GiB.
+- On CPU with the `small` model, the median time from stopping Quick Dictation to inserting text was 1.56–2.92 seconds, above the 1.5-second target. One setup also exceeded 3 seconds for the slowest 5% of dictations.
+- Simulated dictations matched 73.79–75.73% of names, numbers and terms exactly, below the 85% target. Most misses come from how the test scores numbers and from mislabelled test data rather than recognition errors. A scoring fix is planned.
+- Live checks are pending for NVIDIA pack installation, failure recovery and CPU fallback, interrupted network downloads, microphone unplug and drivers, and pasting into third-party apps.
