@@ -145,6 +145,9 @@ export function setupIpcHandlers(
         throw new TypeError('Invalid appearance');
       }
       validateSettingUpdate(key, value, () => getSetting('historyRetention'));
+      if (key === 'historyRetention' && value === 'forever') {
+        historyServiceRef?.clearAutoRetentionState();
+      }
       if (key === 'launchOnBoot') {
         const result = applyLaunchOnBoot(app, value, {
           localAppData: process.env.LOCALAPPDATA,

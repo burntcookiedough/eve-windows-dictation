@@ -3,7 +3,7 @@ import { app } from 'electron';
 import path from 'path';
 import { createLogger } from '../lib/logger.js';
 import {
-  getAutoRetentionThreshold,
+  computeBoundedAutoCutoff,
   getRetentionCutoffTimestamp,
   isHistoryRetention,
   MS_PER_DAY,
@@ -382,22 +382,28 @@ export class HistoryService {
     return new SqliteHistoryExportSnapshot(this.dbPath);
   }
 
-  getRetentionStatus(retention: HistoryRetention): HistoryRetentionStatus {
+  getRetentionStatus(retention: HistoryRetention, now = Date.now()): HistoryRetentionStatus {
     if (!this.db) throw new Error('Database not initialized');
-    const maxAutoDeletedCount = this.getRetentionMetaInt('max_auto_deleted_count');
-    const threshold = getAutoRetentionThreshold(maxAutoDeletedCount);
-    const pausedCount = retention === 'forever' ? 0 : this.getRetentionMetaInt('paused_auto_prune_count');
+    const lastAutoCutoff = this.getRetentionMetaNullableInt('last_auto_cutoff');
+    const targetCutoff = getRetentionCutoffTimestamp(retention, now);
+    const persistedCatchingUp = this.getRetentionMetaNullableInt('retention_catching_up') === 1;
+    const catchingUp =
+      retention !== 'forever' &&
+      persistedCatchingUp &&
+      lastAutoCutoff !== null &&
+      targetCutoff !== null &&
+      targetCutoff > lastAutoCutoff;
     return {
       retention,
-      pausedCount,
-      maxAutoDeletedCount,
-      threshold,
+      lastAutoCutoff,
+      catchingUp,
     };
   }
 
-  clearPausedRetention(): void {
+  clearAutoRetentionState(): void {
     if (!this.db) throw new Error('Database not initialized');
-    this.setRetentionMetaInt('paused_auto_prune_count', 0);
+    this.setLastAutoCutoff(null);
+    this.setRetentionMetaInt('retention_catching_up', 0);
   }
 
   previewRetention(retention: HistoryRetention, now = Date.now()): HistoryRetentionDryRun {
@@ -412,7 +418,7 @@ export class HistoryService {
     }
 
     const countRow = this.db.prepare(
-      'SELECT COUNT(*) AS count FROM transcriptions WHERE timestamp < @cutoffTimestamp'
+      'SELECT COUNT(*) AS count FROM transcriptions WHERE timestamp <= @cutoffTimestamp'
     ).get({ cutoffTimestamp }) as { count: number };
 
     return {
@@ -425,7 +431,7 @@ export class HistoryService {
   pruneExpiredEntries(
     retention: HistoryRetention,
     now = Date.now(),
-    options: { automatic?: boolean } = {},
+    options: { automatic?: boolean; cutoffTimestamp?: number | null } = {},
   ): HistoryRetentionPruneResult {
     if (!this.db) throw new Error('Database not initialized');
     if (retention === 'forever') {
@@ -433,23 +439,57 @@ export class HistoryService {
         retention,
         deletedCount: 0,
         deletedIds: [],
+        effectiveCutoff: null,
+        targetCutoff: null,
+        catchingUp: false,
         skippedReason: 'retention_forever',
       };
     }
 
-    const cutoffTimestamp = getRetentionCutoffTimestamp(retention, now);
-    if (cutoffTimestamp === null) {
+    const automatic = options.automatic === true;
+    const targetCutoff = getRetentionCutoffTimestamp(retention, now);
+    if (automatic && targetCutoff === null) {
       return {
         retention,
         deletedCount: 0,
         deletedIds: [],
+        effectiveCutoff: null,
+        targetCutoff: null,
+        catchingUp: false,
         skippedReason: 'invalid_clock',
       };
     }
 
-    const automatic = options.automatic === true;
-
     const prune = this.db.transaction((): HistoryRetentionPruneResult => {
+      let effectiveCutoff: number | null;
+      let catchingUp = false;
+
+      if (automatic) {
+        let baseCutoff = this.getRetentionMetaNullableInt('last_auto_cutoff');
+        if (baseCutoff === null) {
+          const oldestRow = this.db!.prepare(
+            'SELECT MIN(timestamp) AS minTimestamp FROM transcriptions'
+          ).get() as { minTimestamp: number | null };
+          baseCutoff = oldestRow.minTimestamp ?? null;
+        }
+        const bounded = computeBoundedAutoCutoff(targetCutoff!, baseCutoff);
+        effectiveCutoff = bounded.effectiveCutoff;
+        catchingUp = bounded.catchingUp;
+      } else {
+        effectiveCutoff = options.cutoffTimestamp !== undefined ? options.cutoffTimestamp : targetCutoff;
+        if (effectiveCutoff === null || !Number.isFinite(effectiveCutoff)) {
+          return {
+            retention,
+            deletedCount: 0,
+            deletedIds: [],
+            effectiveCutoff: null,
+            targetCutoff,
+            catchingUp: false,
+            skippedReason: 'invalid_clock',
+          };
+        }
+      }
+
       const expired = this.db!.prepare(`
         SELECT
           id,
@@ -468,41 +508,14 @@ export class HistoryService {
           editedAt,
           originalText
         FROM transcriptions
-        WHERE timestamp < @cutoffTimestamp
+        WHERE timestamp <= @effectiveCutoff
         ORDER BY timestamp ASC, id ASC
-      `).all({ cutoffTimestamp }).map(mapTranscriptionEntry);
+      `).all({ effectiveCutoff }).map(mapTranscriptionEntry);
 
       // Never auto-delete entries created during the current app session.
       const candidates = automatic
         ? expired.filter((entry) => !this.currentSessionEntryIds.has(entry.id))
         : expired;
-
-      if (candidates.length === 0) {
-        if (automatic) {
-          this.setRetentionMetaInt('paused_auto_prune_count', 0);
-        }
-        return {
-          retention,
-          deletedCount: 0,
-          deletedIds: [],
-        };
-      }
-
-      if (automatic) {
-        const maxAutoDeletedCount = this.getRetentionMetaInt('max_auto_deleted_count');
-        const threshold = getAutoRetentionThreshold(maxAutoDeletedCount);
-        if (candidates.length > threshold) {
-          this.setRetentionMetaInt('paused_auto_prune_count', candidates.length);
-          return {
-            retention,
-            deletedCount: 0,
-            deletedIds: [],
-            pausedCount: candidates.length,
-            threshold,
-            skippedReason: 'mass_deletion_guard',
-          };
-        }
-      }
 
       const candidateIds = candidates.map((entry) => entry.id);
       let deletedCount = 0;
@@ -514,22 +527,22 @@ export class HistoryService {
         deletedCount += result.changes;
       }
 
-      // Keep Insights rollups, word counts, and processed-entry ledger consistent
-      // with retained transcriptions in the same transaction.
-      this.removeEntriesFromInsightsWithinTransaction(candidates);
-
-      this.setRetentionMetaInt('paused_auto_prune_count', 0);
-      if (automatic) {
-        const maxAutoDeletedCount = this.getRetentionMetaInt('max_auto_deleted_count');
-        if (deletedCount > maxAutoDeletedCount) {
-          this.setRetentionMetaInt('max_auto_deleted_count', deletedCount);
-        }
+      if (candidates.length > 0) {
+        // Keep Insights rollups, word counts, and processed-entry ledger consistent
+        // with retained transcriptions in the same transaction.
+        this.removeEntriesFromInsightsWithinTransaction(candidates);
       }
+
+      this.setLastAutoCutoff(effectiveCutoff);
+      this.setRetentionMetaInt('retention_catching_up', automatic && catchingUp ? 1 : 0);
 
       return {
         retention,
         deletedCount,
         deletedIds: candidateIds,
+        effectiveCutoff,
+        targetCutoff,
+        catchingUp,
       };
     });
 
@@ -564,24 +577,21 @@ export class HistoryService {
       try {
         const retention = getRetention();
         if (!isHistoryRetention(retention) || retention === 'forever') return;
-        const result = this.pruneExpiredEntries(retention, Date.now(), { automatic: true });
-        const status = this.getRetentionStatus(retention);
-        if (result.skippedReason === 'mass_deletion_guard') {
-          log.warn('Paused automatic History retention cleanup because candidate count exceeded safety threshold', {
+        const now = Date.now();
+        const result = this.pruneExpiredEntries(retention, now, { automatic: true });
+        const status = this.getRetentionStatus(retention, now);
+        if (result.catchingUp) {
+          log.info('History retention cleanup is catching up gradually', {
             retention,
-            pausedCount: result.pausedCount,
-            threshold: result.threshold,
+            deletedCount: result.deletedCount,
           });
-          onResult?.(result, status);
-          return;
-        }
-        if (result.deletedCount > 0) {
+        } else if (result.deletedCount > 0) {
           log.info('Pruned expired History entries', {
             retention,
             deletedCount: result.deletedCount,
           });
-          onResult?.(result, status);
         }
+        onResult?.(result, status);
       } catch (error) {
         log.error('History retention cleanup failed', { error: error as Error });
       }
@@ -607,22 +617,31 @@ export class HistoryService {
     `);
   }
 
-  private getRetentionMetaInt(key: string): number {
+  private getRetentionMetaNullableInt(key: string): number | null {
     if (!this.db) throw new Error('Database not initialized');
     const row = this.db.prepare('SELECT value FROM history_retention_meta WHERE key = @key').get({ key }) as
       | { value: number }
       | undefined;
-    return row && Number.isFinite(row.value) && row.value > 0 ? Math.floor(row.value) : 0;
+    return row && Number.isFinite(row.value) ? Math.floor(row.value) : null;
   }
 
   private setRetentionMetaInt(key: string, value: number): void {
     if (!this.db) throw new Error('Database not initialized');
-    const normalized = Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+    const normalized = Number.isFinite(value) ? Math.floor(value) : 0;
     this.db.prepare(`
       INSERT INTO history_retention_meta (key, value)
       VALUES (@key, @value)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
     `).run({ key, value: normalized });
+  }
+
+  private setLastAutoCutoff(cutoff: number | null): void {
+    if (!this.db) throw new Error('Database not initialized');
+    if (cutoff === null || !Number.isFinite(cutoff)) {
+      this.db.prepare("DELETE FROM history_retention_meta WHERE key = 'last_auto_cutoff'").run();
+      return;
+    }
+    this.setRetentionMetaInt('last_auto_cutoff', cutoff);
   }
 
   private getEntriesByIds(ids: string[]): TranscriptionEntry[] {

@@ -292,18 +292,18 @@ export interface HistoryRetentionDryRun {
 
 export interface HistoryRetentionStatus {
   retention: HistoryRetention;
-  pausedCount: number;
-  maxAutoDeletedCount: number;
-  threshold: number;
+  lastAutoCutoff: number | null;
+  catchingUp: boolean;
 }
 
 export interface HistoryRetentionPruneResult {
   retention: HistoryRetention;
   deletedCount: number;
   deletedIds: string[];
-  pausedCount?: number;
-  threshold?: number;
-  skippedReason?: 'retention_forever' | 'invalid_clock' | 'mass_deletion_guard';
+  effectiveCutoff: number | null;
+  targetCutoff: number | null;
+  catchingUp: boolean;
+  skippedReason?: 'retention_forever' | 'invalid_clock';
 }
 
 export interface HistoryRetentionSetRequest {

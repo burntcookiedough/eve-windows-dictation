@@ -1,7 +1,7 @@
 import type { HistoryRetention, HistoryRetentionSetRequest } from './types.js';
 
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
-export const AUTO_RETENTION_MIN_THRESHOLD = 20;
+export const AUTO_RETENTION_MAX_ADVANCE_MS = 48 * 60 * 60 * 1000;
 
 export const HISTORY_RETENTION_DAYS: Readonly<Record<Exclude<HistoryRetention, 'forever'>, number>> = {
   '90d': 90,
@@ -33,8 +33,8 @@ export function getRetentionDays(retention: HistoryRetention): number | null {
 }
 
 /**
- * Compute the exclusive upper-bound timestamp (`now - retention`) for entries
- * strictly older than the selected retention window.
+ * Compute the inclusive upper-bound timestamp (`now - retention`) for entries
+ * older than the selected retention window.
  */
 export function getRetentionCutoffTimestamp(
   retention: HistoryRetention,
@@ -47,14 +47,23 @@ export function getRetentionCutoffTimestamp(
 }
 
 /**
- * Maximum number of entries an automatic (startup or scheduled) retention pass
- * may delete without pausing for user review: `max(20, 2 * maxPreviousAutoDeleted)`.
+ * Bound an automatic retention pass so `effectiveCutoff` advances at most 48h
+ * beyond `lastAutoCutoff`, protecting recent entries against clock jumps and
+ * catching up gradually after offline gaps.
  */
-export function getAutoRetentionThreshold(maxAutoDeletedCount: number): number {
-  const safeMax = Number.isFinite(maxAutoDeletedCount) && maxAutoDeletedCount > 0
-    ? Math.floor(maxAutoDeletedCount)
-    : 0;
-  return Math.max(AUTO_RETENTION_MIN_THRESHOLD, 2 * safeMax);
+export function computeBoundedAutoCutoff(
+  targetCutoff: number,
+  lastAutoCutoff: number | null,
+): { effectiveCutoff: number; catchingUp: boolean } {
+  if (lastAutoCutoff === null || !Number.isFinite(lastAutoCutoff)) {
+    return { effectiveCutoff: targetCutoff, catchingUp: false };
+  }
+  const boundedCutoff = lastAutoCutoff + AUTO_RETENTION_MAX_ADVANCE_MS;
+  const effectiveCutoff = Math.min(targetCutoff, boundedCutoff);
+  return {
+    effectiveCutoff,
+    catchingUp: targetCutoff > effectiveCutoff,
+  };
 }
 
 /**
