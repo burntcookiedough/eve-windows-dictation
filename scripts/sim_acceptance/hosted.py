@@ -278,15 +278,14 @@ def candidate_settings(profile):
         write_evidence(defaults, {
             "hotkey": {**hotkey, "keycode": 0x43},
             "longHotkey": {**hotkey, "keycode": 0x44},
-            "holdToTalk": False, "startMinimized": False, "serverAutoStart": True,
-            "autoCopy": False, "autoPaste": True, "restoreClipboardAfterPaste": True,
+            "holdToTalk": False, "startMinimized": False, "delivery": "paste_keep_clipboard",
             "appendPeriod": False, "spokenLineBreaks": False, "silenceTimeout": 15,
         })
         write_evidence(profile / "server-settings.json", {"whisper_model": MODEL})
     else:
         settings = json.loads(defaults.read_text(encoding="utf-8"))
-        if settings.get("autoCopy") is not False:
-            settings["autoCopy"] = False
+        if settings.get("delivery") != "paste_keep_clipboard":
+            settings["delivery"] = "paste_keep_clipboard"
             write_evidence(defaults, settings)
 
 
@@ -769,7 +768,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
         async with app_session(root, install, quick, label=label) as (main, _, _, _, _):
             before = await history(main)
             if label == "focus-safety":
-                await main.eval("window.murmurMain.updateSetting('autoCopy',true)")
+                await main.eval("window.murmurMain.updateSetting('delivery','paste_leave_text')")
             await desktop.send("reset")
             await desktop.send("key", mode="long" if label == "busy" else "quick")
             await poll(lambda: recording(main), lambda state: state["state"] in LISTENING, 5)
@@ -793,7 +792,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
             if label == "focus-safety":
                 delivery_ok = (not attempt["insertions"] and attempt["clipboard_matches_final"]
                                and state["delivery"] == "copied_not_pasted")
-                await main.eval("window.murmurMain.updateSetting('autoCopy',false)")
+                await main.eval("window.murmurMain.updateSetting('delivery','paste_keep_clipboard')")
             else:
                 delivery_ok = (len(attempt["insertions"]) == 1 and attempt["text"] == final
                                and attempt["clipboard_restored"])

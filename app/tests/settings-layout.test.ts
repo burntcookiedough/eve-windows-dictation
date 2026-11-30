@@ -46,9 +46,10 @@ describe('Settings redesign contracts', () => {
       "{ key: 'spokenLineBreaks', label: 'line breaks', ariaLabel: 'Spoken line breaks' }",
       "{ key: 'appendSpace', label: 'space', ariaLabel: 'Add trailing space' }",
       'onclick={() => updateSetting(option.key, !settings[option.key])}',
-      "updateSetting('autoCopy'",
-      "updateSetting('autoPaste'",
-      "updateSetting('restoreClipboardAfterPaste'",
+      "{ value: 'paste_keep_clipboard', label: 'Paste and keep my clipboard' }",
+      "{ value: 'paste_leave_text', label: 'Paste and leave text on clipboard' }",
+      "{ value: 'copy_only', label: 'Copy only' }",
+      "updateSetting('delivery', value as DeliveryMode)",
       "updateSetting('startMinimized'",
       "updateSetting('appearance', 'dark')",
       "updateSetting('appearance', 'light')",
@@ -56,7 +57,11 @@ describe('Settings redesign contracts', () => {
       'onclick={onReplayIntro}',
     ]) expect(settings).toContain(capability);
 
-    for (const removedMode of ['dictationMode', 'Clean Prompt', 'Codex Prompt', 'Message Rewrite', 'Command Mode']) {
+    for (const removedMode of [
+      'dictationMode', 'Clean Prompt', 'Codex Prompt', 'Message Rewrite', 'Command Mode',
+      'autoCopy', 'restoreClipboardAfterPaste', 'pasteMethod', 'Paste method', 'serverAutoStart',
+      'Raw compatibility model selection', "updateEngineSetting('whisper_model'",
+    ]) {
       expect(settings).not.toContain(removedMode);
     }
     expect(settings).toContain('onReplayIntro?: () => void;');
@@ -127,15 +132,12 @@ describe('Settings redesign contracts', () => {
     expect(settings).toContain('summary={advancedSettingsSummary}');
     expect(settings).toContain('open={advancedSettingsNeedAttention}');
     expect(settings).toContain('id="compatibility-controls"');
-    expect(settings).toContain("'whisper_model'");
     expect(settings).toContain("'whisper_device'");
     expect(settings).toContain("'whisper_compute_type'");
     expect(settings).toContain("'whisper_language'");
-    expect(settings).toContain('label="Paste method"');
-    expect(settings).toContain('label="Auto-start server"');
     expect(settings).toContain('data-gpu-pack-status');
     expect(settings).toContain('data-server-diagnostics');
-    expect(settings).toContain('<ServerView embedded showAutoStart={false} />');
+    expect(settings).toContain('<ServerView embedded />');
     expect(serverView).toContain('data-server-logs');
     expect(group).toContain('<details data-settings-group');
     expect(group).toContain('grid-template-rows: 0fr;');

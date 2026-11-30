@@ -17,11 +17,7 @@ const settings: Settings = {
   hotkey: { keycode: 3675, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false },
   longHotkey: { keycode: 3675, ctrlKey: true, altKey: false, shiftKey: true, metaKey: false },
   holdToTalk: true,
-  autoCopy: true,
-  autoPaste: true,
-  restoreClipboardAfterPaste: true,
-  clipboardRestoreDelayMs: 250,
-  pasteMethod: 'sendinput',
+  delivery: 'paste_keep_clipboard',
   silenceTimeout: 15,
   appendPeriod: true,
   appendSpace: false,
@@ -29,7 +25,6 @@ const settings: Settings = {
   selectedDeviceId: 'default',
   launchOnBoot: false,
   startMinimized: false,
-  serverAutoStart: true,
   hotwordsEnabled: false,
   hotwordsCsl: '',
 };
@@ -49,7 +44,7 @@ describe('processFinalTranscription', () => {
     copyToClipboard.mockClear();
   });
 
-  test('auto-pastes processed text with the configured paste options', async () => {
+  test('pastes processed text and restores the clipboard by default', async () => {
     const saved: TranscriptionEntry[] = [];
 
     const result = await processFinalTranscription(
@@ -62,8 +57,7 @@ describe('processFinalTranscription', () => {
 
     expect(pasteText).toHaveBeenCalledTimes(1);
     expect(pasteText).toHaveBeenCalledWith('Hello from eve.', {
-      restoreClipboard: false,
-      restoreDelayMs: 250,
+      restoreClipboard: true,
       targetWindowHandle: 12345,
       snapshotFailure: undefined,
       signal: expect.any(AbortSignal),
@@ -78,11 +72,11 @@ describe('processFinalTranscription', () => {
     expect(result.delivery).toEqual({ kind: 'pasted' });
   });
 
-  test('falls back to auto-copy when auto-paste is disabled', async () => {
+  test('copies without pasting in copy-only mode', async () => {
     const saved: TranscriptionEntry[] = [];
     const result = await processFinalTranscription(
       frame,
-      { ...settings, autoPaste: false, autoCopy: true },
+      { ...settings, delivery: 'copy_only' },
       { save: entry => saved.push(entry) },
       'quick'
     );
@@ -103,7 +97,7 @@ describe('processFinalTranscription', () => {
     let completed = false;
     const dispatch = processFinalTranscription(
       frame,
-      { ...settings, autoPaste: false, autoCopy: true },
+      { ...settings, delivery: 'copy_only' },
       { save },
       'quick'
     ).then(() => { completed = true; });
@@ -123,7 +117,7 @@ describe('processFinalTranscription', () => {
     const saved: TranscriptionEntry[] = [];
     const result = await processFinalTranscription(
       frame,
-      { ...settings, autoPaste: true, autoCopy: true },
+      { ...settings, delivery: 'paste_leave_text' },
       { save: entry => saved.push(entry) },
       'quick',
       12345
@@ -135,18 +129,14 @@ describe('processFinalTranscription', () => {
     expect(saved).toHaveLength(1);
   });
 
-  test('honors clipboard restore only when auto-copy is disabled', async () => {
-    await processFinalTranscription(
-      frame,
-      { ...settings, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true },
-      null,
-      'quick',
-      12345
-    );
+  test.each([
+    ['paste_keep_clipboard', true],
+    ['paste_leave_text', false],
+  ] as const)('restores the clipboard after a paste only when keeping it (%s)', async (delivery, restoreClipboard) => {
+    await processFinalTranscription(frame, { ...settings, delivery }, null, 'quick', 12345);
 
     expect(pasteText).toHaveBeenCalledWith('Hello from eve.', {
-      restoreClipboard: true,
-      restoreDelayMs: 250,
+      restoreClipboard,
       targetWindowHandle: 12345,
       snapshotFailure: undefined,
       signal: expect.any(AbortSignal),
@@ -161,7 +151,7 @@ describe('processFinalTranscription', () => {
     pasteText.mockResolvedValueOnce(failure);
     const result = await processFinalTranscription(
       frame,
-      { ...settings, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true },
+      settings,
       { save: (entry: TranscriptionEntry) => saved.push(entry) },
       'quick',
       12345,
@@ -173,14 +163,17 @@ describe('processFinalTranscription', () => {
     expect(result.delivery).toEqual(failure);
   });
 
-  test.each([false, true])('saves History after skipping a missing target (auto-copy: %s)', async (autoCopy) => {
+  test.each([
+    ['paste_keep_clipboard', false],
+    ['paste_leave_text', true],
+  ] as const)('saves History after skipping a missing target (%s copies: %s)', async (delivery, copied) => {
     const save = mock(() => {});
     pasteText.mockResolvedValueOnce({ kind: 'skipped_unsafe', reason: 'no_target', copied: false });
 
-    const result = await processFinalTranscription(frame, { ...settings, autoCopy }, { save }, 'quick', null);
+    const result = await processFinalTranscription(frame, { ...settings, delivery }, { save }, 'quick', null);
 
-    expect(result.delivery).toEqual({ kind: 'skipped_unsafe', reason: 'no_target', copied: autoCopy });
-    expect(copyToClipboard).toHaveBeenCalledTimes(autoCopy ? 1 : 0);
+    expect(result.delivery).toEqual({ kind: 'skipped_unsafe', reason: 'no_target', copied });
+    expect(copyToClipboard).toHaveBeenCalledTimes(copied ? 1 : 0);
     expect(save).toHaveBeenCalledWith(result.entry);
   });
 
@@ -203,15 +196,15 @@ describe('processFinalTranscription', () => {
     copyToClipboard.mockResolvedValueOnce({ kind: 'failed' });
     const save = mock(() => {});
 
-    const result = await processFinalTranscription(frame, { ...settings, autoPaste: false }, { save });
+    const result = await processFinalTranscription(frame, { ...settings, delivery: 'copy_only' }, { save });
 
     expect(result.delivery).toEqual({ kind: 'failed' });
     expect(save).toHaveBeenCalledWith(result.entry);
   });
 
-  test('reports when History is the only successful output requested', async () => {
+  test('reports History as the only output for an empty transcription', async () => {
     const save = mock(() => {});
-    const result = await processFinalTranscription(frame, { ...settings, autoPaste: false, autoCopy: false }, { save });
+    const result = await processFinalTranscription({ ...frame, text: '' }, settings, { save });
 
     expect(result.delivery).toEqual({ kind: 'saved' });
     expect(save).toHaveBeenCalledWith(result.entry);

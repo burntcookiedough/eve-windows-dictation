@@ -84,8 +84,8 @@ into a small timer pill while you talk, and disappears when the text is pasted.
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Win</kbd> for long dictation. Hold to talk, or switch to toggle.
 - **Long dictation that stays light.** Long recordings are spooled to a temporary file
   and transcribed in chunks, so memory use stays flat. The audio is deleted when the session ends.
-- **Text goes where you need it.** Eve copies the text, pastes it into the active window,
-  and can then restore your previous clipboard.
+- **Text goes where you need it.** Eve pastes the text into the active window and then puts
+  your previous clipboard back. You can leave the text on the clipboard instead, or only copy it.
 - **Text as you said it.** Eve pastes the transcription as spoken. Optional toggles add a final
   period or a trailing space, and turn "new line" and "new paragraph" into line breaks.
 - **Your vocabulary.** Hotwords help Eve spell names, acronyms, and product terms correctly.

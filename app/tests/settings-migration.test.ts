@@ -48,4 +48,47 @@ describe('legacy settings migration', () => {
     applyLegacySettingsMigration(target);
     expect(target.store).toEqual({ appendPeriod: false, spokenLineBreaks: true });
   });
+
+  test.each([
+    [{ autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true }, 'paste_keep_clipboard'],
+    [{ autoCopy: false, autoPaste: true, restoreClipboardAfterPaste: true }, 'paste_keep_clipboard'],
+    [{ autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: false }, 'paste_leave_text'],
+    [{ autoCopy: false, autoPaste: true, restoreClipboardAfterPaste: false }, 'paste_leave_text'],
+    [{ autoCopy: true, autoPaste: false, restoreClipboardAfterPaste: true }, 'copy_only'],
+    [{ autoCopy: false, autoPaste: false, restoreClipboardAfterPaste: false }, 'copy_only'],
+    [{ autoPaste: true }, 'paste_keep_clipboard'],
+  ] as const)('maps saved delivery flags %j to %s', (legacy, delivery) => {
+    const target = memoryStore({ ...legacy, appearance: 'light' });
+
+    applyLegacySettingsMigration(target);
+
+    expect(target.store).toEqual({ delivery, appearance: 'light' });
+  });
+
+  test('drops unread settings but keeps serverAutoStart for a rollback', () => {
+    const target = memoryStore({ pasteMethod: 'vbscript', clipboardRestoreDelayMs: 250, serverAutoStart: false });
+
+    applyLegacySettingsMigration(target);
+
+    expect(target.store).toEqual({ serverAutoStart: false });
+  });
+
+  test('migrates a complete settings file saved by v0.9.0-beta.2', () => {
+    const target = memoryStore({
+      holdToTalk: true, autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true,
+      clipboardRestoreDelayMs: 250, pasteMethod: 'sendinput', silenceTimeout: 15,
+      appendPeriod: false, appendSpace: false, dictationMode: 'clean_prompt',
+      selectedDeviceId: 'default', launchOnBoot: false, startMinimized: false, appearance: 'dark',
+      serverAutoStart: true, hotwordsEnabled: true, hotwordsCsl: 'Eve',
+    });
+
+    applyLegacySettingsMigration(target);
+
+    expect(target.store).toEqual({
+      holdToTalk: true, delivery: 'paste_keep_clipboard', silenceTimeout: 15,
+      appendPeriod: true, appendSpace: false,
+      selectedDeviceId: 'default', launchOnBoot: false, startMinimized: false, appearance: 'dark',
+      serverAutoStart: true, hotwordsEnabled: true, hotwordsCsl: 'Eve',
+    });
+  });
 });

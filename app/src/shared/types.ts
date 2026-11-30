@@ -366,16 +366,27 @@ export interface Hotkey {
   metaKey: boolean;
 }
 
+/**
+ * Where finished text goes. Paste modes paste into the window that was active
+ * when dictation started; they differ only in what the clipboard holds afterwards.
+ */
+export type DeliveryMode =
+  | 'paste_keep_clipboard' // Paste, then restore the clipboard the user had before.
+  | 'paste_leave_text' // Paste and leave the dictated text on the clipboard.
+  | 'copy_only'; // Copy to the clipboard without pasting.
+
+export const DELIVERY_MODES: readonly DeliveryMode[] = ['paste_keep_clipboard', 'paste_leave_text', 'copy_only'];
+
+export function deliveryPastes(delivery: DeliveryMode): boolean {
+  return delivery !== 'copy_only';
+}
+
 // Settings (v0 uses hardcoded values, but define the shape)
 export interface Settings {
   hotkey: Hotkey;
   longHotkey: Hotkey;
   holdToTalk: boolean;
-  autoCopy: boolean;
-  autoPaste: boolean;
-  restoreClipboardAfterPaste: boolean;
-  clipboardRestoreDelayMs: number;
-  pasteMethod: 'sendinput' | 'vbscript';
+  delivery: DeliveryMode;
   silenceTimeout: number;
   // Post-processing
   appendPeriod: boolean;
@@ -388,8 +399,6 @@ export interface Settings {
   launchOnBoot: boolean;
   startMinimized: boolean;
   appearance: 'dark' | 'light';
-  // Server management
-  serverAutoStart: boolean; // Auto-start server in production mode
   // Recognition vocabulary hints
   hotwordsEnabled: boolean;
   hotwordsCsl: string;
@@ -520,11 +529,7 @@ export const DEFAULT_SETTINGS: Settings = {
     metaKey: false,
   },
   holdToTalk: true,
-  autoCopy: true,
-  autoPaste: true,
-  restoreClipboardAfterPaste: true,
-  clipboardRestoreDelayMs: 250,
-  pasteMethod: 'sendinput',
+  delivery: 'paste_keep_clipboard',
   silenceTimeout: 15,
   // Post-processing
   appendPeriod: true,
@@ -536,8 +541,6 @@ export const DEFAULT_SETTINGS: Settings = {
   launchOnBoot: false,
   startMinimized: false,
   appearance: 'dark',
-  // Server management
-  serverAutoStart: true,
   // Recognition vocabulary hints
   hotwordsEnabled: false,
   hotwordsCsl: '',

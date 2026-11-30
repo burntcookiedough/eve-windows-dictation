@@ -76,17 +76,17 @@ describe('Settings engine and speech controls', () => {
     expect(settings).not.toContain('async function pollEngineStatus');
   });
 
-  test('keeps raw compatibility controls and attention-aware Advanced disclosure', () => {
+  test('keeps compatibility controls and attention-aware Advanced disclosure', () => {
     expect(settings).toContain('title="Advanced"');
     expect(settings).toContain('summary={advancedSettingsSummary}');
     expect(settings).toContain('open={advancedSettingsNeedAttention}');
     expect(settings).toContain('id="compatibility-controls"');
-    expect(settings).toContain("'whisper_model'");
+    expect(settings).not.toContain("updateEngineSetting('whisper_model'");
     expect(settings).toContain("'whisper_device'");
     expect(settings).toContain("'whisper_compute_type'");
     expect(settings).toContain("'whisper_language'");
-    expect(settings).toContain('label="Paste method"');
-    expect(settings).toContain('label="Auto-start server"');
+    expect(settings).not.toContain('label="Paste method"');
+    expect(settings).not.toContain('label="Auto-start server"');
     expect(settings).not.toContain("'nemotron_device'");
     expect(settings).not.toContain("'unload_before_swap'");
     expect(group).toContain('<details data-settings-group');

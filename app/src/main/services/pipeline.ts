@@ -1,10 +1,11 @@
 import { isPerfTraceEnabled, perfTraceManager } from './perf-trace.js';
 import { randomUUID } from 'crypto';
-import type {
-  DictationSessionMode,
-  HistoryEntryWithGroup,
-  Settings,
-  TranscriptionEntry,
+import {
+  deliveryPastes,
+  type DictationSessionMode,
+  type HistoryEntryWithGroup,
+  type Settings,
+  type TranscriptionEntry,
 } from '../../shared/types.js';
 import type { TextFrameFinal } from '../../shared/protocol.js';
 import { countWords } from '../../shared/insights.js';
@@ -115,14 +116,13 @@ async function deliverToClipboard(
   deadlineUnixMs: number,
   onPasteDispatch: () => void,
 ): Promise<ClipboardCopyOutcome | ClipboardPasteOutcome> {
-  if (!settings.autoPaste) return copyToClipboard(entry.text, perfTraceId, signal, deadlineUnixMs);
+  if (!deliveryPastes(settings.delivery)) return copyToClipboard(entry.text, perfTraceId, signal, deadlineUnixMs);
 
   const target = await pasteTarget ?? null;
   const snapshot = typeof target === 'object' ? target : null;
   const targetWindowHandle = typeof target === 'number' ? target : snapshot && 'handle' in snapshot ? snapshot.handle : null;
   const delivery = await pasteText(entry.text, {
-    restoreClipboard: settings.restoreClipboardAfterPaste && !settings.autoCopy,
-    restoreDelayMs: settings.clipboardRestoreDelayMs,
+    restoreClipboard: settings.delivery === 'paste_keep_clipboard',
     targetWindowHandle,
     snapshotFailure: snapshot && 'reason' in snapshot ? snapshot.reason : undefined,
     signal,
@@ -130,8 +130,9 @@ async function deliverToClipboard(
     onDispatch: onPasteDispatch,
     ...(perfTraceId ? { perfTraceId } : {}),
   });
-  // Both preflight exits occur before any paste-side clipboard write.
-  if (settings.autoCopy && delivery.kind === 'skipped_unsafe'
+  // Both preflight exits occur before any paste-side clipboard write. Only the
+  // mode that leaves text on the clipboard falls back to copying it.
+  if (settings.delivery === 'paste_leave_text' && delivery.kind === 'skipped_unsafe'
       && (delivery.reason === 'no_target' || delivery.reason === 'paste_unavailable')) {
     const copy = await copyToClipboard(entry.text, perfTraceId, signal, deadlineUnixMs);
     return copy.kind === 'copied' ? { ...delivery, copied: true } : copy;
@@ -176,7 +177,7 @@ export async function dispatchToOutputs(
   }
 
   let delivery: DeliveryOutcome = entryWithGroup ? { kind: 'saved' } : { kind: 'failed' };
-  if (entry.text && (settings.autoCopy || settings.autoPaste)) {
+  if (entry.text) {
     const controller = new AbortController();
     const timeoutMs = options.clipboardTimeoutMs ?? CLIPBOARD_FINALIZATION_TIMEOUT_MS;
     const deadlineUnixMs = Date.now() + timeoutMs;
@@ -184,7 +185,7 @@ export async function dispatchToOutputs(
     let pasteDispatchAttempted = false;
     const expiration = new Promise<DeliveryOutcome>(resolve => {
       timeout = setTimeout(() => {
-        if (settings.autoPaste && !pasteDispatchAttempted) {
+        if (deliveryPastes(settings.delivery) && !pasteDispatchAttempted) {
           perfTraceManager.pastePreDispatch(perfTraceId, 'clipboard_finalization_timeout');
         }
         controller.abort();
@@ -200,7 +201,7 @@ export async function dispatchToOutputs(
         expiration,
       ]);
     } catch {
-      if (settings.autoPaste && !pasteDispatchAttempted) perfTraceManager.pastePreDispatch(perfTraceId, 'clipboard_delivery_failed');
+      if (deliveryPastes(settings.delivery) && !pasteDispatchAttempted) perfTraceManager.pastePreDispatch(perfTraceId, 'clipboard_delivery_failed');
       log.error('Clipboard delivery did not complete');
       delivery = { kind: 'failed' };
     } finally {

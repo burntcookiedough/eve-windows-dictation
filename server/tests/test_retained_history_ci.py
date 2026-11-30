@@ -688,20 +688,26 @@ def test_real_history_sequence_never_passes_failed_observation(tmp_path, mode):
     assert f'SEQUENCE_PROOF={mode}' in res.stdout
 
 
-@pytest.mark.parametrize('phase,appearance,mismatch,rejection', [
-    ('baseline-read', None, False, None),
-    ('candidate-relaunch-verify', 'light', False, None),
-    ('candidate-relaunch-verify', 'dark', False, 'Saved appearance did not persist'),
-    ('baseline-rollback-read', None, False, None),
-    ('baseline-rollback-read', 'light', False, 'Baseline unexpectedly reports appearance'),
-    ('baseline-read', None, True, 'History records changed, duplicated or missing'),
+@pytest.mark.parametrize('phase,appearance,mismatch,rejection,auto_start', [
+    ('baseline-read', None, False, None, False),
+    ('candidate-relaunch-verify', 'light', False, None, False),
+    ('candidate-relaunch-verify', 'light', False, None, 'absent'),
+    ('candidate-relaunch-verify', 'dark', False, 'Saved appearance did not persist', False),
+    ('baseline-rollback-read', None, False, None, False),
+    ('baseline-rollback-read', None, False, 'Server auto-start must stay disabled', True),
+    ('baseline-rollback-read', 'light', False, 'Baseline unexpectedly reports appearance', False),
+    ('baseline-read', None, True, 'History records changed, duplicated or missing', False),
 ])
-def test_real_observer_checks_history_and_appearance_persistence(phase, appearance, mismatch, rejection):
+def test_real_observer_checks_history_and_appearance_persistence(phase, appearance, mismatch, rejection, auto_start):
     """Observe History without Settings and reject lost saved appearance after restart.
 
     The pinned alpha.5 baseline predates the appearance setting, so its fixture omits it.
+    Candidates no longer report serverAutoStart; the launch environment keeps their
+    speech service stopped instead.
     """
-    settings = {'serverAutoStart': False, 'startMinimized': False}
+    settings = {'startMinimized': False}
+    if auto_start != 'absent':
+        settings['serverAutoStart'] = auto_start
     if appearance is not None:
         settings['appearance'] = appearance
     version = '0.9.0-beta.2' if phase.startswith('candidate-') else '0.8.2-alpha.5'

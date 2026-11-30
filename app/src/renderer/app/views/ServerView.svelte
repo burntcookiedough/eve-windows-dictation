@@ -16,10 +16,9 @@
 
   interface Props {
     embedded?: boolean;
-    showAutoStart?: boolean;
   }
 
-  let { embedded = false, showAutoStart = true }: Props = $props();
+  let { embedded = false }: Props = $props();
   const componentId = $props.id();
   const headingTag = $derived(embedded ? 'h3' : 'h2');
 
@@ -36,7 +35,6 @@
   let logs = $state<ServerLogEntry[]>([]);
   let logsLoadState = $state<ServerLogLoadState>('loading');
   let showLogs = $state(false);
-  let autoStart = $state(true);
   let isLoading = $state(false);
   let logsContainer: HTMLDivElement | null = $state(null);
   let logsCopied = $state(false);
@@ -145,11 +143,6 @@
     }
   }
 
-  function updateAutoStart(enabled: boolean) {
-    autoStart = enabled;
-    window.murmurMain.updateSetting('serverAutoStart', enabled);
-  }
-
   function isScrolledToBottom(): boolean {
     if (!logsContainer) return true;
     const threshold = 40;
@@ -252,10 +245,6 @@
       await loadLogs();
       if (!active) return;
 
-      const settings = await window.murmurMain.getSettings();
-      if (!active) return;
-      autoStart = settings.serverAutoStart;
-
       if (!active || removeLogListener) return;
       removeLogListener = window.murmurMain.onServerLog((entry) => {
         queueLog(entry);
@@ -304,24 +293,6 @@
       </span>
     </div>
   </section>
-
-  {#if showAutoStart}
-    <section data-server-section="management" class="min-w-0 space-y-2" aria-labelledby={headingId('management')}>
-      <div class="min-w-0 px-1">
-        <svelte:element this={headingTag} id={headingId('management')} class="text-sm font-semibold text-zinc-200">Server management</svelte:element>
-        <p class="mt-1 max-w-prose text-xs leading-5 text-zinc-500">Control the built-in server lifecycle and startup behavior.</p>
-      </div>
-      <div data-server-management-surface class="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-white/[0.025]">
-        <SettingsRow label="Auto-start server" description="Automatically start the built-in server when Eve launches">
-          <Toggle
-            enabled={autoStart}
-            onchange={updateAutoStart}
-            label="Auto-start server"
-          />
-        </SettingsRow>
-      </div>
-    </section>
-  {/if}
 
   <section data-server-section="health" class="min-w-0 space-y-2" aria-labelledby={headingId('health')}>
     <div class="min-w-0 px-1">

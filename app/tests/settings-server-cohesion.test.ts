@@ -16,9 +16,9 @@ describe('Settings server and diagnostics contracts', () => {
   test('keeps server status in Engine and nests full diagnostics under Advanced', () => {
     expect(settingsView).toContain('<SettingsSection title="Engine"');
     expect(settingsView).toContain('data-server-diagnostics');
-    expect(settingsView).toContain('<ServerView embedded showAutoStart={false} />');
+    expect(settingsView).toContain('<ServerView embedded />');
     expect(settingsView).toContain('label="Server"');
-    expect(settingsView).toContain('label="Auto-start server"');
+    expect(settingsView).not.toContain('Auto-start server');
     expect(settingsView).toContain('title="Advanced"');
     expect(settingsView).not.toContain('<SettingsSection title="Server">');
     expect(serverView).not.toContain('<SettingsSection');
@@ -32,16 +32,13 @@ describe('Settings server and diagnostics contracts', () => {
     expect(settingsView).not.toContain('Use external server');
     expect(settingsView).not.toContain('data-external-server-panel');
     expect(serverFixture).not.toContain('external');
-    expect(serverView).toContain('data-server-section="management"');
-    expect(serverView).toContain('label="Auto-start server"');
+    expect(serverView).not.toContain('data-server-section="management"');
+    expect(serverView).not.toContain('serverAutoStart');
     expect(serverView).not.toContain('externalMode');
     expect(serverView).not.toContain('data-server-action-restriction');
     expect(serverView).toContain('window.murmurMain.startServer()');
     expect(serverView).toContain('window.murmurMain.stopServer()');
     expect(serverView).toContain('window.murmurMain.restartServer()');
-    expect(serverView).toContain('showAutoStart?: boolean;');
-    expect(serverView).toContain('showAutoStart = true');
-    expect(serverView).toContain('{#if showAutoStart}');
   });
 
   test('keeps factual status and diagnostics readable without duplicating app announcements', () => {

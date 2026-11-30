@@ -72,8 +72,7 @@ const frame: TextFrameFinal = {
   audio_duration: 1,
 };
 const settings = {
-  autoPaste: false,
-  autoCopy: true,
+  delivery: 'copy_only',
   appendPeriod: true,
   appendSpace: false,
   spokenLineBreaks: false,

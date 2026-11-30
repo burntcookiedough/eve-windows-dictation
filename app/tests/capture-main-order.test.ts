@@ -73,9 +73,10 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
 
-  for (const [source, initial, updated, autoCopy, failure, queued] of [
-    ['normal', false, true, true], // Copy-only at start.
-    ['normal', false, false, false], // History-only.
+  // leaveText selects which paste mode is active whenever pasting is on.
+  for (const [source, initial, updated, leaveText, failure, queued] of [
+    ['normal', false, true, true], // Copy-only at start, paste enabled later.
+    ['normal', false, false, false], // Copy-only throughout.
     ['normal', true, false, false], // Auto-paste at start.
     ['lab', true, true, false],
     ['normal', true, true, false, 'no_outputs'],
@@ -88,11 +89,12 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     ['normal', true, false, true, undefined, true], // Disabled before queued Long delivers.
   ] as const) {
     let autoPaste: boolean = initial;
+    const pasteDelivery = leaveText ? 'paste_leave_text' : 'paste_keep_clipboard';
     let captures = 0;
     const events: string[] = [];
     const warnings: unknown[] = [];
     const keydownTicks: unknown[] = [];
-    let output: { autoPaste: boolean; autoCopy: boolean; target: number | null } | undefined;
+    let output: { delivery: string; target: number | null } | undefined;
     let onFinal!: (frame: { text: string }) => Promise<string | undefined>;
     let onClose!: () => void;
     let onTranscription!: (payload: { type: 'final'; text: string }) => void;
@@ -114,9 +116,10 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
       isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
       get autoPasteEnabled() { return autoPaste; },
+      get deliveryMode() { return autoPaste ? pasteDelivery : 'copy_only'; },
       getSettings: () => {
         events.push('settings');
-        return { autoPaste, autoCopy, hotwordsEnabled: false };
+        return { delivery: autoPaste ? pasteDelivery : 'copy_only', hotwordsEnabled: false };
       },
       getSetting: () => false,
       pasteHelper: { foreground: async (keydownTick: unknown) => {
@@ -142,9 +145,9 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
         async connect() {}
       },
       CaptureSession: class { canCommit = true; close() {} },
-      processFinalTranscription: async (_frame: unknown, settings: { autoPaste: boolean; autoCopy: boolean },
+      processFinalTranscription: async (_frame: unknown, settings: { delivery: string },
         _history: unknown, _mode: unknown, target: Promise<{ handle?: number }> | null) => {
-        output = { autoPaste: settings.autoPaste, autoCopy: settings.autoCopy, target: (await target)?.handle ?? null };
+        output = { delivery: settings.delivery, target: (await target)?.handle ?? null };
         if (failure === 'no_outputs') {
           return { delivery: { kind: 'skipped_unsafe', reason: 'no_target', copied: false }, entryWithGroup: null, historyFailed: true };
         }
@@ -188,9 +191,9 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     }
     const terminal = await finalizing;
     expect(captures).toBe(shouldCapture ? 1 : 0);
+    // The paste mode is fixed at keydown; disabling paste before a queued Long delivers copies instead.
     expect(output).toEqual(source === 'lab' ? undefined : {
-      autoPaste: initial && (!queued || updated),
-      autoCopy,
+      delivery: initial && (!queued || updated) ? pasteDelivery : 'copy_only',
       target: initial && failure !== 'no_outputs' && failure !== 'warming' ? (queued ? 23456 : 12345) : null,
     });
     if (failure) {
