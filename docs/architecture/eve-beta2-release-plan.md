@@ -1,8 +1,14 @@
-# Eve v0.9.0-beta.2 candidate plan
+# Eve v0.9.0-beta.2 release plan
 
-The candidate uses the unsigned Windows web installer and the pinned
-v0.8.2-alpha.5 upgrade and rollback baseline. It reuses the optional NVIDIA
-pack. The exact-tag version check also verifies the CTranslate2 wheel pin.
+[v0.9.0-beta.2](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.2) was published as a Windows pre-release on 2026-11-30
+from commit `c7436adebeb46ce45d003f767cc57e2fd581e62f`. See the
+[published release notes](../releases/eve-v0.9.0-beta.2-release-notes.md) for
+the verification completed and the checks still pending.
+
+The original plan below used the unsigned Windows web installer and the pinned
+v0.8.2-alpha.5 upgrade and rollback baseline. The beta reuses the optional
+NVIDIA pack. The exact-tag version check also verifies the CTranslate2 wheel
+pin.
 
 1. Review the preparation PR, require the four trunk CI checks and CodeRabbit
    review, and verify post-merge trunk CI. Record the full lowercase trunk
