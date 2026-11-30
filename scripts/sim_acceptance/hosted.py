@@ -270,6 +270,29 @@ def runtime_environment(root):
     return env
 
 
+# The PR smoke installs a published build that reads the legacy delivery flags and
+# dictationMode; current builds read `delivery` and the text toggles. Each entry
+# carries both shapes with the same meaning, so either build behaves alike.
+DELIVERY_SETTINGS = {
+    "paste_keep_clipboard": {
+        "delivery": "paste_keep_clipboard",
+        "autoCopy": False, "autoPaste": True, "restoreClipboardAfterPaste": True,
+    },
+    "paste_leave_text": {
+        "delivery": "paste_leave_text",
+        "autoCopy": True, "autoPaste": True, "restoreClipboardAfterPaste": False,
+    },
+}
+RAW_TEXT_SETTINGS = {"dictationMode": "raw", "appendPeriod": False, "spokenLineBreaks": False}
+
+
+def update_settings_expression(updates):
+    """Apply settings one by one; current builds reject legacy keys, which is expected."""
+    pairs = json.dumps(list(updates.items()))
+    return ("(async () => { for (const [key, value] of " + pairs + ") {"
+            " try { await window.murmurMain.updateSetting(key, value); } catch {} } })()")
+
+
 def candidate_settings(profile):
     profile.mkdir(parents=True, exist_ok=True)
     defaults = profile / "settings.json"
@@ -278,15 +301,15 @@ def candidate_settings(profile):
         write_evidence(defaults, {
             "hotkey": {**hotkey, "keycode": 0x43},
             "longHotkey": {**hotkey, "keycode": 0x44},
-            "holdToTalk": False, "startMinimized": False, "delivery": "paste_keep_clipboard",
-            "appendPeriod": False, "spokenLineBreaks": False, "silenceTimeout": 15,
+            "holdToTalk": False, "startMinimized": False, "serverAutoStart": True,
+            **DELIVERY_SETTINGS["paste_keep_clipboard"], **RAW_TEXT_SETTINGS, "silenceTimeout": 15,
         })
         write_evidence(profile / "server-settings.json", {"whisper_model": MODEL})
     else:
         settings = json.loads(defaults.read_text(encoding="utf-8"))
-        if settings.get("delivery") != "paste_keep_clipboard":
-            settings["delivery"] = "paste_keep_clipboard"
-            write_evidence(defaults, settings)
+        wanted = DELIVERY_SETTINGS["paste_keep_clipboard"]
+        if any(settings.get(key) != value for key, value in wanted.items()):
+            write_evidence(defaults, {**settings, **wanted})
 
 
 async def close_app(process, browser):
@@ -768,7 +791,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
         async with app_session(root, install, quick, label=label) as (main, _, _, _, _):
             before = await history(main)
             if label == "focus-safety":
-                await main.eval("window.murmurMain.updateSetting('delivery','paste_leave_text')")
+                await main.eval(update_settings_expression(DELIVERY_SETTINGS["paste_leave_text"]))
             await desktop.send("reset")
             await desktop.send("key", mode="long" if label == "busy" else "quick")
             await poll(lambda: recording(main), lambda state: state["state"] in LISTENING, 5)
@@ -792,7 +815,7 @@ async def robustness(root, install, desktop, quick, evidence, output):
             if label == "focus-safety":
                 delivery_ok = (not attempt["insertions"] and attempt["clipboard_matches_final"]
                                and state["delivery"] == "copied_not_pasted")
-                await main.eval("window.murmurMain.updateSetting('delivery','paste_keep_clipboard')")
+                await main.eval(update_settings_expression(DELIVERY_SETTINGS["paste_keep_clipboard"]))
             else:
                 delivery_ok = (len(attempt["insertions"]) == 1 and attempt["text"] == final
                                and attempt["clipboard_restored"])

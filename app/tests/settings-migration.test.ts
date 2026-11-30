@@ -214,4 +214,18 @@ describe('migration bookkeeping', () => {
 
     expect(target.store).toMatchObject({ spokenLineBreaks: true, delivery: 'history_only' });
   });
+
+  test('keeps a harness seed that carries both settings shapes with the same meaning', () => {
+    // scripts/sim_acceptance/hosted.py seeds legacy and current keys for published and new builds.
+    const seed = {
+      delivery: 'paste_keep_clipboard', autoCopy: false, autoPaste: true, restoreClipboardAfterPaste: true,
+      dictationMode: 'raw', appendPeriod: false, spokenLineBreaks: false, serverAutoStart: true,
+    };
+    const target = memoryStore(seed);
+
+    applyLegacySettingsMigration(target);
+    applyLegacySettingsMigration(target);
+
+    expect(current(target)).toEqual(seed);
+  });
 });
