@@ -97,6 +97,7 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     const pasteDelivery = leaveText ? 'paste_leave_text' : 'paste_keep_clipboard';
     let captures = 0;
     let stopForeground: number | null | undefined;
+    let finalReceivedAtUnixMs: number | undefined;
     const events: string[] = [];
     const warnings: unknown[] = [];
     const keydownTicks: unknown[] = [];
@@ -155,7 +156,8 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
       CaptureSession: class { canCommit = true; close() {} },
       processFinalTranscription: async (_frame: unknown, settings: { delivery: string },
         _history: unknown, _mode: unknown, target: Promise<{ handle?: number }> | null, _trace: unknown,
-        options: { stopForeground?: Promise<number | null> | null }) => {
+        options: { stopForeground?: Promise<number | null> | null; finalReceivedAtUnixMs?: number }) => {
+        finalReceivedAtUnixMs = options.finalReceivedAtUnixMs;
         output = { delivery: settings.delivery, target: (await target)?.handle ?? null };
         stopForeground = await options.stopForeground;
         if (failure === 'no_outputs') {
@@ -208,6 +210,8 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     });
     // A session with a keydown target samples the foreground when the server stops it.
     if (source === 'normal') expect(stopForeground).toBe(initial ? 34567 : null);
+    // The activation window is anchored to the moment the final arrived.
+    if (source === 'normal') expect(Math.abs(Date.now() - (finalReceivedAtUnixMs ?? 0))).toBeLessThan(2000);
     if (failure) {
       expect(terminal).toBe(failure === 'no_outputs' || failure === 'timeout' ? 'failed'
         : failure === 'warming' ? 'copied_not_pasted' : failure);

@@ -2493,7 +2493,7 @@ describe('persistent paste helper', () => {
     });
     expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
     await Bun.sleep(1800);
-    expect(reads).toBe(4);
+    expect(reads).toBe(5); // The restore read and its one retry.
     expect(clipboardText).toBe('Synthetic baseline');
   });
 
@@ -2566,6 +2566,83 @@ describe('persistent paste helper', () => {
     expect(performance.now() - startedAt).toBeLessThan(1900);
     expect(types(snapshot)).toEqual(['ready', 'current', 'current']);
     expect(snapshot.kill).not.toHaveBeenCalled();
+  });
+
+  test('a copy replaced while its second sequence read waits is not reported as copied', async () => {
+    sequenceRead.mockRestore();
+    let reads = 0;
+    await readyPasteHelper((request, helper) => {
+      if (request.type !== 'sequence') return;
+      if (++reads === 1) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+      // The user copies other text, and the second read never answers.
+      else setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'New synthetic copy' })], 'New synthetic copy');
+    });
+    expect(await copyToClipboard('Synthetic copy')).toEqual({ kind: 'failed' });
+    expect(clipboardText).toBe('New synthetic copy');
+  });
+
+  test('a restore keeps a different copy made while its sequence reads wait', async () => {
+    sequenceRead.mockRestore();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    let reads = 0;
+    await readyPasteHelper((request, helper) => {
+      if (request.type === 'sequence') {
+        if (++reads <= 3) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+        // The restore's sequence reads never answer, and the user copies meanwhile.
+        else setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'New synthetic copy' })], 'New synthetic copy');
+      } else if (request.type === 'paste') helper.reply(request, 'prepared');
+      else if (request.type === 'commit') helper.reply(request, 'pasted');
+    });
+    expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
+    await Bun.sleep(1800);
+    expect(reads).toBe(5);
+    expect(clipboardText).toBe('New synthetic copy');
+  });
+
+  test('a restore retries its sequence read once and keeps a newer write it reveals', async () => {
+    sequenceRead.mockRestore();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
+    let reads = 0;
+    await readyPasteHelper((request, helper) => {
+      if (request.type === 'sequence') {
+        reads++;
+        if (reads <= 3) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+        // The first restore read is lost; the retry shows that something wrote since.
+        else if (reads === 5) helper.reply(request, 'sequence', { sequence: clipboardSequence + 1 });
+      } else if (request.type === 'paste') helper.reply(request, 'prepared');
+      else if (request.type === 'commit') helper.reply(request, 'pasted');
+    });
+    expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
+    await Bun.sleep(1500);
+    expect(reads).toBe(5);
+    expect(clipboardText).toBe('Synthetic dictation');
+  });
+
+  test('the activation window starts when the final arrives, not after the History write', async () => {
+    const paste = await readyPasteHelper((request, helper) => {
+      if (request.type === 'paste') helper.reply(request, 'prepared');
+      else if (request.type === 'commit') helper.reply(request, 'pasted');
+    });
+    const settings = { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false } as const;
+    const finalReceivedAtUnixMs = Date.now() - 1000;
+    await processFinalTranscription(syntheticFinal, settings, null, 'quick', 12345, undefined, { finalReceivedAtUnixMs });
+    const before = Date.now();
+    // A slow History write must not extend the window.
+    const slowSave = () => { const until = Date.now() + 300; while (Date.now() < until) { /* synthetic slow write */ } };
+    await processFinalTranscription(syntheticFinal, settings, { save: slowSave }, 'quick', 12345);
+    const [anchored, unanchored] = paste.requests.filter(({ type }) => type === 'paste') as Array<HelperRequest & { activationDeadlineUnixMs: number }>;
+    expect(anchored?.activationDeadlineUnixMs).toBe(finalReceivedAtUnixMs + 3000);
+    expect(unanchored!.activationDeadlineUnixMs - before).toBeLessThan(3150);
+  });
+
+  test('without a keydown target the copy fallback does not wait for the stop sample', async () => {
+    const { delivery } = await Promise.race([
+      processFinalTranscription(syntheticFinal, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false },
+        null, 'quick', { reason: 'helper_absent' }, undefined, { stopForeground: new Promise<number | null>(() => {}) }),
+      Bun.sleep(1000).then(() => ({ delivery: 'stalled' })),
+    ]);
+    expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'no_target', copied: true });
+    expect(clipboardText).toBe(syntheticFinal.text);
   });
 
   for (const frame of ['late handle', 'expired'] as const) {

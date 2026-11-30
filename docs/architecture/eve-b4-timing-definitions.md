@@ -162,14 +162,18 @@ up to the delivery deadline. Eve brings the keydown window back to the
 foreground only within 3 seconds of the final, and only while the window that
 was foreground when the dictation stopped still is. Eve samples that window at
 stop, or when the server ends the dictation. The native paste checks both rules
-at the moment it would activate the window. Otherwise it neither activates nor
+at the moment it would activate the window, and again after restoring a
+minimized window. Otherwise it neither activates nor
 pastes, keeps the dictation in History, and shows "Saved to History, not
 pasted" (or "Copied, not pasted" when the delivery leaves the text copied).
 
 Copy verification and clipboard restoration each have a 1-second read window.
 Their sequence reads give up 200 ms before it closes. A copy whose sequence is
-unknown is verified by its text, and a restore whose sequence is unknown is
-guarded by the content signature.
+unknown is verified by reading its text again. A restore retries its sequence
+read once, then reads the clipboard content, so a different copy made during
+the wait blocks it. If the sequence is still unknown, the content signature is
+the only guard. It can replace a user copy only when that copy is identical to
+the dictation, which History also holds.
 
 Completed performance traces include an allowlisted `pastePreDispatchReason`
 when a foreground capture or clipboard preflight prevents dispatch. Capture

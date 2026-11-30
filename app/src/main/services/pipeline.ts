@@ -107,6 +107,8 @@ export interface DispatchResult {
 interface DispatchOptions {
   clipboardTimeoutMs?: number;
   stopForeground?: StopForeground;
+  /** When the final arrived. The activation window starts here. */
+  finalReceivedAtUnixMs?: number;
   onHistorySaved?: (entry: HistoryEntryWithGroup) => void;
 }
 
@@ -129,9 +131,10 @@ async function deliverToClipboard(
   if (!deliveryPastes(settings.delivery)) return copyToClipboard(entry.text, perfTraceId, signal, deadlineUnixMs);
 
   const target = await pasteTarget ?? null;
-  const stopForegroundHandle = await stopForeground ?? null;
   const snapshot = typeof target === 'object' ? target : null;
   const targetWindowHandle = typeof target === 'number' ? target : snapshot && 'handle' in snapshot ? snapshot.handle : null;
+  // Without a target nothing can be activated, so do not wait for the stop sample.
+  const stopForegroundHandle = targetWindowHandle === null ? null : await stopForeground ?? null;
   const delivery = await pasteText(entry.text, {
     restoreClipboard: settings.delivery === 'paste_keep_clipboard',
     targetWindowHandle,
@@ -163,6 +166,8 @@ export async function dispatchToOutputs(
   perfTraceId?: string,
   options: DispatchOptions = {},
 ): Promise<DispatchResult> {
+  // Anchored to the final, before the History write can take any time.
+  const activationDeadlineUnixMs = (options.finalReceivedAtUnixMs ?? Date.now()) + PASTE_ACTIVATION_WINDOW_MS;
   let entryWithGroup: HistoryEntryWithGroup | null = null;
   let historyFailed = false;
   if (historyService) {
@@ -193,7 +198,6 @@ export async function dispatchToOutputs(
     const controller = new AbortController();
     const timeoutMs = options.clipboardTimeoutMs ?? CLIPBOARD_FINALIZATION_TIMEOUT_MS;
     const deadlineUnixMs = Date.now() + timeoutMs;
-    const activationDeadlineUnixMs = Date.now() + PASTE_ACTIVATION_WINDOW_MS;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let pasteDispatchAttempted = false;
     const expiration = new Promise<DeliveryOutcome>(resolve => {

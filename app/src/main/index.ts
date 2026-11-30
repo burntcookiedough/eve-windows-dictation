@@ -323,6 +323,7 @@ async function startRecording(
 
   // Set up transcription callbacks
   service.onFinal(async (frame: TextFrameFinal, receivedAt?: number) => {
+    const finalReceivedAtUnixMs = Date.now() - (receivedAt === undefined ? 0 : performance.now() - receivedAt);
     if (transcriptionService !== service || recordingTerminalOverride) return 'failed';
     if (serviceCapture && !serviceCapture.canCommit) {
       log.warn('Server finalized before capture drained; available text is incomplete.');
@@ -361,6 +362,7 @@ async function startRecording(
       {
         // A server-side stop (for example the silence timeout) is sampled now.
         stopForeground: pasteTarget ? (stopForegrounds.get(service) ?? pasteHelper.currentForeground()) : null,
+        finalReceivedAtUnixMs,
         onHistorySaved: entry => {
           if (transcriptionService === service && mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send(IPC_CHANNELS.HISTORY_NEW_ENTRY, entry);

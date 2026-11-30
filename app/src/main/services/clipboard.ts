@@ -106,7 +106,10 @@ export async function copyToClipboard(
         readSignal.throwIfAborted();
         if (!isClipboardSequence(sequence)) return true;
         const after = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
-        return !isClipboardSequence(after) || after === sequence;
+        if (isClipboardSequence(after)) return after === sequence;
+        // The text read above may be stale after waiting for the sequence.
+        readSignal.throwIfAborted();
+        return await clipboard.readText() === text;
       });
       if (!verified || expired() || generation !== latestPasteGeneration) return { kind: 'failed' };
       if (writeStart !== null && writtenAt !== null) {
@@ -346,20 +349,31 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
     if (activePasteSequence !== sequence) return;
 
     const signal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
-    const sequenceBy = Date.now() + RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS;
+    const startedAt = Date.now();
+    const sequenceBy = startedAt + RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS;
+    const firstSequenceBy = startedAt + (RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS) / 2;
+    const readSequence = (answerBy: number) =>
+      readClipboardWhileActive(signal, () => pasteHelper.clipboardSequence(answerBy).catch(() => null));
     let restoreStarted = false;
     try {
       // Finish decoding the baseline before checking who owns the clipboard.
       const restore = await readClipboardWhileActive(signal, () => prepareClipboardRestore(sequence.baselineSnapshot));
-      const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
       const { ownedSequence } = sequence;
-      const currentSequence = ownedSequence === null ? null
-        : await readClipboardWhileActive(signal, () => pasteHelper.clipboardSequence(sequenceBy).catch(() => null));
+      let currentSequence: number | null = null;
+      if (ownedSequence !== null) {
+        currentSequence = await readSequence(firstSequenceBy);
+        if (!isClipboardSequence(currentSequence)) currentSequence = await readSequence(sequenceBy);
+      }
+      // Read the content after any wait for the sequence, so a copy made during
+      // that wait changes the signature and keeps the restore from running.
+      const currentSnapshot = await readClipboardWhileActive(signal, readClipboardSnapshot);
       signal.throwIfAborted();
       if (activePasteSequence !== sequence) return;
-      // A sequence that cannot be read in time leaves the content signature as
-      // the guard, as for a paste whose post-write sequence was unknown.
       if (currentSnapshot.signature !== sequence.ownedSignature) return;
+      // Tradeoff: with no readable sequence, the signature is the only guard. It
+      // can replace a user copy only when that copy is identical to the dictation,
+      // which History also holds. Refusing instead would leave the dictation over
+      // the user's clipboard every time the helper is slow.
       if (isClipboardSequence(currentSequence) && currentSequence !== ownedSequence) return;
 
       restoreStarted = true;

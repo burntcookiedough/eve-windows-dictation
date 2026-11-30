@@ -73,6 +73,14 @@ public class NativePaste {
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
 
+  // Bring the keydown window back only soon after the final, and only while
+  // the window that was foreground at stop still is: once the user has moved
+  // on, activating it would steal their focus.
+  private static bool MayActivate(long activationDeadlineUnixMs, long stopForegroundHandle) {
+    return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < activationDeadlineUnixMs
+      && stopForegroundHandle != 0 && GetForegroundWindow() == new IntPtr(stopForegroundHandle);
+  }
+
   private static bool WaitForForeground(IntPtr target) {
     int waitedMs = 0;
     while (GetForegroundWindow() != target && waitedMs < FOREGROUND_WAIT_MS) {
@@ -94,16 +102,17 @@ public class NativePaste {
           if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
             return ${PasteAbortCode.ClipboardChanged};
           }
-          // Bring the keydown window back only soon after the final, and only
-          // while the window that was foreground at stop still is: once the
-          // user has moved on, activating it would steal their focus.
-          if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= activationDeadlineUnixMs
-              || stopForegroundHandle == 0 || GetForegroundWindow() != new IntPtr(stopForegroundHandle)) {
+          if (!MayActivate(activationDeadlineUnixMs, stopForegroundHandle)) {
             return ${PasteAbortCode.ForegroundChanged};
           }
           if (IsIconic(target)) {
             ShowWindow(target, SW_RESTORE);
             System.Threading.Thread.Sleep(80);
+            // The user can move on during the restore. SW_RESTORE may already
+            // have brought the target forward, which needs no new activation.
+            if (GetForegroundWindow() != target && !MayActivate(activationDeadlineUnixMs, stopForegroundHandle)) {
+              return ${PasteAbortCode.ForegroundChanged};
+            }
           }
           bool activationRequested = SetForegroundWindow(target);
           if (!activationRequested && GetForegroundWindow() != target) {
