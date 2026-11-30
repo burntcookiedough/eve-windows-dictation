@@ -12,6 +12,7 @@
   import { disposeServerStatus, initializeServerStatus, serverStatusState } from './server-status';
   import { initializeRecordingRendererState } from './recording-renderer-state';
   import { hasVisibleNavigationBlocker } from './navigation-shortcuts';
+  import { markLaunchIntroSeen, shouldShowLaunchIntro } from './launch-intro';
   import type { Settings } from '$shared/types';
 
   type PrimaryView = 'home' | 'insights' | 'history' | 'settings';
@@ -26,7 +27,8 @@
   });
   let testVisited = $state(false);
   let appearance = $state<Settings['appearance']>('dark');
-  let introVisible = $state(true);
+  let introVisible = $state(shouldShowLaunchIntro());
+  let introReplayed = $state(false);
   let introGeneration = $state(0);
   let navElement: HTMLElement | null = null;
   let indicator = $state({ left: 0, width: 0 });
@@ -54,8 +56,15 @@
     requestAnimationFrame(updateIndicator);
   }
 
+  function completeIntro(): void {
+    introVisible = false;
+    introReplayed = false;
+    markLaunchIntroSeen();
+  }
+
   function replayIntro(): void {
     selectView('home');
+    introReplayed = true;
     introGeneration += 1;
     introVisible = true;
   }
@@ -128,87 +137,89 @@
 </script>
 
 <div class="eve-shell" class:eve-shell--light={appearance === 'light'} class:app-shell--booting={introVisible}>
-  <TitleBar />
+  <div class="eve-shell__body" aria-hidden={introVisible} inert={introVisible}>
+    <TitleBar />
 
-  <ModelProgressBanner
-    visible={activeView === 'history' || activeView === 'insights'}
-    onNavigate={() => selectView('settings')}
-  />
-  <p class="sr-only" aria-live="polite" aria-atomic="true">{serverSnapshot.announcement}</p>
+    <ModelProgressBanner
+      visible={activeView === 'history' || activeView === 'insights'}
+      onNavigate={() => selectView('settings')}
+    />
+    <p class="sr-only" aria-live="polite" aria-atomic="true">{serverSnapshot.announcement}</p>
 
-  <main id="main-content" class="app-pages" tabindex="-1">
-    {#if visited.home}
-      <div
-        class="app-page-layer"
-        class:app-page-layer--active={activeView === 'home'}
-        aria-hidden={activeView !== 'home'}
-        inert={activeView !== 'home'}
-      >
-        <HomeView onNavigate={selectView} />
-      </div>
-    {/if}
+    <main id="main-content" class="app-pages" tabindex="-1">
+      {#if visited.home}
+        <div
+          class="app-page-layer"
+          class:app-page-layer--active={activeView === 'home'}
+          aria-hidden={activeView !== 'home'}
+          inert={activeView !== 'home'}
+        >
+          <HomeView onNavigate={selectView} />
+        </div>
+      {/if}
 
-    {#if visited.insights}
-      <div
-        class="app-page-layer"
-        class:app-page-layer--active={activeView === 'insights'}
-        aria-hidden={activeView !== 'insights'}
-        inert={activeView !== 'insights'}
-      >
-        <InsightsView />
-      </div>
-    {/if}
+      {#if visited.insights}
+        <div
+          class="app-page-layer"
+          class:app-page-layer--active={activeView === 'insights'}
+          aria-hidden={activeView !== 'insights'}
+          inert={activeView !== 'insights'}
+        >
+          <InsightsView />
+        </div>
+      {/if}
 
-    {#if visited.history}
-      <div
-        class="app-page-layer"
-        class:app-page-layer--active={activeView === 'history'}
-        aria-hidden={activeView !== 'history'}
-        inert={activeView !== 'history'}
-      >
-        <HistoryView />
-      </div>
-    {/if}
+      {#if visited.history}
+        <div
+          class="app-page-layer"
+          class:app-page-layer--active={activeView === 'history'}
+          aria-hidden={activeView !== 'history'}
+          inert={activeView !== 'history'}
+        >
+          <HistoryView />
+        </div>
+      {/if}
 
-    {#if visited.settings}
-      <div
-        class="app-page-layer"
-        class:app-page-layer--active={activeView === 'settings'}
-        aria-hidden={activeView !== 'settings'}
-        inert={activeView !== 'settings'}
-      >
-        <SettingsView onReplayIntro={replayIntro} />
-      </div>
-    {/if}
+      {#if visited.settings}
+        <div
+          class="app-page-layer"
+          class:app-page-layer--active={activeView === 'settings'}
+          aria-hidden={activeView !== 'settings'}
+          inert={activeView !== 'settings'}
+        >
+          <SettingsView onReplayIntro={replayIntro} />
+        </div>
+      {/if}
 
-    {#if import.meta.env.DEV && testVisited}
-      <div
-        class="app-page-layer"
-        class:app-page-layer--active={activeView === 'test'}
-        aria-hidden={activeView !== 'test'}
-        inert={activeView !== 'test'}
-      >
-        <TestView />
-      </div>
-    {/if}
-  </main>
+      {#if import.meta.env.DEV && testVisited}
+        <div
+          class="app-page-layer"
+          class:app-page-layer--active={activeView === 'test'}
+          aria-hidden={activeView !== 'test'}
+          inert={activeView !== 'test'}
+        >
+          <TestView />
+        </div>
+      {/if}
+    </main>
 
-  <nav class="app-nav" aria-label="Main navigation" bind:this={navElement}>
-    {#each primaryTabs as tab (tab.id)}
-      <button
-        class="app-nav__item"
-        type="button"
-        data-view={tab.id}
-        onclick={() => selectView(tab.id)}
-        aria-current={activeView === tab.id ? 'page' : undefined}
-      >
-        {tab.label}
-      </button>
-    {/each}
-    <span class="app-nav__indicator" aria-hidden="true" style={`left:${indicator.left}px;width:${indicator.width}px`}></span>
-  </nav>
+    <nav class="app-nav" aria-label="Main navigation" bind:this={navElement}>
+      {#each primaryTabs as tab (tab.id)}
+        <button
+          class="app-nav__item"
+          type="button"
+          data-view={tab.id}
+          onclick={() => selectView(tab.id)}
+          aria-current={activeView === tab.id ? 'page' : undefined}
+        >
+          {tab.label}
+        </button>
+      {/each}
+      <span class="app-nav__indicator" aria-hidden="true" style={`left:${indicator.left}px;width:${indicator.width}px`}></span>
+    </nav>
 
-  <Toasts />
+    <Toasts />
+  </div>
 
   {#if introVisible}
     {#key introGeneration}
@@ -216,7 +227,8 @@
         phase={serverSnapshot.phase}
         modelName={modelName}
         progressPercent={progressPercent}
-        onComplete={() => { introVisible = false; }}
+        replay={introReplayed}
+        onComplete={completeIntro}
       />
     {/key}
   {/if}
