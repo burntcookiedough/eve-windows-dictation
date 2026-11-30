@@ -685,7 +685,7 @@ async function startApplication(): Promise<void> {
   // Set up IPC handlers before creating windows (renderers call handlers on mount)
   const releaseChecker = createReleaseUpdateChecker({
     currentVersion: app.getVersion(),
-    isEnabled: () => getSetting('checkForUpdates'),
+    isEnabled: () => getSettings().checkForUpdates,
     getState: getReleaseCheckState,
     setState: setReleaseCheckState,
   });

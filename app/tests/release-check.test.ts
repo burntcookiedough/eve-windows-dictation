@@ -3,10 +3,12 @@ import { resolve } from 'node:path';
 import {
   compareSemver,
   findNewerRelease,
+  GITHUB_LATEST_RELEASE_API_URL,
   GITHUB_RELEASES_API_URL,
   isSafeReleasePageUrl,
   normalizeSemverString,
   parseSemver,
+  sanitizeReleaseCheckState,
 } from '../src/shared/release-update.js';
 import {
   createReleaseUpdateChecker,
@@ -62,6 +64,23 @@ describe('release semver parsing and comparison', () => {
       version: '1.0.1',
       releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v1.0.1',
     });
+    expect(findNewerRelease(releaseItem('v1.0.1'), '1.0.0')).toEqual({
+      version: '1.0.1',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v1.0.1',
+    });
+    expect(
+      findNewerRelease(
+        [
+          releaseItem('v0.9.0-beta.4', {
+            html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3',
+          }),
+          releaseItem('v0.9.0-beta.4', {
+            html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases',
+          }),
+        ],
+        '0.9.0-beta.3',
+      ),
+    ).toBeNull();
   });
 });
 
@@ -178,9 +197,10 @@ describe('release update checker', () => {
     expect(await checker.checkOnLaunch()).toBeNull();
   });
 
-  test('fails silently on offline errors, timeouts, stalled response bodies, and rate limits', async () => {
+  test('throttles failed attempts, preserves cached notice, and cancels rejected response bodies', async () => {
     let persisted: ReleaseCheckStoreState = {};
     let currentTime = 1_700_000_000_000;
+    let offlineCalls = 0;
 
     const offlineChecker = createReleaseUpdateChecker({
       currentVersion: '0.9.0-beta.3',
@@ -188,11 +208,23 @@ describe('release update checker', () => {
       getState: () => persisted,
       setState: (next) => { persisted = next; },
       now: () => currentTime,
-      fetch: async () => { throw new Error('getaddrinfo ENOTFOUND api.github.com'); },
+      fetch: async () => {
+        offlineCalls += 1;
+        throw new Error('getaddrinfo ENOTFOUND api.github.com');
+      },
     });
     await expect(offlineChecker.checkOnLaunch()).resolves.toBeNull();
-    expect(persisted.lastCheckedAt).toBeUndefined();
+    expect(persisted.lastCheckedAt).toBe(currentTime);
+    await expect(offlineChecker.checkOnLaunch()).resolves.toBeNull();
+    expect(offlineCalls).toBe(1);
 
+    let timeoutCalls = 0;
+    persisted = {
+      cachedNotice: {
+        version: '0.9.0-beta.4',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+      },
+    };
     const timeoutChecker = createReleaseUpdateChecker({
       currentVersion: '0.9.0-beta.3',
       isEnabled: () => true,
@@ -200,12 +232,25 @@ describe('release update checker', () => {
       setState: (next) => { persisted = next; },
       now: () => currentTime,
       timeoutMs: 15,
-      fetch: (_input, init) => new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
-      }),
+      fetch: (_input, init) => {
+        timeoutCalls += 1;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+      },
     });
-    await expect(timeoutChecker.checkOnLaunch()).resolves.toBeNull();
+    await expect(timeoutChecker.checkOnLaunch()).resolves.toEqual({
+      version: '0.9.0-beta.4',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+    });
+    expect(persisted.lastCheckedAt).toBe(currentTime);
+    await expect(timeoutChecker.checkOnLaunch()).resolves.toEqual({
+      version: '0.9.0-beta.4',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+    });
+    expect(timeoutCalls).toBe(1);
 
+    persisted = {};
     let stalledAttempts = 0;
     const stalledBodyChecker = createReleaseUpdateChecker({
       currentVersion: '0.9.0-beta.3',
@@ -228,13 +273,17 @@ describe('release update checker', () => {
       },
     });
     await expect(stalledBodyChecker.checkOnLaunch()).resolves.toBeNull();
-    expect(persisted.lastCheckedAt).toBeUndefined();
-    // Subsequent check must not reuse a hung in-flight promise.
+    expect(persisted.lastCheckedAt).toBe(currentTime);
+    await expect(stalledBodyChecker.checkOnLaunch()).resolves.toBeNull();
+    expect(stalledAttempts).toBe(1);
+    // After the throttle interval, subsequent check must not reuse a hung in-flight promise.
+    currentTime += RELEASE_CHECK_INTERVAL_MS;
     const recovered = await stalledBodyChecker.checkOnLaunch();
     expect(recovered?.version).toBe('0.9.0-beta.4');
     expect(stalledAttempts).toBe(2);
 
     let rateLimitCalls = 0;
+    let nonOkCancelled = false;
     persisted = {};
     const rateLimitedChecker = createReleaseUpdateChecker({
       currentVersion: '0.9.0-beta.3',
@@ -244,12 +293,150 @@ describe('release update checker', () => {
       now: () => currentTime,
       fetch: async () => {
         rateLimitCalls += 1;
-        return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status: 403 });
+        const stream = new ReadableStream<Uint8Array>({
+          cancel() {
+            nonOkCancelled = true;
+          },
+        });
+        return new Response(stream, { status: 403 });
       },
     });
     await expect(rateLimitedChecker.checkOnLaunch()).resolves.toBeNull();
+    expect(nonOkCancelled).toBeTrue();
     await expect(rateLimitedChecker.checkOnLaunch()).resolves.toBeNull();
     expect(rateLimitCalls).toBe(1);
+
+    let oversizedCancelled = false;
+    persisted = {};
+    const oversizedChecker = createReleaseUpdateChecker({
+      currentVersion: '0.9.0-beta.3',
+      isEnabled: () => true,
+      getState: () => persisted,
+      setState: (next) => { persisted = next; },
+      now: () => currentTime,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          cancel() {
+            oversizedCancelled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-length': String(2 * 1024 * 1024) },
+        });
+      },
+    });
+    await expect(oversizedChecker.checkOnLaunch()).resolves.toBeNull();
+    expect(oversizedCancelled).toBeTrue();
+    expect(persisted.lastCheckedAt).toBe(currentTime);
+  });
+
+  test('uses latest stable endpoint for stable installs and ignores pre-release pages', async () => {
+    let persisted: ReleaseCheckStoreState = {};
+    const requests: string[] = [];
+    const checker = createReleaseUpdateChecker({
+      currentVersion: '1.0.0',
+      isEnabled: () => true,
+      getState: () => persisted,
+      setState: (next) => { persisted = next; },
+      fetch: async (input) => {
+        requests.push(String(input));
+        return new Response(JSON.stringify(releaseItem('v1.0.1')), { status: 200 });
+      },
+    });
+
+    await expect(checker.checkOnLaunch()).resolves.toEqual({
+      version: '1.0.1',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v1.0.1',
+    });
+    expect(requests).toEqual([GITHUB_LATEST_RELEASE_API_URL]);
+  });
+
+  test('does not publish or persist a notice if checks are disabled while a request is in flight', async () => {
+    let persisted: ReleaseCheckStoreState = {};
+    let enabled = true;
+    let resolveFetch!: (response: Response) => void;
+    const events: Array<{ version: string; releaseUrl: string } | null> = [];
+
+    const checker = createReleaseUpdateChecker({
+      currentVersion: '0.9.0-beta.3',
+      isEnabled: () => enabled,
+      getState: () => persisted,
+      setState: (next) => { persisted = next; },
+      fetch: () => new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      }),
+    });
+    checker.onNoticeChange((notice) => events.push(notice));
+
+    const pending = checker.checkOnLaunch();
+    enabled = false;
+    checker.clearNotice();
+    resolveFetch(new Response(JSON.stringify([releaseItem('v0.9.0-beta.4')]), { status: 200 }));
+
+    await expect(pending).resolves.toBeNull();
+    expect(checker.getCurrentNotice()).toBeNull();
+    expect(persisted).toEqual({});
+    expect(events).toEqual([]);
+  });
+
+  test('keeps dismissal hidden in memory and throws when persistence fails', async () => {
+    let persisted: ReleaseCheckStoreState = {
+      lastCheckedAt: 1_700_000_000_000,
+      cachedNotice: {
+        version: '0.9.0-beta.4',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+      },
+    };
+    let shouldFailWrite = true;
+    const checker = createReleaseUpdateChecker({
+      currentVersion: '0.9.0-beta.3',
+      isEnabled: () => true,
+      getState: () => persisted,
+      setState: (next) => {
+        if (shouldFailWrite) {
+          throw new Error('EACCES');
+        }
+        persisted = next;
+      },
+      now: () => 1_700_000_010_000,
+    });
+
+    expect(() => checker.dismiss('0.9.0-beta.4')).toThrow('Failed to persist dismissed release version');
+    expect(persisted.dismissedVersion).toBeUndefined();
+    expect(checker.getCurrentNotice()).toBeNull();
+    await expect(checker.checkOnLaunch()).resolves.toBeNull();
+
+    shouldFailWrite = false;
+    expect(() => checker.dismiss('0.9.0-beta.4')).not.toThrow();
+    expect(persisted.dismissedVersion).toBe('0.9.0-beta.4');
+    expect(persisted.cachedNotice).toBeNull();
+  });
+
+  test('sanitizes malformed persisted release check state without crashing startup', () => {
+    expect(sanitizeReleaseCheckState(null)).toEqual({});
+    expect(sanitizeReleaseCheckState([])).toEqual({});
+    expect(
+      sanitizeReleaseCheckState({
+        lastCheckedAt: 'not-a-number',
+        dismissedVersion: 123,
+        cachedNotice: { version: null, releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v1.0.0' },
+      }),
+    ).toEqual({});
+    expect(
+      sanitizeReleaseCheckState({
+        lastCheckedAt: 1_700_000_000_000,
+        dismissedVersion: '0.9.0-beta.4',
+        cachedNotice: { version: '0.9.0-beta.5', releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5' },
+      }),
+    ).toEqual({
+      lastCheckedAt: 1_700_000_000_000,
+      dismissedVersion: '0.9.0-beta.4',
+      cachedNotice: {
+        version: '0.9.0-beta.5',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5',
+      },
+    });
   });
 
   test('fails silently on malformed API responses and rejects unsafe or download URLs', async () => {

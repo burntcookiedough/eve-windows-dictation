@@ -1,6 +1,9 @@
 export const GITHUB_RELEASES_API_URL =
   'https://api.github.com/repos/burntcookiedough/eve-windows-dictation/releases?per_page=10';
 
+export const GITHUB_LATEST_RELEASE_API_URL =
+  'https://api.github.com/repos/burntcookiedough/eve-windows-dictation/releases/latest';
+
 export const GITHUB_RELEASES_PAGE_PREFIX =
   'https://github.com/burntcookiedough/eve-windows-dictation/releases/';
 
@@ -14,6 +17,50 @@ export interface SemverVersion {
 export interface ReleaseUpdateNotice {
   readonly version: string;
   readonly releaseUrl: string;
+}
+
+export interface ReleaseCheckStoreState {
+  lastCheckedAt?: number;
+  dismissedVersion?: string;
+  cachedNotice?: ReleaseUpdateNotice | null;
+}
+
+export function getReleaseCheckApiUrl(currentVersion: string): string {
+  const current = parseSemver(currentVersion);
+  if (current && current.prerelease.length === 0) {
+    return GITHUB_LATEST_RELEASE_API_URL;
+  }
+  return GITHUB_RELEASES_API_URL;
+}
+
+export function sanitizeReleaseCheckState(stored: unknown): ReleaseCheckStoreState {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+    return {};
+  }
+  const record = stored as Record<string, unknown>;
+  const result: ReleaseCheckStoreState = {};
+
+  if (typeof record.lastCheckedAt === 'number' && Number.isFinite(record.lastCheckedAt)) {
+    result.lastCheckedAt = record.lastCheckedAt;
+  }
+  if (typeof record.dismissedVersion === 'string') {
+    result.dismissedVersion = record.dismissedVersion;
+  }
+  if (
+    record.cachedNotice &&
+    typeof record.cachedNotice === 'object' &&
+    !Array.isArray(record.cachedNotice)
+  ) {
+    const notice = record.cachedNotice as Record<string, unknown>;
+    if (typeof notice.version === 'string' && typeof notice.releaseUrl === 'string') {
+      result.cachedNotice = {
+        version: notice.version,
+        releaseUrl: notice.releaseUrl,
+      };
+    }
+  }
+
+  return result;
 }
 
 const CORE_PART_RE = /^(0|[1-9]\d*)$/;
@@ -127,7 +174,7 @@ export function compareSemver(a: string, b: string): number | null {
   return compareParsedSemver(parsedA, parsedB);
 }
 
-export function isSafeReleasePageUrl(rawUrl: unknown): rawUrl is string {
+export function isSafeReleasePageUrl(rawUrl: unknown, expectedTag?: string): rawUrl is string {
   if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 2048) {
     return false;
   }
@@ -143,7 +190,7 @@ export function isSafeReleasePageUrl(rawUrl: unknown): rawUrl is string {
       return false;
     }
     if (parsed.pathname === '/burntcookiedough/eve-windows-dictation/releases') {
-      return true;
+      return expectedTag === undefined;
     }
     if (!SAFE_RELEASE_TAG_PATH_RE.test(parsed.pathname)) {
       return false;
@@ -151,7 +198,10 @@ export function isSafeReleasePageUrl(rawUrl: unknown): rawUrl is string {
     const tag = decodeURIComponent(
       parsed.pathname.slice('/burntcookiedough/eve-windows-dictation/releases/tag/'.length),
     );
-    return tag.length > 0 && tag !== '.' && tag !== '..' && !tag.includes('/') && !tag.includes('\\');
+    if (!(tag.length > 0 && tag !== '.' && tag !== '..' && !tag.includes('/') && !tag.includes('\\'))) {
+      return false;
+    }
+    return expectedTag === undefined || tag === expectedTag;
   } catch {
     return false;
   }
@@ -159,17 +209,22 @@ export function isSafeReleasePageUrl(rawUrl: unknown): rawUrl is string {
 
 export function findNewerRelease(payload: unknown, currentVersion: string): ReleaseUpdateNotice | null {
   const current = parseSemver(currentVersion);
-  if (!current || !Array.isArray(payload)) return null;
+  const items = Array.isArray(payload)
+    ? payload.slice(0, 50)
+    : typeof payload === 'object' && payload !== null
+      ? [payload]
+      : null;
+  if (!current || !items) return null;
 
   const allowPrerelease = current.prerelease.length > 0;
   let best: { parsed: SemverVersion; notice: ReleaseUpdateNotice } | null = null;
 
-  for (const item of payload.slice(0, 50)) {
+  for (const item of items) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
     const record = item as Record<string, unknown>;
     if (record.draft === true) continue;
     if (typeof record.tag_name !== 'string') continue;
-    if (!isSafeReleasePageUrl(record.html_url)) continue;
+    if (!isSafeReleasePageUrl(record.html_url, record.tag_name)) continue;
 
     const candidate = parseVersionParts(record.tag_name);
     if (!candidate) continue;

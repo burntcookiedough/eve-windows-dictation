@@ -87,6 +87,7 @@ mock.module('electron-store', () => ({
 }));
 
 const { setupIpcHandlers } = await import('../../src/main/ipc/handlers.js');
+const { getReleaseCheckState, getSettings } = await import('../../src/main/services/settings.js');
 
 describe('release update IPC toggle and external link behavior', () => {
   test('toggling checkForUpdates controls network requests and notice state, and open validates release URLs', async () => {
@@ -170,5 +171,16 @@ describe('release update IPC toggle and external link behavior', () => {
     ).rejects.toThrow('Invalid release URL');
     await expect(openRelease(event, 'https://example.com')).rejects.toThrow('Invalid release URL');
     expect(openedUrls).toHaveLength(1);
+
+    // Normalized settings accessor treats null checkForUpdates as enabled (true), and
+    // getReleaseCheckState ignores malformed persisted releaseCheck fields.
+    memorySettings.set('checkForUpdates', null);
+    expect(getSettings().checkForUpdates).toBe(true);
+    memorySettings.set('releaseCheck', {
+      lastCheckedAt: Number.NaN,
+      dismissedVersion: 42,
+      cachedNotice: { version: null, releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v1.0.0' },
+    });
+    expect(getReleaseCheckState()).toEqual({});
   });
 });

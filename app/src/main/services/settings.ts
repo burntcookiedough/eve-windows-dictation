@@ -8,14 +8,10 @@ import {
   type Settings,
   type WindowBounds,
 } from '../../shared/types.js';
-import type { ReleaseUpdateNotice } from '../../shared/release-update.js';
+import { sanitizeReleaseCheckState, type ReleaseCheckStoreState } from '../../shared/release-update.js';
 import { applyLegacySettingsMigration, type MigratableSettingsStore } from './settings-migration.js';
 
-export interface ReleaseCheckStoreState {
-  lastCheckedAt?: number;
-  dismissedVersion?: string;
-  cachedNotice?: ReleaseUpdateNotice | null;
-}
+export type { ReleaseCheckStoreState };
 
 // Separate store for internal app state (not user-facing settings)
 const internalStore = new Store<{
@@ -138,8 +134,7 @@ export function setMainWindowBounds(bounds: WindowBounds): void {
 }
 
 export function getReleaseCheckState(): ReleaseCheckStoreState {
-  const stored = internalStore.get('releaseCheck');
-  return stored && typeof stored === 'object' ? stored : {};
+  return sanitizeReleaseCheckState(internalStore.get('releaseCheck'));
 }
 
 export function setReleaseCheckState(state: ReleaseCheckStoreState): void {

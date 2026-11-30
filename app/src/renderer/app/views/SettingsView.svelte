@@ -632,9 +632,17 @@
     }
   });
 
-  function updateSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+  async function updateSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+    const previous = settings[key];
     settings[key] = value;
-    window.murmurMain.updateSetting(key, value);
+    try {
+      await window.murmurMain.updateSetting(key, value);
+    } catch {
+      if (settings[key] === value) {
+        settings[key] = previous;
+      }
+      toast('Eve could not save that setting', 'error');
+    }
   }
 
   async function updateLaunchOnBoot(enabled: boolean) {

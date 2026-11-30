@@ -13,6 +13,7 @@
   import { disposeServerStatus, initializeServerStatus, serverStatusState } from './server-status';
   import { initializeRecordingRendererState } from './recording-renderer-state';
   import { hasVisibleNavigationBlocker } from './navigation-shortcuts';
+  import { toast } from '$lib/toast.svelte';
   import type { ReleaseUpdateNotice as ReleaseNotice } from '$shared/release-update';
   import { markLaunchIntroSeen, shouldShowLaunchIntro } from './launch-intro';
   import type { Settings } from '$shared/types';
@@ -78,9 +79,15 @@
   }
 
   function dismissReleaseNotice(version: string): void {
-    releaseNoticeRevision += 1;
+    const previousNotice = releaseNotice;
+    const revision = ++releaseNoticeRevision;
     releaseNotice = null;
-    void window.murmurMain.dismissReleaseUpdate?.(version).catch(() => {});
+    void window.murmurMain.dismissReleaseUpdate?.(version).catch(() => {
+      if (releaseNoticeRevision === revision) {
+        releaseNotice = previousNotice;
+      }
+      toast('Eve could not dismiss the update notice', 'error');
+    });
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {

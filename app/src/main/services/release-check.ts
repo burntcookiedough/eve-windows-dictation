@@ -1,7 +1,7 @@
 import {
   compareSemver,
   findNewerRelease,
-  GITHUB_RELEASES_API_URL,
+  getReleaseCheckApiUrl,
   isSafeReleasePageUrl,
   normalizeSemverString,
   parseSemver,
@@ -43,7 +43,7 @@ export interface ReleaseUpdateChecker {
 }
 
 function isVersionSuppressed(candidateVersion: string, dismissedVersion?: string): boolean {
-  if (!dismissedVersion) return false;
+  if (typeof dismissedVersion !== 'string' || !dismissedVersion) return false;
   const cmp = compareSemver(candidateVersion, dismissedVersion);
   if (cmp !== null) return cmp <= 0;
   return candidateVersion === dismissedVersion;
@@ -53,8 +53,16 @@ function validateNoticeForCurrentState(
   candidate: ReleaseUpdateNotice | null | undefined,
   currentVersion: string,
   dismissedVersion?: string,
+  sessionDismissedVersion?: string,
 ): ReleaseUpdateNotice | null {
-  if (!candidate || typeof candidate !== 'object') return null;
+  if (
+    !candidate ||
+    typeof candidate !== 'object' ||
+    typeof candidate.version !== 'string' ||
+    typeof candidate.releaseUrl !== 'string'
+  ) {
+    return null;
+  }
   const normalized = normalizeSemverString(candidate.version);
   if (!normalized || !isSafeReleasePageUrl(candidate.releaseUrl)) return null;
   const current = parseSemver(currentVersion);
@@ -64,7 +72,17 @@ function validateNoticeForCurrentState(
   const cmp = compareSemver(normalized, currentVersion);
   if (cmp === null || cmp <= 0) return null;
   if (isVersionSuppressed(normalized, dismissedVersion)) return null;
+  if (isVersionSuppressed(normalized, sessionDismissedVersion)) return null;
   return { version: normalized, releaseUrl: candidate.releaseUrl };
+}
+
+async function discardResponseBody(response: Response, controller: AbortController): Promise<void> {
+  try {
+    await response.body?.cancel?.();
+  } catch {
+    // Ignore stream cancellation errors when discarding unused responses.
+  }
+  controller.abort();
 }
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -136,25 +154,29 @@ export function createReleaseUpdateChecker(
 ): ReleaseUpdateChecker {
   const fetchImpl = deps.fetch ?? globalThis.fetch;
   const now = deps.now ?? Date.now;
-  const apiUrl = deps.apiUrl ?? GITHUB_RELEASES_API_URL;
+  const apiUrl = deps.apiUrl ?? getReleaseCheckApiUrl(deps.currentVersion);
   const intervalMs = deps.intervalMs ?? RELEASE_CHECK_INTERVAL_MS;
   const timeoutMs = deps.timeoutMs ?? RELEASE_CHECK_TIMEOUT_MS;
   const listeners = new Set<(notice: ReleaseUpdateNotice | null) => void>();
 
+  let sessionDismissedVersion: string | undefined;
   let currentNotice: ReleaseUpdateNotice | null = validateNoticeForCurrentState(
     deps.getState().cachedNotice,
     deps.currentVersion,
     deps.getState().dismissedVersion,
+    sessionDismissedVersion,
   );
   let inFlight: Promise<ReleaseUpdateNotice | null> | null = null;
 
-  const trySetState = (next: ReleaseCheckStoreState): void => {
+  const trySetState = (next: ReleaseCheckStoreState): boolean => {
     try {
       deps.setState(next);
+      return true;
     } catch (error) {
       log.debug('Failed to persist release check state', {
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   };
 
@@ -177,7 +199,12 @@ export function createReleaseUpdateChecker(
     if (!deps.isEnabled()) return null;
     const state = deps.getState();
     const candidate = currentNotice ?? state.cachedNotice;
-    return validateNoticeForCurrentState(candidate, deps.currentVersion, state.dismissedVersion);
+    return validateNoticeForCurrentState(
+      candidate,
+      deps.currentVersion,
+      state.dismissedVersion,
+      sessionDismissedVersion,
+    );
   };
 
   const clearNotice = (): void => {
@@ -187,8 +214,11 @@ export function createReleaseUpdateChecker(
   const dismiss = (version: string): void => {
     const normalized = normalizeSemverString(version) ?? version.trim();
     if (!normalized) return;
+    if (!sessionDismissedVersion || !isVersionSuppressed(normalized, sessionDismissedVersion)) {
+      sessionDismissedVersion = normalized;
+    }
     const state = deps.getState();
-    trySetState({
+    const persisted = trySetState({
       ...state,
       dismissedVersion: normalized,
       cachedNotice:
@@ -196,6 +226,12 @@ export function createReleaseUpdateChecker(
           ? null
           : state.cachedNotice,
     });
+    if (!persisted) {
+      if (currentNotice && isVersionSuppressed(currentNotice.version, normalized)) {
+        currentNotice = null;
+      }
+      throw new Error('Failed to persist dismissed release version');
+    }
     if (currentNotice && isVersionSuppressed(currentNotice.version, normalized)) {
       publish(null);
     }
@@ -219,6 +255,7 @@ export function createReleaseUpdateChecker(
         state.cachedNotice,
         deps.currentVersion,
         state.dismissedVersion,
+        sessionDismissedVersion,
       );
       publish(cached);
       return cached;
@@ -244,6 +281,11 @@ export function createReleaseUpdateChecker(
 
       checkedAt = now();
       if (!response.ok) {
+        await discardResponseBody(response, controller);
+        if (!deps.isEnabled()) {
+          publish(null);
+          return null;
+        }
         // Throttle after HTTP responses (such as rate limits) to avoid repeated calls.
         trySetState({ ...deps.getState(), lastCheckedAt: checkedAt });
         log.debug('Release check received non-OK status', { status: response.status });
@@ -254,6 +296,11 @@ export function createReleaseUpdateChecker(
       if (contentLengthHeader !== null) {
         const parsedLength = /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : NaN;
         if (!Number.isSafeInteger(parsedLength) || parsedLength > MAX_RESPONSE_BYTES) {
+          await discardResponseBody(response, controller);
+          if (!deps.isEnabled()) {
+            publish(null);
+            return null;
+          }
           trySetState({ ...deps.getState(), lastCheckedAt: checkedAt, cachedNotice: null });
           publish(null);
           return null;
@@ -264,8 +311,17 @@ export function createReleaseUpdateChecker(
         bodyText = await readBoundedResponseText(response, MAX_RESPONSE_BYTES, controller.signal);
       } catch (error) {
         if (controller.signal.aborted) {
+          if (!deps.isEnabled()) {
+            publish(null);
+            return null;
+          }
+          trySetState({ ...deps.getState(), lastCheckedAt: checkedAt });
           log.debug('Release check aborted during response body read');
           return getCurrentNotice();
+        }
+        if (!deps.isEnabled()) {
+          publish(null);
+          return null;
         }
         trySetState({ ...deps.getState(), lastCheckedAt: checkedAt, cachedNotice: null });
         publish(null);
@@ -275,10 +331,20 @@ export function createReleaseUpdateChecker(
         return null;
       }
     } catch {
+      if (!deps.isEnabled()) {
+        publish(null);
+        return null;
+      }
+      trySetState({ ...deps.getState(), lastCheckedAt: now() });
       log.debug('Release check failed silently due to network or timeout error');
       return getCurrentNotice();
     } finally {
       clearTimeout(timer);
+    }
+
+    if (!deps.isEnabled()) {
+      publish(null);
+      return null;
     }
 
     let payload: unknown;
@@ -296,7 +362,12 @@ export function createReleaseUpdateChecker(
       latest,
       deps.currentVersion,
       latestState.dismissedVersion,
+      sessionDismissedVersion,
     );
+    if (!deps.isEnabled()) {
+      publish(null);
+      return null;
+    }
     trySetState({
       ...latestState,
       lastCheckedAt: checkedAt,
