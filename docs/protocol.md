@@ -462,9 +462,12 @@ remain between that check and the write. Electron offers no compare-and-swap,
 so that gap is accepted.
 
 Eve restores the user's clipboard only with positive proof that the clipboard
-still holds exactly Eve's own write. A read-back must have verified the
-dictation, and the restore must then read content that matches it, after all
-waits, plus a matching sequence when one can be read. A read-back that fails,
+still holds exactly Eve's own write. The read-back proves ownership only when
+it finds the dictation's text as plain text alone, with no other format, and
+the sequence read just before and just after it is unchanged. The restore must
+then read content that matches it, after all waits. When the sequence can be
+read, it must match both before and after that content read, so an identical
+copy made during the read's retries is never replaced. A read-back that fails,
 for any reason, schedules no restore: the dictation stays on the clipboard,
 and Eve logs that the restore was skipped. A restore whose content read stays
 blocked also leaves the clipboard alone. The next dictation keeps a pending

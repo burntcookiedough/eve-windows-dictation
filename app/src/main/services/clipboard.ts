@@ -220,6 +220,11 @@ async function readBaselineSnapshot(signal: AbortSignal, retryUntil: number): Pr
   }
 }
 
+// Eve writes plain text only, so any other format belongs to another app's copy.
+function holdsOnlyPlainText(snapshot: ClipboardSnapshot): boolean {
+  return snapshot.items.length === 1 && snapshot.items[0]!.types.length === 1 && snapshot.items[0]!.types[0] === 'text/plain';
+}
+
 // Another app can rewrite Eve's line breaks as CRLF without changing the text.
 function sameText(a: string, b: string): boolean {
   return a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n');
@@ -447,6 +452,13 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
       });
       if (!currentSnapshot || activePasteSequence !== sequence) return;
       if (currentSnapshot.signature !== sequence.ownedSignature) return;
+      // An identical copy made during the content read's retries moves the
+      // sequence, so check it again after the read that matched.
+      if (ownedSequence !== null) {
+        const sequenceAfter = await pasteHelper.clipboardSequence(Date.now() + SEQUENCE_READ_MARGIN_MS).catch(() => null);
+        if (isClipboardSequence(sequenceAfter) && sequenceAfter !== ownedSequence) return;
+      }
+      if (activePasteSequence !== sequence) return;
       // Tradeoff: with no readable sequence, the signature is the only guard. It
       // can replace a user copy only when that copy is identical to the dictation,
       // which History also holds. Refusing instead would leave the dictation over
@@ -568,8 +580,15 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       // clipboard holds its own write, so it never restores: the dictation stays.
       const readWritten = async () => {
         try {
+          // Sampled around the read, so a copy made while it retries is never
+          // taken for Eve's write.
+          const before = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
           const snapshot = await readSettledSnapshot(ownershipSignal, sequenceBy);
-          return { snapshot, sequence: await pasteHelper.clipboardSequence(sequenceBy).catch(() => null) };
+          const after = await pasteHelper.clipboardSequence(sequenceBy).catch(() => null);
+          const changedDuringRead = isClipboardBaseline(before) && isClipboardBaseline(after) && before !== after;
+          // Ownership needs exactly what Eve wrote: its text, alone.
+          const owned = !changedDuringRead && sameText(snapshot.text, text) && holdsOnlyPlainText(snapshot);
+          return { snapshot, owned, sequence: isClipboardBaseline(before) ? after : null };
         } catch (error) {
           if (baselineSnapshot) log.warn('Clipboard restore skipped: the dictation could not be read back');
           throw error;
@@ -579,7 +598,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       // A busy clipboard drops a write without an error. While the sequence has
       // not moved, nothing was written at all, so writing again replaces no copy.
       let writeDropped = isClipboardBaseline(preWriteSequence) && written.sequence === preWriteSequence;
-      for (let retry = 0; !sameText(written.snapshot.text, text) && writeDropped && retry < CLIPBOARD_BUSY_RETRIES
+      for (let retry = 0; !written.owned && writeDropped && retry < CLIPBOARD_BUSY_RETRIES
         && Date.now() + CLIPBOARD_BUSY_RETRY_DELAY_MS < sequenceBy; retry++) {
         await readClipboardWhileActive(ownershipSignal, () => delay(CLIPBOARD_BUSY_RETRY_DELAY_MS));
         if (isSuperseded()) return skip('superseded');
@@ -594,7 +613,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
         written = await readWritten();
         writeDropped = written.sequence === preWriteSequence;
       }
-      if (!sameText(written.snapshot.text, text)) {
+      if (!written.owned) {
         if (isSuperseded()) return skip('superseded');
         return skip('clipboard_changed', false, writeDropped ? 'clipboard_write_failed' : 'clipboard_written_text_changed');
       }
