@@ -26,10 +26,16 @@ function withoutLogCalls(source: string): string {
     if (match.index < index) continue;
     result += source.slice(index, match.index);
     let depth = 0;
+    let quote: string | null = null;
     let end = match.index + match[0].length - 1;
     for (; end < source.length; end++) {
-      if (source[end] === '(') depth += 1;
-      else if (source[end] === ')' && --depth === 0) break;
+      const char = source[end];
+      if (quote) {
+        if (char === '\\') end += 1; // Skip the escaped character.
+        else if (char === quote) quote = null;
+      } else if (char === "'" || char === '"' || char === '`') quote = char;
+      else if (char === '(') depth += 1;
+      else if (char === ')' && --depth === 0) break;
     }
     index = end + 1;
   }
@@ -69,6 +75,18 @@ describe('Settings keys', () => {
     expect(unreadSettings(['exampleUnreadSetting'], ['if (settings.exampleUnreadSetting) run();'])).toEqual([]);
   });
 
+  test('removes a log call whose strings contain parentheses', () => {
+    const source = [
+      "log.info('Closing ) early', { exampleUnreadSetting: settings.exampleUnreadSetting });",
+      'log.warn("unbalanced ( text", `template ) ${f(1)}`);',
+      "if (settings.realReader) run();",
+    ].join('\n');
+    const stripped = withoutLogCalls(source);
+
+    expect(unreadSettings(['exampleUnreadSetting', 'realReader'], [stripped])).toEqual(['exampleUnreadSetting']);
+    expect(stripped).toContain('if (settings.realReader) run();');
+  });
+
   test('a logged or validated value is not a reader', () => {
     const notReaders = withoutLogCalls([
       "log.debug('Post-processing', { exampleUnreadSetting: settings.exampleUnreadSetting, nested: f(1) });",
@@ -79,21 +97,39 @@ describe('Settings keys', () => {
   });
 });
 
+/**
+ * Markup in the normal flow: everything outside collapsible SettingsGroup
+ * disclosures (Advanced, Troubleshooting). A group that is always open counts.
+ */
+function withoutDisclosures(markup: string): string {
+  let result = '';
+  const collapsed: boolean[] = [];
+  let index = 0;
+  for (const match of markup.matchAll(/<SettingsGroup\b|<\/SettingsGroup>/g)) {
+    if (match.index < index) continue;
+    if (!collapsed.includes(true)) result += markup.slice(index, match.index);
+    if (match[0] === '</SettingsGroup>') {
+      collapsed.pop();
+      index = match.index + match[0].length;
+      continue;
+    }
+    // Find the end of the opening tag, ignoring `>` inside {expressions}.
+    let braces = 0;
+    let end = match.index;
+    for (; end < markup.length; end++) {
+      if (markup[end] === '{') braces += 1;
+      else if (markup[end] === '}') braces -= 1;
+      else if (markup[end] === '>' && braces === 0) break;
+    }
+    collapsed.push(/\scollapsible\b(?!\s*=\s*\{?\s*false)/.test(markup.slice(match.index, end)));
+    index = end + 1;
+  }
+  return result + (collapsed.includes(true) ? '' : markup.slice(index));
+}
+
 describe('Settings layout', () => {
   const view = readFileSync(join(appRoot, 'src/renderer/app/views/SettingsView.svelte'), 'utf8');
   const page = view.slice(view.indexOf('<PrimaryPage'), view.indexOf('</PrimaryPage>'));
-
-  // Collapsed disclosures (Advanced, Troubleshooting) are not part of the normal flow.
-  function withoutDisclosures(markup: string): string {
-    let result = '';
-    let depth = 0;
-    for (const token of markup.split(/(<SettingsGroup\b|<\/SettingsGroup>)/)) {
-      if (token === '<SettingsGroup') depth += 1;
-      else if (token === '</SettingsGroup>') depth -= 1;
-      else if (depth === 0) result += token;
-    }
-    return result;
-  }
 
   const primary = withoutDisclosures(page);
   const primaryControls = (primary.match(/<SettingsRow\b/g)?.length ?? 0) + (primary.match(/data-gpu-pack-card/g)?.length ?? 0);
@@ -105,6 +141,23 @@ describe('Settings layout', () => {
     }
     expect(primary).toContain('data-gpu-pack-card');
     expect(primaryControls).toBeLessThanOrEqual(12);
+  });
+
+  test('counts controls in always-open groups and skips only collapsible ones', () => {
+    const markup = [
+      '<SettingsRow label="Top" />',
+      '<SettingsGroup title="Shown" open={a > b}><SettingsRow label="Shown row" /></SettingsGroup>',
+      '<SettingsGroup title="Hidden" collapsible summary={x}>',
+      '  <SettingsRow label="Hidden row" />',
+      '  <SettingsGroup title="Nested"><SettingsRow label="Nested row" /></SettingsGroup>',
+      '</SettingsGroup>',
+      '<SettingsRow label="Bottom" />',
+    ].join('\n');
+    const visible = withoutDisclosures(markup);
+
+    expect(visible.match(/<SettingsRow label="[^"]+"/g)).toEqual([
+      '<SettingsRow label="Top"', '<SettingsRow label="Shown row"', '<SettingsRow label="Bottom"',
+    ]);
   });
 
   test('keeps engine internals in Troubleshooting', () => {
