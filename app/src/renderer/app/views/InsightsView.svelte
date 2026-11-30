@@ -7,6 +7,7 @@
     InsightsTrendPoint,
     InsightsWordStat,
   } from '$shared/types';
+  import { formatDayUnit } from '$shared/insights';
   import { createLatestRequestGuard } from '../latest-request';
   import PrimaryPage from '../components/PrimaryPage.svelte';
   import { buildDictationTimeChart, buildWordsAreaChart, formatInsightsDuration } from '../insights-chart';
@@ -470,19 +471,19 @@
         <div class="metric"><p class="section-label">Pace</p><p class="metric-value">{#if insights.hasData}{formatInteger(insights.summary.avgWpm)}<small>wpm</small>{:else}—{/if}</p></div>
         <div class="metric"><p class="section-label">Avg length</p><p class="metric-value">{#if insights.summary.totalDictations > 0}{formatInteger(insights.summary.avgWordsPerDictation)}<small>words</small>{:else}—{/if}</p></div>
         <div class="metric"><p class="section-label">Confidence</p><p class="metric-value">{insights.summary.totalDictations > 0 ? formatPercent(insights.summary.avgConfidence) : '—'}</p></div>
-        <div class="metric"><p class="section-label">Active days</p><p class="metric-value">{formatInteger(activeDays)}<small>{range === 'all' ? 'days' : `/ ${rangeDays(range)}`}</small></p></div>
+        <div class="metric"><p class="section-label">Active days</p><p class="metric-value">{formatInteger(activeDays)}<small>{range === 'all' ? formatDayUnit(activeDays) : `/ ${rangeDays(range)}`}</small></p></div>
       </section>
 
       {#if heatmap}
         <section class="section" aria-labelledby="activity-heading" data-r style:--r={4}>
-          <div class="section-head"><h2 id="activity-heading">Activity</h2><span>{formatInteger(heatmap.activeDays)} active days · {formatInteger(heatmap.totalWords)} words this year</span></div>
+          <div class="section-head"><h2 id="activity-heading">Activity</h2><span>{formatInteger(heatmap.activeDays)} active {formatDayUnit(heatmap.activeDays)} · {formatInteger(heatmap.totalWords)} words this year</span></div>
           <div class="heatmap" aria-label="Daily word activity over the past year">
             <div class="heat-months" aria-hidden="true">
               {#each heatmap.months as month (`${month.week}-${month.label}`)}
                 <span style:grid-column="{month.week + 1}">{month.label}</span>
               {/each}
             </div>
-            <div class="heat-grid" role="img" aria-label={`${formatInteger(heatmap.activeDays)} active days in the past year`}>
+            <div class="heat-grid" role="img" aria-label={`${formatInteger(heatmap.activeDays)} active ${formatDayUnit(heatmap.activeDays)} in the past year`}>
               {#each heatmap.weeks as week, weekIndex (week[0]?.date ?? weekIndex)}
                 {#each week as cell, dayIndex (cell.date)}
                   <i
@@ -542,7 +543,7 @@
             <div class="record"><p class="section-label">Best day</p><div><p class="record-value">{formatInteger(insights.summary.busiestDay.words)} words</p><p class="record-sub">{insights.summary.busiestDay.label}</p></div></div>
           {/if}
           {#if insights.summary.longestStreakDays > 0}
-            <div class="record"><p class="section-label">Longest streak</p><p class="record-value">{formatInteger(insights.summary.longestStreakDays)} days</p></div>
+            <div class="record"><p class="section-label">Longest streak</p><p class="record-value">{formatInteger(insights.summary.longestStreakDays)} {formatDayUnit(insights.summary.longestStreakDays)}</p></div>
           {/if}
         </section>
       {/if}
