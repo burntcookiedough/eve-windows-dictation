@@ -630,7 +630,7 @@ describe('main wiring and Svelte rollback behavior', () => {
       new Set(['updateSetting']),
     );
     const settingsProbeSource = `
-      import { DEFAULT_SETTINGS } from '${sharedTypesUrl}';
+      import { DEFAULT_SETTINGS } from ${JSON.stringify(sharedTypesUrl)};
       export function createSettingsRollbackProbe(env) {
         const prevWindow = globalThis.window;
         const window = { murmurMain: { updateSetting: env.updateSetting } };
