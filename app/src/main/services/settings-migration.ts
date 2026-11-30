@@ -1,72 +1,101 @@
 import type { DeliveryMode, Settings } from '../../shared/types.js';
 
-/** The stored keys a migration reads, writes, and removes. */
+/** The stored settings a migration reads and writes. */
 export interface MigratableSettingsStore {
   readonly store: Readonly<Record<string, unknown>>;
   set(key: string, value: unknown): void;
-  delete(key: string): void;
 }
 
-export interface SettingsMigration {
-  updates: Partial<Settings>;
-  obsoleteKeys: string[];
+/**
+ * Records, for each legacy group, the legacy values the current settings were
+ * last derived from. Legacy keys stay on disk so a rollback keeps working; the
+ * snapshot keeps a later re-upgrade from overwriting choices made since.
+ * Unread keys (pasteMethod, clipboardRestoreDelayMs, serverAutoStart) also stay
+ * for the rollback; nothing in this build reads them.
+ */
+export const LEGACY_SNAPSHOT_KEY = 'legacySettingsSnapshot';
+
+type StoredValues = Readonly<Record<string, unknown>>;
+
+interface LegacyGroup {
+  /** Legacy keys, with the defaults earlier builds write when a key is missing. */
+  readonly defaults: StoredValues;
+  migrate(legacy: StoredValues): Partial<Settings>;
 }
 
 // These three modes ran identical code: sentence case plus a final period.
 const FINAL_PERIOD_MODES = new Set<unknown>(['clean_prompt', 'codex_prompt', 'message_rewrite']);
 
-const LEGACY_DELIVERY_KEYS = ['autoCopy', 'autoPaste', 'restoreClipboardAfterPaste'] as const;
-
-// Keys no build reads any more. `serverAutoStart` is ignored but kept, so a
-// rollback to an earlier build still finds the choice it saved.
-const UNREAD_KEYS = ['pasteMethod', 'clipboardRestoreDelayMs'] as const;
-
-function legacyFlag(stored: Readonly<Record<string, unknown>>, key: string): boolean {
-  // Earlier builds defaulted every delivery flag to true.
-  return typeof stored[key] === 'boolean' ? stored[key] as boolean : true;
-}
-
-function legacyDelivery(stored: Readonly<Record<string, unknown>>): DeliveryMode {
-  if (!legacyFlag(stored, 'autoPaste')) return 'copy_only';
+function legacyDelivery({ autoCopy, autoPaste, restoreClipboardAfterPaste }: StoredValues): DeliveryMode {
+  if (autoPaste !== true) return autoCopy === true ? 'copy_only' : 'history_only';
   // Restore was inert while auto-copy was on; keeping it selected meant the
   // user wanted the clipboard back, which is now what the default does.
-  return legacyFlag(stored, 'restoreClipboardAfterPaste') ? 'paste_keep_clipboard' : 'paste_leave_text';
+  return restoreClipboardAfterPaste === true ? 'paste_keep_clipboard' : 'paste_leave_text';
+}
+
+const LEGACY_GROUPS: Readonly<Record<string, LegacyGroup>> = {
+  dictationMode: {
+    defaults: { dictationMode: 'clean_prompt' },
+    // A final period the user already enabled stays on; the mode only adds one.
+    migrate: ({ dictationMode }) => ({
+      ...(FINAL_PERIOD_MODES.has(dictationMode) ? { appendPeriod: true } : {}),
+      spokenLineBreaks: dictationMode === 'command',
+    }),
+  },
+  delivery: {
+    defaults: { autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true },
+    migrate: (legacy) => ({ delivery: legacyDelivery(legacy) }),
+  },
+};
+
+export interface SettingsMigration {
+  updates: Partial<Settings>;
+  /** Legacy groups whose values changed since they were last migrated. */
+  migratedGroups: string[];
+  snapshot: Record<string, StoredValues>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sameValues(left: unknown, right: StoredValues): boolean {
+  if (!isRecord(left)) return false;
+  const keys = Object.keys(right);
+  return Object.keys(left).length === keys.length && keys.every((key) => left[key] === right[key]);
 }
 
 /**
- * Translate settings saved by earlier builds into the current shape.
- *
- * Earlier settings only ever turn a current toggle on, so an explicit choice the
- * user already saved is never switched off.
+ * Derive current settings from legacy values that are new or changed since the
+ * last migration: first launch after an upgrade, or a choice made in an earlier
+ * build after a rollback. Unchanged legacy values leave current settings alone.
  */
-export function migrateLegacySettings(stored: Readonly<Record<string, unknown>>): SettingsMigration {
+export function migrateLegacySettings(stored: StoredValues): SettingsMigration {
+  const recorded = isRecord(stored[LEGACY_SNAPSHOT_KEY]) ? stored[LEGACY_SNAPSHOT_KEY] as Record<string, unknown> : {};
+  const snapshot: Record<string, StoredValues> = {};
   const updates: Partial<Settings> = {};
-  const obsoleteKeys: string[] = [];
+  const migratedGroups: string[] = [];
 
-  if ('dictationMode' in stored) {
-    if (FINAL_PERIOD_MODES.has(stored.dictationMode)) updates.appendPeriod = true;
-    if (stored.dictationMode === 'command') updates.spokenLineBreaks = true;
-    obsoleteKeys.push('dictationMode');
+  for (const [name, group] of Object.entries(LEGACY_GROUPS)) {
+    const legacy = Object.fromEntries(Object.entries(group.defaults).map(([key, fallback]) =>
+      [key, key in stored ? stored[key] : fallback]));
+    snapshot[name] = legacy;
+    if (sameValues(recorded[name], legacy)) continue;
+    Object.assign(updates, group.migrate(legacy));
+    migratedGroups.push(name);
   }
 
-  const deliveryKeys = LEGACY_DELIVERY_KEYS.filter(key => key in stored);
-  if (deliveryKeys.length > 0) {
-    updates.delivery = legacyDelivery(stored);
-    obsoleteKeys.push(...deliveryKeys);
-  }
-
-  obsoleteKeys.push(...UNREAD_KEYS.filter(key => key in stored));
-
-  return { updates, obsoleteKeys };
+  return { updates, migratedGroups, snapshot };
 }
 
 /**
- * Apply the migration in place. Updates are written before legacy keys are removed,
- * so an interrupted run repeats with the same result on the next launch.
+ * Apply the migration in place. Updates are written before the snapshot, so an
+ * interrupted run repeats with the same result on the next launch.
  */
 export function applyLegacySettingsMigration(target: MigratableSettingsStore): SettingsMigration {
   const migration = migrateLegacySettings(target.store);
+  if (migration.migratedGroups.length === 0) return migration;
   for (const [key, value] of Object.entries(migration.updates)) target.set(key, value);
-  for (const key of migration.obsoleteKeys) target.delete(key);
+  target.set(LEGACY_SNAPSHOT_KEY, migration.snapshot);
   return migration;
 }

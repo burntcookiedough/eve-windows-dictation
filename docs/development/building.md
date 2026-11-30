@@ -94,6 +94,17 @@ not bypass process ownership or health validation. Remove the override from the
 shell with `Remove-Item Env:MURMUR_PID_FILE` after the manual server exits if
 subsequent launches should use the standalone default.
 
+### Packaged server startup
+
+Packaged Eve always starts its managed speech server; there is no user setting
+to turn this off. Development builds (`bun run dev`) never start one and only
+attach to a server started as above.
+
+`MURMUR_SERVER_AUTOSTART=0` is a **test-only** switch for harnesses that must
+observe a packaged build without a backend, such as the retained-History gate.
+With it set, a packaged launch only detects an existing server, so dictation is
+unavailable unless one is running. Do not set it for normal use.
+
 Use `uv sync --python 3.11 --no-dev --extra release --frozen` when preparing the
 shipped Faster-Whisper closure. Pinning the sync interpreter keeps compiled
 packages compatible with the relocatable runtime, and `--no-dev` keeps the

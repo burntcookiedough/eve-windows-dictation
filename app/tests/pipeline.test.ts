@@ -202,6 +202,16 @@ describe('processFinalTranscription', () => {
     expect(save).toHaveBeenCalledWith(result.entry);
   });
 
+  test('leaves the clipboard alone in History-only mode', async () => {
+    const save = mock(() => {});
+    const result = await processFinalTranscription(frame, { ...settings, delivery: 'history_only' }, { save }, 'quick', 12345);
+
+    expect(result.delivery).toEqual({ kind: 'saved' });
+    expect(save).toHaveBeenCalledWith(result.entry);
+    expect(copyToClipboard).not.toHaveBeenCalled();
+    expect(pasteText).not.toHaveBeenCalled();
+  });
+
   test('reports History as the only output for an empty transcription', async () => {
     const save = mock(() => {});
     const result = await processFinalTranscription({ ...frame, text: '' }, settings, { save });

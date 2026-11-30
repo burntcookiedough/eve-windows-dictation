@@ -247,7 +247,7 @@ describe('rendered Phase 3 Server and diagnostics fixture', () => {
       expect(measurement.headingIdsUnique).toBeTrue();
       expect(measurement.headingLevels[0]).toBe(1);
       expect(measurement.headingLevels.slice(1).every((level) => level === 2 || level === 3)).toBeTrue();
-      expect(measurement.serverSubsectionCount).toBe(4);
+      expect(measurement.serverSubsectionCount).toBe(3); // Diagnostics, health, logs.
       expect(measurement.focus.focused).toBeTrue();
       expect(measurement.focus.outlineWidth !== '0px' || measurement.focus.boxShadow !== 'none' || measurement.focus.containerBoxShadow !== 'none').toBeTrue();
     }
