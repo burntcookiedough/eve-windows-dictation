@@ -664,6 +664,20 @@ async function startApplication(): Promise<void> {
   historyService.initialize();
   log.info('History service initialized');
 
+  // Register retention before speech startup so a server startup failure cannot skip it.
+  historyService.startRetentionSchedule?.(
+    () => getSetting('historyRetention'),
+    (result, status) => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+      if (status) {
+        mainWindow.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_STATUS, status);
+      }
+      if (result.deletedCount > 0) {
+        mainWindow.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_PRUNED, result);
+      }
+    },
+  );
+
   // GPU-pack identity and storage are machine-local; installation requires an explicit user action.
   gpuPackManager = createGpuPackManager({
     descriptor: PINNED_GPU_PACK_DESCRIPTOR,
@@ -771,17 +785,6 @@ async function startApplication(): Promise<void> {
     await server.start();
   }
   log.info('Eve ready');
-
-  historyService.startRetentionSchedule?.(
-    () => getSetting('historyRetention'),
-    (result, status) => {
-      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
-      mainWindow.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_STATUS, status);
-      if (result.deletedCount > 0) {
-        mainWindow.webContents.send(IPC_CHANNELS.HISTORY_RETENTION_PRUNED, result);
-      }
-    },
-  );
 
   // Handle app lifecycle
   app.on('window-all-closed', () => {

@@ -95,37 +95,36 @@ class BunBetterSqliteAdapter {
     };
   }
 
+  private txDepth = 0;
+
   transaction<T extends (...args: never[]) => unknown>(fn: T): T & { immediate: T } {
-    const runTx = ((...args: Parameters<T>) => {
-      this.inner.exec('BEGIN');
+    const execTx = (beginSql: string, ...args: Parameters<T>): ReturnType<T> => {
+      const depth = this.txDepth;
+      const savepoint = `sp_${depth}`;
+      this.inner.exec(depth === 0 ? beginSql : `SAVEPOINT ${savepoint}`);
+      this.txDepth += 1;
       try {
         const result = fn(...args);
-        this.inner.exec('COMMIT');
-        return result;
+        this.inner.exec(depth === 0 ? 'COMMIT' : `RELEASE SAVEPOINT ${savepoint}`);
+        return result as ReturnType<T>;
       } catch (error) {
         try {
-          this.inner.exec('ROLLBACK');
+          if (depth === 0) {
+            this.inner.exec('ROLLBACK');
+          } else {
+            this.inner.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+            this.inner.exec(`RELEASE SAVEPOINT ${savepoint}`);
+          }
         } catch {
           // Ignore rollback error after failed transaction.
         }
         throw error;
+      } finally {
+        this.txDepth -= 1;
       }
-    }) as T & { immediate: T };
-    runTx.immediate = ((...args: Parameters<T>) => {
-      this.inner.exec('BEGIN IMMEDIATE');
-      try {
-        const result = fn(...args);
-        this.inner.exec('COMMIT');
-        return result;
-      } catch (error) {
-        try {
-          this.inner.exec('ROLLBACK');
-        } catch {
-          // Ignore rollback error after failed transaction.
-        }
-        throw error;
-      }
-    }) as T;
+    };
+    const runTx = ((...args: Parameters<T>) => execTx('BEGIN', ...args)) as T & { immediate: T };
+    runTx.immediate = ((...args: Parameters<T>) => execTx('BEGIN IMMEDIATE', ...args)) as T;
     return runTx;
   }
 
@@ -170,9 +169,12 @@ function seedPriorSession(dbPath: string, entries: TranscriptionEntry[]): void {
   const seeder = new HistoryService(dbPath);
   seeder.initialize();
   try {
-    for (const entry of entries) {
-      seeder.save(entry);
-    }
+    const internalDb = (seeder as unknown as { db: BunBetterSqliteAdapter }).db;
+    internalDb.transaction(() => {
+      for (const entry of entries) {
+        seeder.save(entry);
+      }
+    })();
   } finally {
     seeder.close();
   }
@@ -323,7 +325,7 @@ describe('History retention policy & SQLite behavior', () => {
     }
   });
 
-  test('lengthening (e.g. 7d to 30d) deletes nothing even with clock a year ahead, and keeps lastAutoCutoff', () => {
+  test('lengthening (e.g. 7d to 30d) deletes nothing even with clock a year ahead, keeps lastAutoCutoff, and later passes clean eligible rows behind checkpoint', () => {
     const dbPath = path.join(createTempDir(), 'lengthening.db');
     const entries: TranscriptionEntry[] = [
       transcription('expired-8d', now - 8 * MS_PER_DAY, 'Older than 7d'),
@@ -348,9 +350,9 @@ describe('History retention policy & SQLite behavior', () => {
       const preview7d = ipc.preview('7d', now);
       ipc.set({ retention: '7d', confirmationToken: preview7d.confirmationToken }, now);
       service.save(transcription('current-session', now, 'Current session entry'));
+      service.save(transcription('current-session-backdated', now - 35 * MS_PER_DAY, 'Protected in session'));
       const savedCutoff = now - 7 * MS_PER_DAY;
       expect(ipc.status(now).lastAutoCutoff).toBe(savedCutoff);
-      expect(service.getEntryIds()).toEqual(['current-session', 'kept-1m', 'kept-5d']);
 
       // Lengthen 7d -> 30d under a +1-year clock: no token needed, deletes nothing, keeps lastAutoCutoff.
       const oneYearAhead = now + 365 * MS_PER_DAY;
@@ -358,25 +360,41 @@ describe('History retention policy & SQLite behavior', () => {
       expect(lengthened.settings.historyRetention).toBe('30d');
       expect(lengthened.pruned.deletedCount).toBe(0);
       expect(lengthened.pruned.skippedReason).toBe('lengthened');
-      expect(service.getEntryIds()).toEqual(['current-session', 'kept-1m', 'kept-5d']);
+      expect(service.getEntryIds()).toEqual([
+        'current-session',
+        'kept-1m',
+        'kept-5d',
+        'current-session-backdated',
+      ]);
       expect(ipc.status(now).lastAutoCutoff).toBe(savedCutoff);
 
-      // Next automatic runs under normal time delete nothing and keep lastAutoCutoff until target passes it.
-      const dayAfter = service.pruneExpiredEntries('30d', now + MS_PER_DAY, { automatic: true });
-      expect(dayAfter.deletedCount).toBe(0);
-      expect(service.getRetentionStatus('30d', now + MS_PER_DAY).lastAutoCutoff).toBe(savedCutoff);
-
-      // Once 25 real days pass, targetCutoff (now - 5d) > lastAutoCutoff (now - 7d), so normal cleanup resumes.
-      const after25d = service.pruneExpiredEntries('30d', now + 25 * MS_PER_DAY, { automatic: true });
-      expect(after25d.deletedIds).toEqual(['kept-5d']);
-      expect(service.getById('kept-1m')).not.toBeNull();
-    } finally {
+      // Next automatic run on restart (outside current session) prunes eligible row <= targetCutoff even behind checkpoint,
+      // while leaving recent entries intact and preserving lastAutoCutoff.
       service.close();
+      const nextSession = new HistoryService(dbPath);
+      nextSession.initialize();
+      try {
+        const dayAfter = nextSession.pruneExpiredEntries('30d', now + MS_PER_DAY, { automatic: true });
+        expect(dayAfter.deletedIds).toEqual(['current-session-backdated']);
+        expect(nextSession.getRetentionStatus('30d', now + MS_PER_DAY).lastAutoCutoff).toBe(savedCutoff);
+
+        const after25d = nextSession.pruneExpiredEntries('30d', now + 25 * MS_PER_DAY, { automatic: true });
+        expect(after25d.deletedIds).toEqual(['kept-5d']);
+        expect(nextSession.getById('kept-1m')).not.toBeNull();
+      } finally {
+        nextSession.close();
+      }
+    } finally {
+      try {
+        service.close();
+      } catch {
+        // Already closed above after reopen.
+      }
     }
   });
 
-  test('missing or corrupt lastAutoCutoff does no automatic deletion and requires re-confirmation', () => {
-    for (const mode of ['missing', 'corrupt'] as const) {
+  test('missing, text-corrupt, or fractional lastAutoCutoff does no automatic deletion and requires re-confirmation', () => {
+    for (const mode of ['missing', 'corrupt', 'fractional'] as const) {
       const dbPath = path.join(createTempDir(), `meta-${mode}.db`);
       seedPriorSession(
         dbPath,
@@ -401,8 +419,10 @@ describe('History retention policy & SQLite behavior', () => {
         const internalDb = (service as unknown as { db: BunBetterSqliteAdapter }).db;
         if (mode === 'missing') {
           internalDb.prepare("DELETE FROM history_retention_meta WHERE key = 'last_auto_cutoff'").run();
-        } else {
+        } else if (mode === 'corrupt') {
           internalDb.prepare("INSERT OR REPLACE INTO history_retention_meta (key, value) VALUES ('last_auto_cutoff', 'garbage')").run();
+        } else {
+          internalDb.prepare("INSERT OR REPLACE INTO history_retention_meta (key, value) VALUES ('last_auto_cutoff', 0.5)").run();
         }
 
         const status = ipc.status(now + 365 * MS_PER_DAY);
@@ -902,22 +922,47 @@ describe('History retention policy & SQLite behavior', () => {
         .prepare("INSERT OR REPLACE INTO history_retention_meta (key, value) VALUES ('last_auto_cutoff', @cutoff)")
         .run({ cutoff: realNow - 39 * MS_PER_DAY });
 
-      const events: number[] = [];
+      const events: Array<{ deletedCount: number; hasStatus: boolean }> = [];
       service.startRetentionSchedule(
         () => '30d',
-        (result) => {
-          events.push(result.deletedCount);
+        (result, status) => {
+          events.push({ deletedCount: result.deletedCount, hasStatus: status !== null });
         },
-        40,
+        5_000,
         15,
       );
 
       // Must not run synchronously on startup critical path.
       expect(service.getEntryIds()).toHaveLength(13);
 
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Wait past startupDelayMs (15ms) while well before intervalMs (5000ms) so interval cannot mask startup.
+      await new Promise((resolve) => setTimeout(resolve, 45));
       expect(service.getEntryIds()).toEqual(['keep-1']);
-      expect(events[0]).toBe(12);
+      expect(events).toEqual([{ deletedCount: 12, hasStatus: true }]);
+
+      // Even if status read fails after a subsequent prune commits, onResult still reports the deletions.
+      internalDb.prepare("DELETE FROM history_retention_meta WHERE key = 'last_auto_run_at'").run();
+      service.save(transcription('exp-late', realNow - 35 * MS_PER_DAY, 'late prior-like'));
+      (service as unknown as { currentSessionEntryIds: Set<string> }).currentSessionEntryIds.delete('exp-late');
+      const originalStatus = service.getRetentionStatus.bind(service);
+      service.getRetentionStatus = (() => {
+        throw new Error('simulated status failure');
+      }) as typeof service.getRetentionStatus;
+      service.startRetentionSchedule(
+        () => '30d',
+        (result, status) => {
+          events.push({ deletedCount: result.deletedCount, hasStatus: status !== null });
+        },
+        25,
+        5_000,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      service.getRetentionStatus = originalStatus;
+      expect(service.getEntryIds()).toEqual(['keep-1']);
+      expect(events.slice(0, 2)).toEqual([
+        { deletedCount: 12, hasStatus: true },
+        { deletedCount: 1, hasStatus: false },
+      ]);
     } finally {
       service.close();
     }
@@ -1032,12 +1077,17 @@ describe('History retention IPC handlers & confirmation token enforcement', () =
         IPC_CHANNELS.HISTORY_RETENTION_STATUS,
       ]);
 
-      // Replaying the consumed token is rejected.
+      // Replaying the consumed 30d token for '30d' after clearing the checkpoint is rejected.
+      const internalDb = (service as unknown as { db: BunBetterSqliteAdapter }).db;
+      internalDb.prepare("DELETE FROM history_retention_meta WHERE key = 'last_auto_cutoff'").run();
       expect(() =>
-        retentionIpc.set({ retention: '7d', confirmationToken: preview30.confirmationToken }, realNow),
+        retentionIpc.set({ retention: '30d', confirmationToken: preview30.confirmationToken }, realNow),
       ).toThrow('Explicit confirmation with a valid preview token is required');
 
-      // Tightening via UPDATE_SETTING is rejected; relaxing and disabling are allowed.
+      // Re-confirming cleanly, then disabling to 'forever' persists policy before clearing checkpoint,
+      // and lengthening/tightening rules hold.
+      const rePreview = retentionIpc.preview('30d', realNow);
+      retentionIpc.set({ retention: '30d', confirmationToken: rePreview.confirmationToken }, realNow);
       expect(() => updateSetting('historyRetention', '7d')).toThrow(
         'Explicit confirmation is required to enable History retention',
       );
@@ -1045,6 +1095,96 @@ describe('History retention IPC handlers & confirmation token enforcement', () =
       expect(storedSettings.historyRetention).toBe('90d');
       updateSetting('historyRetention', 'forever');
       expect(storedSettings.historyRetention).toBe('forever');
+    } finally {
+      service.close();
+    }
+  });
+
+  test('rejects stale future preview cutoff after clock correction, keeps settings/DB aligned across write failures, and rolls back SQLite inside transaction', () => {
+    const dbPath = path.join(createTempDir(), 'consistency-and-rollback.db');
+    const baseNow = new Date(2026, 10, 30, 12, 0, 0, 0).getTime();
+    seedPriorSession(dbPath, [
+      ...Array.from({ length: 505 }, (_, i) =>
+        transcription(`tx-expired-${i}`, baseNow - 40 * MS_PER_DAY - i * 1000, `old tx ${i}`),
+      ),
+      transcription('tx-recent', baseNow - 60_000, 'recent entry'),
+    ]);
+
+    const service = new HistoryService(dbPath);
+    service.initialize();
+    let storedSettings: Settings = { ...DEFAULT_SETTINGS, historyRetention: 'forever' };
+    let failSettingsWrite = false;
+    try {
+      const ipc = createHistoryRetentionIpcHandlers({
+        getRetention: () => storedSettings.historyRetention,
+        setRetention: (next) => {
+          if (failSettingsWrite) throw new Error('EACCES: settings write failed');
+          storedSettings = { ...storedSettings, historyRetention: next };
+        },
+        getSettings: () => ({ ...storedSettings }),
+        getHistoryService: () => service,
+      });
+
+      // 1. Stale future preview (previewed under +1y clock, confirmed after clock corrected back) is rejected.
+      const futurePreview = ipc.preview('30d', baseNow + 365 * MS_PER_DAY);
+      expect(() =>
+        ipc.set({ retention: '30d', confirmationToken: futurePreview.confirmationToken }, baseNow + 60_000),
+      ).toThrow('Confirmation preview is out of date');
+      expect(storedSettings.historyRetention).toBe('forever');
+      expect(service.getEntryIds()).toHaveLength(506);
+
+      // 2. Settings write failure before prune leaves DB, checkpoint, and policy unchanged.
+      const validPreview = ipc.preview('30d', baseNow);
+      failSettingsWrite = true;
+      expect(() =>
+        ipc.set({ retention: '30d', confirmationToken: validPreview.confirmationToken }, baseNow),
+      ).toThrow('settings write failed');
+      failSettingsWrite = false;
+      expect(storedSettings.historyRetention).toBe('forever');
+      expect(service.getEntryIds()).toHaveLength(506);
+      expect(service.getRetentionStatus('30d', baseNow).lastAutoCutoff).toBeNull();
+
+      // 3. In-transaction failure AFTER the first delete chunk rolls back History, Insights, and checkpoint.
+      const internalDb = (service as unknown as { db: BunBetterSqliteAdapter }).db;
+      const originalPrepare = internalDb.prepare.bind(internalDb);
+      let deleteCalls = 0;
+      internalDb.prepare = ((sql: string) => {
+        const stmt = originalPrepare(sql);
+        if (sql.includes('DELETE FROM transcriptions WHERE id IN')) {
+          return {
+            ...stmt,
+            run: (params?: Record<string, unknown>) => {
+              deleteCalls += 1;
+              if (deleteCalls === 2) throw new Error('Simulated mid-transaction disk I/O error');
+              return stmt.run(params);
+            },
+          };
+        }
+        return stmt;
+      }) as typeof internalDb.prepare;
+
+      expect(() =>
+        ipc.set({ retention: '30d', confirmationToken: validPreview.confirmationToken }, baseNow),
+      ).toThrow('mid-transaction disk I/O error');
+      internalDb.prepare = originalPrepare;
+
+      expect(storedSettings.historyRetention).toBe('forever');
+      expect(service.getEntryIds()).toHaveLength(506);
+      expect(service.getInsights('all', baseNow).summary.totalDictations).toBe(506);
+      expect(service.getRetentionStatus('30d', baseNow).lastAutoCutoff).toBeNull();
+
+      // Retry with still-valid token commits cleanly.
+      const ok = ipc.set({ retention: '30d', confirmationToken: validPreview.confirmationToken }, baseNow);
+      expect(ok.pruned.deletedCount).toBe(505);
+      expect(storedSettings.historyRetention).toBe('30d');
+      expect(service.getEntryIds()).toEqual(['tx-recent']);
+
+      // Disabling when settings write fails preserves existing checkpoint.
+      failSettingsWrite = true;
+      expect(() => ipc.set({ retention: 'forever' }, baseNow)).toThrow('settings write failed');
+      failSettingsWrite = false;
+      expect(storedSettings.historyRetention).toBe('30d');
+      expect(service.getRetentionStatus('30d', baseNow).lastAutoCutoff).toBe(validPreview.cutoffTimestamp);
     } finally {
       service.close();
     }

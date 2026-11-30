@@ -132,6 +132,9 @@ export function previewHistoryRetentionSetting(
   const status = historyService.getRetentionStatus(current, now);
   const preview = historyService.previewRetention(retention, now);
   if (requiresRetentionConfirmation(current, retention, status.paused)) {
+    if (preview.cutoffTimestamp === null) {
+      throw new Error('Could not compute History retention cutoff from the current system clock');
+    }
     return {
       ...preview,
       confirmationToken: tokenGate.issue(retention, preview.cutoffTimestamp, now),
@@ -142,10 +145,10 @@ export function previewHistoryRetentionSetting(
 
 /**
  * Validate a main-process confirmation token bound to the previewed cutoff
- * when enabling, shortening, or re-confirming paused retention; delete only
- * entries <= that previewed cutoff; and persist the setting only after cleanup
- * succeeds. Lengthening (e.g. 7d -> 30d) never deletes anything or overwrites
- * `lastAutoCutoff`.
+ * when enabling, shortening, or re-confirming paused retention; reject stale
+ * future preview cutoffs if the clock was corrected; keep the persisted setting
+ * and SQLite DB/checkpoint consistent across failures; and skip pruning when
+ * lengthening retention (e.g. 7d -> 30d).
  */
 export function applyHistoryRetentionSetting(
   store: HistoryRetentionStore,
@@ -168,8 +171,12 @@ export function applyHistoryRetentionSetting(
   }
 
   if (request.retention === 'forever') {
-    historyService?.clearAutoRetentionState();
     store.setRetention('forever');
+    try {
+      historyService?.clearAutoRetentionState();
+    } catch {
+      // Checkpoint cleanup is best-effort once 'forever' is durably stored; re-enabling overwrites it.
+    }
     return {
       settings: store.getSettings(),
       pruned: {
@@ -225,13 +232,38 @@ export function applyHistoryRetentionSetting(
     throw new Error('Explicit confirmation with a valid preview token is required to enable History retention');
   }
 
-  const pruned = historyService!.pruneExpiredEntries(request.retention, now, {
-    automatic: false,
-    cutoffTimestamp: verification.cutoffTimestamp,
-  });
+  const currentCutoff = getRetentionCutoffTimestamp(request.retention, now);
+  if (
+    verification.cutoffTimestamp === null ||
+    currentCutoff === null ||
+    verification.cutoffTimestamp > currentCutoff
+  ) {
+    tokenGate.consume(request.confirmationToken, request.retention, now);
+    throw new Error('Confirmation preview is out of date; preview History retention again.');
+  }
+
+  // Persist the active policy before committing DB deletions; if pruning fails or skips,
+  // roll back the setting so the stored policy and SQLite checkpoint never disagree.
+  store.setRetention(request.retention);
+  let pruned: HistoryRetentionPruneResult;
+  try {
+    pruned = historyService!.pruneExpiredEntries(request.retention, now, {
+      automatic: false,
+      cutoffTimestamp: verification.cutoffTimestamp,
+    });
+    if (pruned.skippedReason) {
+      throw new Error(`Could not apply History retention cleanup (${pruned.skippedReason})`);
+    }
+  } catch (error) {
+    try {
+      store.setRetention(current);
+    } catch {
+      // Preserve the original failure when rollback also cannot write settings.
+    }
+    throw error;
+  }
 
   tokenGate.consume(request.confirmationToken, request.retention, now);
-  store.setRetention(request.retention);
 
   return {
     settings: store.getSettings(),
@@ -282,15 +314,27 @@ export function createHistoryRetentionIpcHandlers(
       }
       const historyService = deps.getHistoryService();
       const result = applyHistoryRetentionSetting(deps, historyService, tokenGate, request, now);
-      const status = historyService
-        ? historyService.getRetentionStatus(result.settings.historyRetention, now)
-        : {
-            retention: result.settings.historyRetention,
-            lastAutoCutoff: null,
-            lastAutoRunAt: null,
-            catchingUp: false,
-            paused: false,
-          };
+      let status: HistoryRetentionStatus;
+      try {
+        status = historyService
+          ? historyService.getRetentionStatus(result.settings.historyRetention, now)
+          : {
+              retention: result.settings.historyRetention,
+              lastAutoCutoff: null,
+              lastAutoRunAt: null,
+              catchingUp: false,
+              paused: false,
+            };
+      } catch {
+        status = {
+          retention: result.settings.historyRetention,
+          lastAutoCutoff: result.pruned.effectiveCutoff,
+          lastAutoRunAt: null,
+          catchingUp: result.pruned.catchingUp,
+          paused: result.pruned.paused,
+          ...(result.pruned.pauseReason ? { pauseReason: result.pruned.pauseReason } : {}),
+        };
+      }
       deps.onUpdated?.(result.settings, status);
       return result;
     },

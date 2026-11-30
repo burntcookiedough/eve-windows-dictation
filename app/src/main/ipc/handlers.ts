@@ -161,9 +161,6 @@ export function setupIpcHandlers(
         throw new TypeError('Invalid appearance');
       }
       validateSettingUpdate(key, value, () => getSetting('historyRetention'));
-      if (key === 'historyRetention' && value === 'forever') {
-        historyServiceRef?.clearAutoRetentionState();
-      }
       if (key === 'checkForUpdates') {
         if (typeof value !== 'boolean') {
           throw new TypeError('Invalid checkForUpdates');
@@ -181,6 +178,15 @@ export function setupIpcHandlers(
       }
 
       updateSetting(key, value);
+      if (key === 'historyRetention' && value === 'forever') {
+        try {
+          historyServiceRef?.clearAutoRetentionState();
+        } catch (error) {
+          log.warn('Could not clear History auto-retention metadata after disabling', {
+            error: error as Error,
+          });
+        }
+      }
       if (key === 'checkForUpdates') {
         if (value === true) {
           void releaseCheckerRef?.checkOnLaunch().catch(() => {});

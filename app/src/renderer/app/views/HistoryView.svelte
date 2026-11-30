@@ -392,7 +392,11 @@
       }
     } catch (err) {
       console.error('Failed to update History retention:', err);
-      retentionFeedback = 'History retention could not be updated. Nothing was changed. Try again.';
+      const wasConfirmStep = retentionStep === 'confirm';
+      retentionPreview = null;
+      retentionFeedback = wasConfirmStep
+        ? 'History retention could not be updated. Go back to request a fresh preview before confirming.'
+        : 'History retention could not be updated. Nothing was changed. Please check your selection and try again.';
       toast('Failed to update History retention', 'error');
     } finally {
       retentionSaving = false;
@@ -523,7 +527,12 @@
       retentionStatus = status;
     }) ?? (() => {});
     const unsubscribeRetentionPruned = window.murmurMain?.onHistoryRetentionPruned?.((result) => {
-      if (result.deletedCount > 0) void loadEntries(true);
+      if (result.deletedCount > 0) {
+        if (bulkDeleteConfirmOpen && !bulkDeleting) {
+          closeBulkDeleteDialog();
+        }
+        void loadEntries(true);
+      }
     }) ?? (() => {});
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {

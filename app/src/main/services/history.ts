@@ -516,6 +516,7 @@ export class HistoryService {
 
     const prune = this.db.transaction((): HistoryRetentionPruneResult => {
       let effectiveCutoff: number | null;
+      let persistedCheckpoint: number | null = null;
       let boundedCatchingUp = false;
 
       if (automatic) {
@@ -583,27 +584,19 @@ export class HistoryService {
         }
 
         if (targetCutoff! <= lastAutoCutoff) {
-          // After lengthening retention, keep lastAutoCutoff unchanged and delete nothing until target advances past it.
-          this.setRetentionMetaInt('last_auto_run_at', now);
-          this.setRetentionMetaInt('consecutive_catchups', 0);
-          this.setRetentionMetaInt('retention_paused', 0);
-          this.setRetentionMetaInt('retention_catching_up', 0);
-          return {
-            retention,
-            deletedCount: 0,
-            deletedIds: [],
-            effectiveCutoff: lastAutoCutoff,
-            targetCutoff,
-            catchingUp: false,
-            paused: false,
-          };
+          // Prune any eligible prior-session rows up through targetCutoff while keeping the higher checkpoint unchanged.
+          effectiveCutoff = targetCutoff!;
+          persistedCheckpoint = lastAutoCutoff;
+          boundedCatchingUp = false;
+        } else {
+          const bounded = computeBoundedAutoCutoff(targetCutoff!, lastAutoCutoff);
+          effectiveCutoff = bounded.effectiveCutoff;
+          persistedCheckpoint = effectiveCutoff;
+          boundedCatchingUp = bounded.catchingUp;
         }
-
-        const bounded = computeBoundedAutoCutoff(targetCutoff!, lastAutoCutoff);
-        effectiveCutoff = bounded.effectiveCutoff;
-        boundedCatchingUp = bounded.catchingUp;
       } else {
         effectiveCutoff = options.cutoffTimestamp !== undefined ? options.cutoffTimestamp : targetCutoff;
+        persistedCheckpoint = effectiveCutoff;
         if (effectiveCutoff === null || !Number.isFinite(effectiveCutoff)) {
           return {
             retention,
@@ -661,12 +654,13 @@ export class HistoryService {
         this.removeEntriesFromInsightsWithinTransaction(candidates);
       }
 
-      this.setLastAutoCutoff(effectiveCutoff);
+      const finalCheckpoint = persistedCheckpoint ?? effectiveCutoff;
+      this.setLastAutoCutoff(finalCheckpoint);
 
       if (automatic) {
         this.setRetentionMetaInt('last_auto_run_at', now);
-        // Bounds a skewed system clock to at most 3 x 48h (6 days) of the oldest retained entries
-        // before pausing automatic cleanup and asking the user to review and confirm.
+        // Bounds a single sequence of consecutive catch-up passes (> 48h behind) to 3 x 48h (6 days)
+        // of oldest retained entries before pausing; smaller per-pass clock drifts (< 48h) reset the streak.
         const nextStreak = boundedCatchingUp
           ? this.getRetentionMetaNonNegativeInt('consecutive_catchups') + 1
           : 0;
@@ -680,7 +674,7 @@ export class HistoryService {
           retention,
           deletedCount,
           deletedIds: candidateIds,
-          effectiveCutoff,
+          effectiveCutoff: finalCheckpoint,
           targetCutoff,
           catchingUp: uiCatchingUp,
           paused: pausedNow,
@@ -697,7 +691,7 @@ export class HistoryService {
         retention,
         deletedCount,
         deletedIds: candidateIds,
-        effectiveCutoff,
+        effectiveCutoff: finalCheckpoint,
         targetCutoff,
         catchingUp: false,
         paused: false,
@@ -707,9 +701,9 @@ export class HistoryService {
     const outcome = prune.immediate();
     if (outcome.deletedCount > 0) {
       try {
-        this.db.pragma('wal_checkpoint(TRUNCATE)');
+        this.db.pragma('wal_checkpoint(PASSIVE)');
       } catch {
-        // Best-effort WAL truncation when another reader holds a snapshot.
+        // Best-effort WAL checkpoint that never blocks active export read snapshots.
       }
     }
     return outcome;
@@ -717,7 +711,7 @@ export class HistoryService {
 
   startRetentionSchedule(
     getRetention: () => HistoryRetention,
-    onResult?: (result: HistoryRetentionPruneResult, status: HistoryRetentionStatus) => void,
+    onResult?: (result: HistoryRetentionPruneResult, status: HistoryRetentionStatus | null) => void,
     intervalMs = MS_PER_DAY,
     startupDelayMs = 1000,
   ): void {
@@ -737,7 +731,12 @@ export class HistoryService {
         if (!isHistoryRetention(retention) || retention === 'forever') return;
         const now = Date.now();
         const result = this.pruneExpiredEntries(retention, now, { automatic: true });
-        const status = this.getRetentionStatus(retention, now);
+        let status: HistoryRetentionStatus | null = null;
+        try {
+          status = this.getRetentionStatus(retention, now);
+        } catch (statusError) {
+          log.error('Failed to read History retention status after cleanup', { error: statusError as Error });
+        }
         if (result.paused) {
           log.warn('Automatic History retention cleanup is paused and needs confirmation', {
             retention,
@@ -799,8 +798,8 @@ export class HistoryService {
     const row = this.db.prepare('SELECT value FROM history_retention_meta WHERE key = @key').get({ key }) as
       | { value: unknown }
       | undefined;
-    return row && typeof row.value === 'number' && Number.isFinite(row.value) && row.value > 0
-      ? Math.floor(row.value)
+    return row && typeof row.value === 'number' && Number.isSafeInteger(row.value) && row.value > 0
+      ? row.value
       : null;
   }
 
@@ -809,8 +808,8 @@ export class HistoryService {
     const row = this.db.prepare('SELECT value FROM history_retention_meta WHERE key = @key').get({ key }) as
       | { value: unknown }
       | undefined;
-    return row && typeof row.value === 'number' && Number.isFinite(row.value) && row.value >= 0
-      ? Math.floor(row.value)
+    return row && typeof row.value === 'number' && Number.isSafeInteger(row.value) && row.value >= 0
+      ? row.value
       : 0;
   }
 
