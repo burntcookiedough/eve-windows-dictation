@@ -11,7 +11,7 @@ import { CaptureSession } from '../src/main/services/capture-session.js';
 import { isPasteWarmingUp } from '../src/main/services/paste-helper.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
 import type { TextFrameFinal } from '../src/shared/protocol.js';
-import { DEFAULT_SETTINGS } from '../src/shared/types.js';
+import { DEFAULT_SETTINGS, finalDelivery } from '../src/shared/types.js';
 import type { Settings, TranscriptionEntry } from '../src/shared/types.js';
 
 class MockClipboardItem {
@@ -322,7 +322,7 @@ describe('pasteText', () => {
         frame: 'text', type: 'final', text: 'Synthetic dictation',
         confidence: 1, audio_duration: 1, transcription_time: 0.5,
       } as const;
-      const settings = { ...DEFAULT_SETTINGS, autoCopy: false, autoPaste: true, appendPeriod: false } as const;
+      const settings = { ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard', appendPeriod: false } as const;
       if (stalled === 'read') {
         clipboardReadText.mockImplementationOnce(async () => {
           began.resolve();
@@ -380,7 +380,7 @@ describe('pasteText', () => {
       const { delivery } = await processFinalTranscription({
         frame: 'text', type: 'final', text: 'Expired dictation',
         confidence: 1, audio_duration: 1, transcription_time: 0.5,
-      }, { ...DEFAULT_SETTINGS, autoPaste: false, autoCopy: true }, null, 'quick', null, undefined, { clipboardTimeoutMs: 25 });
+      }, { ...DEFAULT_SETTINGS, delivery: 'copy_only' }, null, 'quick', null, undefined, { clipboardTimeoutMs: 25 });
       expect(delivery.kind).toBe('failed');
     } finally {
       finishWrite.resolve();
@@ -405,7 +405,7 @@ describe('pasteText', () => {
       const expired = processFinalTranscription({
         frame: 'text', type: 'final', text: 'Expired dictation',
         confidence: 1, audio_duration: 1, transcription_time: 0.5,
-      }, { ...DEFAULT_SETTINGS, autoPaste, autoCopy: true }, null, 'quick', null, undefined, { clipboardTimeoutMs: 2000 });
+      }, { ...DEFAULT_SETTINGS, delivery: autoPaste ? 'paste_leave_text' : 'copy_only' }, null, 'quick', null, undefined, { clipboardTimeoutMs: 2000 });
       clock.mockReturnValue(102_001);
       finishWrite.resolve();
       expect((await expired).delivery).toEqual({ kind: 'failed' });
@@ -427,7 +427,6 @@ describe('pasteText', () => {
   test('handles a rejected delayed restore write without exposing its error', async () => {
     await pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
     clipboardWriteText.mockImplementationOnce(async () => {
@@ -447,7 +446,6 @@ describe('pasteText', () => {
 
     await expect(pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     })).resolves.toEqual({ kind: 'failed', clipboardWrite: 'not_attempted', dispatch: 'not_attempted' });
 
@@ -458,7 +456,6 @@ describe('pasteText', () => {
   test('finishes a pending restore before a newer paste can write', async () => {
     await pasteText('first text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -471,7 +468,6 @@ describe('pasteText', () => {
 
     const secondPaste = pasteText('second text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
     finishRead?.('first text');
@@ -483,7 +479,7 @@ describe('pasteText', () => {
 
   test('releases the write queue when the restore snapshot never completes', async () => {
     await pasteText('Dictation', {
-      restoreClipboard: true, restoreDelayMs: 1, targetWindowHandle: 12345,
+      restoreClipboard: true, targetWindowHandle: 12345,
     });
     const readStarted = Promise.withResolvers<void>();
     const finishRead = Promise.withResolvers<string>();
@@ -510,7 +506,7 @@ describe('pasteText', () => {
   test('checks the current owner after preparing the baseline text for restoration', async () => {
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Baseline' })], 'Baseline');
     await pasteText('Dictation', {
-      restoreClipboard: true, restoreDelayMs: 1, targetWindowHandle: 12345,
+      restoreClipboard: true, targetWindowHandle: 12345,
     });
     const getType = MockClipboardItem.prototype.getType;
     const clipboardReplaced = Promise.withResolvers<void>();
@@ -537,15 +533,13 @@ describe('pasteText', () => {
       new MockClipboardItem({ 'text/plain': 'baseline', 'text/html': '<b>baseline</b>' }),
     ], 'baseline');
     await pasteText('first text', {
-      restoreClipboard: true, restoreDelayMs: 1,
-      targetWindowHandle: 12345,
+      restoreClipboard: true,      targetWindowHandle: 12345,
     });
 
     let rejectRead: ((error: Error) => void) | undefined;
     clipboardRead.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRead = reject; }));
     const failure = pasteText('second text', {
-      restoreClipboard: true, restoreDelayMs: 1,
-      targetWindowHandle: 12345,
+      restoreClipboard: true,      targetWindowHandle: 12345,
     });
     await new Promise((resolve) => setTimeout(resolve, oldTimerFired ? 800 : 0));
     expect(rejectRead).toBeDefined();
@@ -564,7 +558,6 @@ describe('pasteText', () => {
   test('does not restore over a manual clipboard change observed by an async read', async () => {
     await pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -589,7 +582,6 @@ describe('pasteText', () => {
 
     await pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -609,7 +601,6 @@ describe('pasteText', () => {
   test('does not restore over a user clipboard change', async () => {
     await pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -622,7 +613,6 @@ describe('pasteText', () => {
   test('does not restore over rich clipboard content with the same text', async () => {
     await pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -636,13 +626,11 @@ describe('pasteText', () => {
   test('does not let an older paste restore over a newer paste', async () => {
     const firstPaste = pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     const secondPaste = pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -656,13 +644,11 @@ describe('pasteText', () => {
   test('does not paste a superseded operation', async () => {
     const firstPaste = pasteText('first text', {
       restoreClipboard: false,
-      restoreDelayMs: 1,
       targetWindowHandle: 11111,
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     const secondPaste = pasteText('second text', {
       restoreClipboard: false,
-      restoreDelayMs: 1,
       targetWindowHandle: 22222,
     });
 
@@ -683,7 +669,6 @@ describe('pasteText', () => {
 
     const firstPaste = pasteText('first text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 11111,
     });
     await new Promise((resolve) => setTimeout(resolve, 140));
@@ -692,7 +677,6 @@ describe('pasteText', () => {
     expect(execFile.mock.calls[0]?.[1]).toContain('11111');
     const secondPaste = pasteText('second text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 22222,
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -712,14 +696,12 @@ describe('pasteText', () => {
   test('keeps the original baseline when a newer paste starts during settling', async () => {
     const firstPaste = pasteText('first text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 11111,
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     const secondPaste = pasteText('second text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 22222,
     });
 
@@ -754,7 +736,6 @@ describe('pasteText', () => {
   test('keeps transcript on clipboard when restoreClipboard is disabled', async () => {
     await pasteText('final transcript', {
       restoreClipboard: false,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -773,7 +754,6 @@ describe('pasteText', () => {
 
     await pasteText('transcription text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -799,7 +779,6 @@ describe('pasteText', () => {
 
     await pasteText('transcription text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -833,7 +812,6 @@ describe('pasteText', () => {
 
     await pasteText('transcription text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -859,7 +837,6 @@ describe('pasteText', () => {
 
     await pasteText('transcription text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -898,7 +875,6 @@ describe('pasteText', () => {
 
     await pasteText('transcription text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     });
 
@@ -926,8 +902,7 @@ describe('pasteText', () => {
     clipboardFormats = ['custom/unreadable'];
 
     await pasteText('explicitly replace clipboard', {
-      restoreClipboard: false, restoreDelayMs: 1,
-      targetWindowHandle: 12345,
+      restoreClipboard: false,      targetWindowHandle: 12345,
     });
 
     expect(readUnknownPayload).not.toHaveBeenCalled();
@@ -941,8 +916,7 @@ describe('pasteText', () => {
     clipboardFormats = [];
     clipboardItems = [];
     await pasteText('temporary text', {
-      restoreClipboard: true, restoreDelayMs: 1,
-      targetWindowHandle: 12345,
+      restoreClipboard: true,      targetWindowHandle: 12345,
     });
     await new Promise((resolve) => setTimeout(resolve, 800));
     expect(clipboardClear).toHaveBeenCalledTimes(1);
@@ -955,8 +929,7 @@ describe('pasteText', () => {
       new MockClipboardItem({ 'image/png': new Blob([new Uint8Array([1, 2, 3])]) }),
     ], 'first');
     await pasteText('temporary text', {
-      restoreClipboard: true, restoreDelayMs: 1,
-      targetWindowHandle: 12345,
+      restoreClipboard: true,      targetWindowHandle: 12345,
     });
     await new Promise((resolve) => setTimeout(resolve, 800));
     expect(clipboardWrite).toHaveBeenCalledTimes(1);
@@ -973,8 +946,7 @@ describe('pasteText', () => {
     ], 'baseline');
     clipboardWrite.mockImplementationOnce(async () => { throw new Error('Synthetic atomic write failure'); });
     await pasteText('temporary text', {
-      restoreClipboard: true, restoreDelayMs: 1,
-      targetWindowHandle: 12345,
+      restoreClipboard: true,      targetWindowHandle: 12345,
     });
     await new Promise((resolve) => setTimeout(resolve, 800));
     expect(clipboardWrite).toHaveBeenCalledTimes(1);
@@ -995,7 +967,6 @@ describe('pasteText', () => {
 
     await expect(pasteText('new text', {
       restoreClipboard: true,
-      restoreDelayMs: 1,
       targetWindowHandle: 12345,
     })).resolves.toEqual({ kind: 'failed', clipboardWrite: 'not_attempted', dispatch: 'not_attempted' });
 
@@ -1067,7 +1038,7 @@ describe('persistent paste helper', () => {
       const { delivery } = await processFinalTranscription({
         frame: 'text', type: 'final', text: 'Synthetic dictation',
         confidence: 1, audio_duration: 1, transcription_time: 0.5,
-      }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, pasteMethod: 'vbscript', appendPeriod: false }, null, 'quick', target);
+      }, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false }, null, 'quick', target);
       expect(delivery).toEqual(moved
         ? { kind: 'skipped_unsafe', reason: 'foreground_changed', copied: true }
         : { kind: 'pasted' });
@@ -1113,7 +1084,7 @@ describe('persistent paste helper', () => {
     const { delivery } = await processFinalTranscription({
       frame: 'text', type: 'final', text: 'Synthetic dictation',
       confidence: 1, audio_duration: 1, transcription_time: 0.5,
-    }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false }, null, 'quick', 12345);
+    }, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false }, null, 'quick', 12345);
 
     expect(child.requests.map(({ type }) => type)).toEqual(['ready', 'paste', 'commit']);
     expect(clipboardText).toBe('new copy');
@@ -1131,7 +1102,7 @@ describe('persistent paste helper', () => {
     });
 
     const delivery = await pasteText('Synthetic dictation', {
-      restoreClipboard: true, restoreDelayMs: 1, targetWindowHandle: 12345,
+      restoreClipboard: true, targetWindowHandle: 12345,
     });
 
     expect(clipboardText).toBe('new copy');
@@ -1174,7 +1145,7 @@ describe('persistent paste helper', () => {
       const onDispatch = mock(() => {});
       const outcome = await pasteText('Synthetic dictation', {
         targetWindowHandle: 12345,
-        restoreClipboard: false, restoreDelayMs: 750, onDispatch,
+        restoreClipboard: false, onDispatch,
       });
       expect(clipboardAtSample).toBe('Synthetic dictation');
       expect(outcome).toEqual(expectedSequence
@@ -1230,7 +1201,7 @@ describe('persistent paste helper', () => {
       const { delivery } = await processFinalTranscription({
         frame: 'text', type: 'final', text: 'Synthetic dictation',
         confidence: 1, audio_duration: 1, transcription_time: 0.5,
-      }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true }, null, 'quick', 12345, undefined, {
+      }, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text' }, null, 'quick', 12345, undefined, {
         clipboardTimeoutMs: 4000,
       });
       expect(child.requests).toMatchObject([
@@ -1252,8 +1223,7 @@ describe('persistent paste helper', () => {
       else if (request.type === 'commit') helper.reply(request, 'aborted', { code: PasteAbortCode.ClipboardChanged });
     });
     const outcome = await pasteText('Synthetic dictation', {
-      targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1,
-    });
+      targetWindowHandle: 12345, restoreClipboard: true,    });
     await new Promise(resolve => setTimeout(resolve, 800));
     expect(outcome).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
     expect(clipboardText).toBe('Synthetic dictation');
@@ -1297,7 +1267,7 @@ describe('persistent paste helper', () => {
     const result = await processFinalTranscription({
       frame: 'text', type: 'final', text: 'First synthetic dictation',
       confidence: 1, audio_duration: 1, transcription_time: 0.5,
-    }, { ...DEFAULT_SETTINGS, autoPaste: true }, null, 'quick', pasteHelper.foreground(KEYDOWN_TICK));
+    }, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text' }, null, 'quick', pasteHelper.foreground(KEYDOWN_TICK));
     expect(result.delivery).toEqual({ kind: 'pasted' });
     expect(snapshot.requests.map(({ type }) => type)).toEqual(['ready', 'foreground']);
     expect(paste.requests.map(({ type }) => type)).toEqual(['ready', 'paste', 'commit']);
@@ -1319,7 +1289,7 @@ describe('persistent paste helper', () => {
     const result = await processFinalTranscription({
       frame: 'text', type: 'final', text: 'First synthetic dictation',
       confidence: 1, audio_duration: 1, transcription_time: 0.5,
-    }, { ...DEFAULT_SETTINGS, autoPaste: true }, null, 'quick', target);
+    }, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text' }, null, 'quick', target);
 
     expect(result.delivery).toEqual({ kind: 'pasted' });
     expect(snapshot.requests.at(-1)).toMatchObject({ type: 'foreground', keydownTick: KEYDOWN_TICK });
@@ -1614,7 +1584,7 @@ describe('persistent paste helper', () => {
     });
     await pasteHelper.warmUp();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
-    const settings = { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false } as const;
+    const settings = { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false } as const;
 
     const services: Service[] = [];
     const captureCommands: number[] = [];
@@ -1650,7 +1620,7 @@ describe('persistent paste helper', () => {
       historyService: { save: (entry: TranscriptionEntry) => saved.push(entry) }, LOCAL_SERVER_URL: 'ws://localhost',
       beginOverlaySession: () => ++generation, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
-      autoPasteEnabled: true, getSettings: () => settings, getSetting: () => false,
+      autoPasteEnabled: true, deliveryMode: settings.delivery, finalDelivery, getSettings: () => settings, getSetting: () => false,
       pasteHelper, isPasteWarmingUp, processFinalTranscription, CaptureSession, TranscriptionService: Service,
       updateConnectionState: () => {}, sendOverlayRecordingState: () => {},
       updateRecordingState: () => {}, scheduleOverlayDismiss: () => {},
@@ -1703,7 +1673,7 @@ describe('persistent paste helper', () => {
       const { delivery } = await processFinalTranscription({
         frame: 'text', type: 'final', text: 'Synthetic dictation',
         confidence: 1, audio_duration: 1, transcription_time: 0.5,
-      }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true }, { save: () => {} }, 'quick', target, traceId);
+      }, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text' }, { save: () => {} }, 'quick', target, traceId);
       perfTraceManager.completeTrace(traceId);
       const trace = perfTraceManager.getRecentTraces().find(trace => trace.correlationId === traceId)!;
       expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'no_target', copied: true });
@@ -1725,7 +1695,7 @@ describe('persistent paste helper', () => {
     try {
       const traceId = perfTraceManager.startTrace('synthetic-missing-sequence')!.correlationId;
       await pasteText('Synthetic dictation', {
-        targetWindowHandle: 12345, restoreClipboard: false, restoreDelayMs: 750, perfTraceId: traceId,
+        targetWindowHandle: 12345, restoreClipboard: false, perfTraceId: traceId,
       });
       perfTraceManager.completeTrace(traceId);
       const trace = perfTraceManager.getRecentTraces().find(trace => trace.correlationId === traceId)!;
@@ -1764,7 +1734,7 @@ describe('persistent paste helper', () => {
 
       const saved: TranscriptionEntry[] = [];
       const autoCopy = outcome === 'focus changed during timeout';
-      const settings: Settings = { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy, appendPeriod: false };
+      const settings: Settings = { ...DEFAULT_SETTINGS, delivery: autoCopy ? 'paste_leave_text' : 'paste_keep_clipboard', appendPeriod: false };
       setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'previous' })], 'previous');
       await processFinalTranscription({
         frame: 'text', type: 'final', text: 'Synthetic dictation',
@@ -1798,7 +1768,7 @@ describe('persistent paste helper', () => {
         const traceId = perfTraceManager.startTrace(stage)!.correlationId;
         const save = mock(() => {});
         const { delivery } = await processFinalTranscription(syntheticFinal, {
-          ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true, appendPeriod: false,
+          ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard', appendPeriod: false,
         }, { save }, 'quick', 12345, traceId);
 
         expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_sequence_unavailable', copied: false });
@@ -1824,8 +1794,8 @@ describe('persistent paste helper', () => {
     sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
     const save = mock(() => {});
     const { delivery } = await processFinalTranscription(syntheticFinal, {
-      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true,
-      clipboardRestoreDelayMs: 1, appendPeriod: false,
+      ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard',
+      appendPeriod: false,
     }, { save }, 'quick', 12345);
 
     expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: true });
@@ -1843,7 +1813,7 @@ describe('persistent paste helper', () => {
     });
     const save = mock(() => {});
     const result = await processFinalTranscription(syntheticFinal, {
-      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false,
+      ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false,
     }, { save }, 'quick', 12345);
 
     expect(result.delivery).toEqual({ kind: 'skipped_unsafe', reason: 'foreground_changed', copied: true });
@@ -1879,7 +1849,7 @@ describe('persistent paste helper', () => {
         if (request.type === 'commit') helper.reply(request, 'aborted', { code: PasteAbortCode.ForegroundChanged });
       });
       const delivery = pasteText(syntheticFinal.text, {
-        targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1, signal: controller.signal,
+        targetWindowHandle: 12345, restoreClipboard: true, signal: controller.signal,
       });
       if (stage !== 'foreground refusal') {
         await Promise.race([started.promise, delivery.then(() => { throw new Error('Clipboard read did not start'); })]);
@@ -1918,7 +1888,7 @@ describe('persistent paste helper', () => {
     });
     sequenceRead.mockRestore();
     const delivery = pasteText(syntheticFinal.text, {
-      targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1, signal: controller.signal,
+      targetWindowHandle: 12345, restoreClipboard: true, signal: controller.signal,
     });
     await Promise.race([authorizationStarted.promise, delivery.then(() => { throw new Error('Authorization did not start'); })]);
     controller.abort();
@@ -1954,7 +1924,7 @@ describe('persistent paste helper', () => {
     });
     const save = mock(() => {});
     const delivery = processFinalTranscription(syntheticFinal, {
-      ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: false, restoreClipboardAfterPaste: true, appendPeriod: false,
+      ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard', appendPeriod: false,
     }, { save }, 'quick', 12345);
     await Promise.race([started.promise, delivery.then(() => { throw new Error('Baseline read did not start'); })]);
     sequenceRead.mockResolvedValue(clipboardSequence + 1);
@@ -1973,8 +1943,7 @@ describe('persistent paste helper', () => {
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     clipboardWriteText.mockClear();
     await expect(pasteText(syntheticFinal.text, {
-      targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1,
-    })).resolves.toEqual({ kind: 'pasted' });
+      targetWindowHandle: 12345, restoreClipboard: true,    })).resolves.toEqual({ kind: 'pasted' });
 
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': syntheticFinal.text })], syntheticFinal.text);
     sequenceRead.mockResolvedValue(clipboardSequence + 1);
@@ -2004,7 +1973,7 @@ describe('persistent paste helper', () => {
       }
       const save = mock(() => {});
       const result = processFinalTranscription(syntheticFinal, {
-        ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: !duringBaselineRead, restoreClipboardAfterPaste: true,
+        ...DEFAULT_SETTINGS, delivery: duringBaselineRead ? 'paste_keep_clipboard' : 'paste_leave_text',
         appendPeriod: false,
       }, { save }, 'quick', target);
       try {
@@ -2032,8 +2001,7 @@ describe('persistent paste helper', () => {
       const replacement = nextHelper();
       setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Original clipboard' })], 'Original clipboard');
       await expect(pasteText('First dictation', {
-        targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1,
-      })).resolves.toEqual({ kind: 'pasted' });
+        targetWindowHandle: 12345, restoreClipboard: true,      })).resolves.toEqual({ kind: 'pasted' });
       const baselineStarted = Promise.withResolvers<void>();
       const baselineRead = Promise.withResolvers<string>();
       const unexpectedRead = Promise.withResolvers<string>();
@@ -2048,8 +2016,7 @@ describe('persistent paste helper', () => {
       });
       const clock = spyOn(Date, 'now').mockReturnValue(100_000);
       const delivery = pasteText('Second dictation', {
-        targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1,
-        deadlineUnixMs: 101_000, signal: AbortSignal.timeout(450),
+        targetWindowHandle: 12345, restoreClipboard: true,        deadlineUnixMs: 101_000, signal: AbortSignal.timeout(450),
       });
       try {
         await Promise.race([baselineStarted.promise, delivery.then(() => { throw new Error('Baseline read did not start'); })]);
@@ -2108,7 +2075,7 @@ describe('persistent paste helper', () => {
     try {
       const traceId = perfTraceManager.startTrace('synthetic-stale-authorization')!.correlationId;
       const result = processFinalTranscription(syntheticFinal,
-        { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false },
+        { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false },
         null, 'quick', 12345, traceId, { clipboardTimeoutMs: 1500 });
       const completedEarly = result.then(() => { throw new Error('Delivery settled before authorization'); });
       await Promise.race([originalStarted.promise, completedEarly]);
@@ -2141,7 +2108,7 @@ describe('persistent paste helper', () => {
     const saved: TranscriptionEntry[] = [];
     const target = pasteHelper.foreground(KEYDOWN_TICK);
     const { delivery } = await processFinalTranscription(syntheticFinal,
-      { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false },
+      { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false },
       { save: entry => saved.push(entry) }, 'quick', target);
     expect(await target).toEqual({ reason: 'focus_changed' });
     expect(snapshot.requests).toMatchObject([{ type: 'ready' }, { type: 'foreground', keydownTick: KEYDOWN_TICK }]);
@@ -2269,8 +2236,7 @@ describe('persistent paste helper', () => {
     setSyntheticClipboard([], 'Synthetic baseline');
     void warming.catch(() => {});
     const delivery = pasteText('Synthetic dictation', {
-      targetWindowHandle: 12345, restoreClipboard: false, restoreDelayMs: 750,
-      deadlineUnixMs: Date.now() + 5000,
+      targetWindowHandle: 12345, restoreClipboard: false,      deadlineUnixMs: Date.now() + 5000,
     });
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(clipboardText).toBe('Synthetic baseline');
@@ -2291,7 +2257,7 @@ describe('persistent paste helper', () => {
     const { delivery } = await processFinalTranscription({
       frame: 'text', type: 'final', text: 'Synthetic dictation',
       confidence: 1, audio_duration: 1, transcription_time: 0.5,
-    }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false },
+    }, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false },
     null, 'quick', 12345, undefined, { clipboardTimeoutMs: 1700 });
     expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'paste_unavailable', copied: true });
     expect(Date.now() - startedAt).toBeLessThan(1000);
@@ -2317,7 +2283,7 @@ describe('persistent paste helper', () => {
         const result = processFinalTranscription({
           frame: 'text', type: 'final', text: 'Synthetic dictation',
           confidence: 1, audio_duration: 1, transcription_time: 0.5,
-        }, { ...DEFAULT_SETTINGS, autoPaste: true, autoCopy: true, appendPeriod: false },
+        }, { ...DEFAULT_SETTINGS, delivery: 'paste_leave_text', appendPeriod: false },
         null, 'quick', 12345, undefined, { clipboardTimeoutMs: 1700 });
         if (duringDelivery) {
           await settle();
@@ -2518,8 +2484,7 @@ describe('persistent paste helper', () => {
       });
       const paste = pasteText('Synthetic dictation', {
         targetWindowHandle: 12345,
-        restoreClipboard: false, restoreDelayMs: 750,
-      });
+        restoreClipboard: false,      });
       const request = await Promise.race([prepared.promise, paste.then(() => {
         throw new Error('Paste finished before preparation');
       })]);
@@ -2579,8 +2544,7 @@ describe('persistent paste helper', () => {
         helper.reply(request, 'prepared');
       });
       await pasteText('Synthetic dictation', {
-        targetWindowHandle: 12345, restoreClipboard: true, restoreDelayMs: 1,
-      });
+        targetWindowHandle: 12345, restoreClipboard: true,      });
       expect(child.requests.map(({ type }) => type)).toEqual(['ready', 'paste', 'discard']);
       expect(execFile).not.toHaveBeenCalled();
       if (replaced) {
@@ -2638,7 +2602,7 @@ describe('persistent paste helper', () => {
       perfTraceManager.mark(traceId, 'finalReceivedAt');
       await pasteText('Synthetic timing sample', {
         targetWindowHandle: 12345,
-        restoreClipboard: false, restoreDelayMs: 750, perfTraceId: traceId,
+        restoreClipboard: false, perfTraceId: traceId,
       });
       const { main } = perfTraceManager.getRecentTraces().find(trace => trace.correlationId === traceId)!;
       const times = [

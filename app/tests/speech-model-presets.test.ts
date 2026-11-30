@@ -113,8 +113,9 @@ describe('speech model presets', () => {
     expect(config).not.toContain('"medium"');
     expect(config).not.toContain('"tiny"');
     expect(settings).toContain('whisper_compute_type');
-    expect(settings).toContain("options={toDropdownOptions(getOptions('whisper_model'))}");
-    expect(settings).toContain("updateEngineSetting('whisper_model', value)");
+    // Speech model is the only model selector.
+    expect(settings).not.toContain("options={toDropdownOptions(getOptions('whisper_model'))}");
+    expect(settings).not.toContain("updateEngineSetting('whisper_model', value)");
     expect(settings).toContain('!stagedPreset');
     expect(settings).toContain('function revertEngineSettings()');
     expect(settings).toContain('pendingEngine = {};');

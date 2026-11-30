@@ -366,16 +366,44 @@ export interface Hotkey {
   metaKey: boolean;
 }
 
+/**
+ * Where finished text goes. Paste modes paste into the window that was active
+ * when dictation started; they differ only in what the clipboard holds afterwards.
+ */
+export type DeliveryMode =
+  | 'paste_keep_clipboard' // Paste, then restore the clipboard the user had before.
+  | 'paste_leave_text' // Paste and leave the dictated text on the clipboard.
+  | 'copy_only' // Copy to the clipboard without pasting.
+  | 'history_only'; // Leave the clipboard alone; the text is only saved to History.
+
+export const DELIVERY_MODES: readonly DeliveryMode[] = ['paste_keep_clipboard', 'paste_leave_text', 'copy_only', 'history_only'];
+
+export function deliveryPastes(delivery: DeliveryMode): boolean {
+  return delivery === 'paste_keep_clipboard' || delivery === 'paste_leave_text';
+}
+
+function leavesTextOnClipboard(delivery: DeliveryMode | undefined): boolean {
+  return delivery === 'copy_only' || delivery === 'paste_leave_text';
+}
+
+/**
+ * Delivery for a finished dictation. Whether to paste is fixed when the session
+ * starts. The text stays on the clipboard only when both the choice at keydown and
+ * the current choice leave it there, so a change during recording never puts the
+ * transcript on a clipboard either choice meant to keep.
+ */
+export function finalDelivery(atKeydown: DeliveryMode, current: DeliveryMode | undefined, paste: boolean): DeliveryMode {
+  const leaveText = leavesTextOnClipboard(atKeydown) && leavesTextOnClipboard(current);
+  if (paste) return leaveText ? 'paste_leave_text' : 'paste_keep_clipboard';
+  return leaveText ? 'copy_only' : 'history_only';
+}
+
 // Settings (v0 uses hardcoded values, but define the shape)
 export interface Settings {
   hotkey: Hotkey;
   longHotkey: Hotkey;
   holdToTalk: boolean;
-  autoCopy: boolean;
-  autoPaste: boolean;
-  restoreClipboardAfterPaste: boolean;
-  clipboardRestoreDelayMs: number;
-  pasteMethod: 'sendinput' | 'vbscript';
+  delivery: DeliveryMode;
   silenceTimeout: number;
   // Post-processing
   appendPeriod: boolean;
@@ -388,8 +416,6 @@ export interface Settings {
   launchOnBoot: boolean;
   startMinimized: boolean;
   appearance: 'dark' | 'light';
-  // Server management
-  serverAutoStart: boolean; // Auto-start server in production mode
   // Recognition vocabulary hints
   hotwordsEnabled: boolean;
   hotwordsCsl: string;
@@ -520,11 +546,7 @@ export const DEFAULT_SETTINGS: Settings = {
     metaKey: false,
   },
   holdToTalk: true,
-  autoCopy: true,
-  autoPaste: true,
-  restoreClipboardAfterPaste: true,
-  clipboardRestoreDelayMs: 250,
-  pasteMethod: 'sendinput',
+  delivery: 'paste_keep_clipboard',
   silenceTimeout: 15,
   // Post-processing
   appendPeriod: true,
@@ -536,8 +558,6 @@ export const DEFAULT_SETTINGS: Settings = {
   launchOnBoot: false,
   startMinimized: false,
   appearance: 'dark',
-  // Server management
-  serverAutoStart: true,
   // Recognition vocabulary hints
   hotwordsEnabled: false,
   hotwordsCsl: '',

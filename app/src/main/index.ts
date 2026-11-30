@@ -16,7 +16,7 @@ import { createGpuPackManager, PINNED_GPU_PACK_DESCRIPTOR } from './services/gpu
 import { processFinalTranscription } from './services/pipeline.js';
 import { suspendClipboardPaste } from './services/clipboard.js';
 import { isPasteWarmingUp, pasteHelper, type ForegroundSnapshot } from './services/paste-helper.js';
-import { autoPasteEnabled, getSettings, getSetting, onAutoPasteChange } from './services/settings.js';
+import { autoPasteEnabled, deliveryMode, getSettings, getSetting, onAutoPasteChange } from './services/settings.js';
 import { LOCAL_SERVER_URL } from './services/server-api-url.js';
 import type { TextFrameFinal } from '../shared/protocol.js';
 import { GPU_PACK_CTRANSLATE2_BUILD_ID, IPC_CHANNELS } from '../shared/constants.js';
@@ -32,6 +32,7 @@ import type {
   DictationSessionMode,
   AudioCaptureErrorPayload,
 } from '../shared/types.js';
+import { finalDelivery } from '../shared/types.js';
 import { createLogger } from './lib/logger.js';
 import { CaptureSession } from './services/capture-session.js';
 
@@ -201,7 +202,8 @@ async function startRecording(
 ) {
   if (isRecording || isStopping || !overlayWindow || overlayWindow.isDestroyed()) return;
   const dispatchedAt = isPerfTraceEnabled() ? performance.now() : undefined;
-  // The target is bound to the keydown that started this session.
+  // The target and delivery mode are bound to the keydown that started this session.
+  const sessionDelivery = deliveryMode;
   let pasteTarget: Promise<ForegroundSnapshot> | null = null;
   if (source === 'normal' && autoPasteEnabled) {
     pasteTarget = queuedPasteTarget === undefined ? pasteHelper.foreground(keydownTick) : queuedPasteTarget;
@@ -339,9 +341,14 @@ async function startRecording(
       return;
     }
 
+    const finalSettings = () => {
+      const settings = getSettings();
+      const paste = autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled);
+      return { ...settings, delivery: finalDelivery(sessionDelivery, settings.delivery, paste) };
+    };
     const result = await processFinalTranscription(
       frame,
-      { ...getSettings(), autoPaste: autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled) },
+      finalSettings(),
       historyService,
       serviceSessionMode,
       pasteTarget,
@@ -743,15 +750,17 @@ async function startApplication(): Promise<void> {
     }
   });
 
+  // Packaged Eve always starts its speech service. MURMUR_SERVER_AUTOSTART=0 is
+  // for test harnesses that must observe a packaged build without a backend.
   if (!app.isPackaged) {
     log.info('Development mode: detecting existing server');
     await server.detectExisting();
-  } else if (getSetting('serverAutoStart')) {
-    log.info('Production mode: auto-starting server');
-    await server.start();
-  } else {
-    log.info('Production mode: server auto-start disabled, detecting existing');
+  } else if (process.env.MURMUR_SERVER_AUTOSTART === '0') {
+    log.info('Production mode: server start skipped by environment, detecting existing');
     await server.detectExisting();
+  } else {
+    log.info('Production mode: starting server');
+    await server.start();
   }
   log.info('Eve ready');
 

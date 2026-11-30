@@ -1,5 +1,13 @@
 import Store from 'electron-store';
-import { DEFAULT_SETTINGS, type Settings, type Hotkey, type WindowBounds } from '../../shared/types.js';
+import {
+  DEFAULT_SETTINGS,
+  DELIVERY_MODES,
+  deliveryPastes,
+  type DeliveryMode,
+  type Hotkey,
+  type Settings,
+  type WindowBounds,
+} from '../../shared/types.js';
 import { applyLegacySettingsMigration, type MigratableSettingsStore } from './settings-migration.js';
 
 // Separate store for internal app state (not user-facing settings)
@@ -29,14 +37,24 @@ const store = new Store<Settings>({
 // Translate settings saved by earlier builds before anything reads them.
 applyLegacySettingsMigration(store as unknown as MigratableSettingsStore, storedBeforeDefaults);
 
+function storedDelivery(value: unknown): DeliveryMode {
+  return DELIVERY_MODES.includes(value as DeliveryMode) ? value as DeliveryMode : DEFAULT_SETTINGS.delivery;
+}
+
 // Keep the hotkey path independent of settings-file reads before foreground capture.
-export let autoPasteEnabled = store.get('autoPaste');
-store.onDidChange('autoPaste', value => {
-  autoPasteEnabled = value ?? DEFAULT_SETTINGS.autoPaste;
+export let deliveryMode = storedDelivery(store.get('delivery'));
+export let autoPasteEnabled = deliveryPastes(deliveryMode);
+store.onDidChange('delivery', value => {
+  deliveryMode = storedDelivery(value);
+  autoPasteEnabled = deliveryPastes(deliveryMode);
 });
 
+/** Notify when delivery switches between pasting and copy only. */
 export function onAutoPasteChange(callback: (enabled: boolean) => void): void {
-  store.onDidChange('autoPaste', value => callback(value ?? DEFAULT_SETTINGS.autoPaste));
+  store.onDidChange('delivery', (value, previous) => {
+    const enabled = deliveryPastes(storedDelivery(value));
+    if (enabled !== deliveryPastes(storedDelivery(previous))) callback(enabled);
+  });
 }
 
 /**
@@ -68,11 +86,7 @@ export function getSettings(): Settings {
     hotkey,
     longHotkey,
     holdToTalk: store.get('holdToTalk'),
-    autoCopy: store.get('autoCopy'),
-    autoPaste: store.get('autoPaste'),
-    restoreClipboardAfterPaste: store.get('restoreClipboardAfterPaste'),
-    clipboardRestoreDelayMs: store.get('clipboardRestoreDelayMs'),
-    pasteMethod: store.get('pasteMethod'),
+    delivery: storedDelivery(store.get('delivery')),
     silenceTimeout: store.get('silenceTimeout'),
     appendPeriod: store.get('appendPeriod'),
     appendSpace: store.get('appendSpace'),
@@ -81,7 +95,6 @@ export function getSettings(): Settings {
     launchOnBoot: store.get('launchOnBoot'),
     startMinimized: store.get('startMinimized'),
     appearance: store.get('appearance') === 'light' ? 'light' : 'dark',
-    serverAutoStart: store.get('serverAutoStart'),
     hotwordsEnabled: store.get('hotwordsEnabled'),
     hotwordsCsl: store.get('hotwordsCsl'),
   };

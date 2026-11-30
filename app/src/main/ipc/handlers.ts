@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { readFile, writeFile } from 'node:fs/promises';
 import { arch, release } from 'node:os';
 import { IPC_CHANNELS } from '../../shared/constants.js';
-import type { GpuPackState, HistoryFilters, Settings, Hotkey } from '../../shared/types.js';
+import { DEFAULT_SETTINGS, DELIVERY_MODES, type DeliveryMode, type GpuPackState, type HistoryFilters, type Settings, type Hotkey } from '../../shared/types.js';
 import { isHistoryExportRequest, isHistoryFilters } from '../../shared/history-validation.js';
 import { formatHotwordsCsl, parseHotwordsCsl } from '../../shared/hotwords.js';
 import { isInsightsRange } from '../../shared/insights.js';
@@ -116,6 +116,13 @@ export function setupIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.UPDATE_SETTING,
     (_event, key: keyof Settings, value: Settings[keyof Settings]) => {
+      // Removed settings must not reappear in the store.
+      if (!Object.hasOwn(DEFAULT_SETTINGS, key)) {
+        throw new TypeError('Unknown setting');
+      }
+      if (key === 'delivery' && !DELIVERY_MODES.includes(value as DeliveryMode)) {
+        throw new TypeError('Invalid delivery');
+      }
       if (key === 'appearance' && value !== 'dark' && value !== 'light') {
         throw new TypeError('Invalid appearance');
       }

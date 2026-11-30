@@ -13,7 +13,7 @@ export { buildSendInputScriptContent } from './paste-helper-script.js';
 
 const log = createLogger('Clipboard');
 const PASTE_FOCUS_SETTLE_DELAY_MS = 120;
-const MIN_RESTORE_DELAY_MS = 750;
+const RESTORE_DELAY_MS = 750;
 const COPY_READ_TIMEOUT_MS = 1000;
 const RESTORE_READ_TIMEOUT_MS = 1000;
 const PASTE_PROCESS_TIMEOUT_MS = 5000;
@@ -261,7 +261,6 @@ async function runOneShotPaste(args: string[], signal: AbortSignal, perfTraceId?
 export interface PasteTextOptions {
   perfTraceId?: string;
   restoreClipboard: boolean;
-  restoreDelayMs: number;
   targetWindowHandle: number | null;
   snapshotFailure?: ForegroundSnapshotFailure;
   signal?: AbortSignal;
@@ -299,10 +298,7 @@ function activatePasteSequence(
   return sequence;
 }
 
-function schedulePasteRestore(
-  sequence: PasteSequence,
-  restoreDelayMs: number
-): void {
+function schedulePasteRestore(sequence: PasteSequence): void {
   if (activePasteSequence !== sequence || sequence.restoreTimer) return;
 
   const restoreTimer = setTimeout(() => {
@@ -316,7 +312,7 @@ function schedulePasteRestore(
       log.error('Failed to restore clipboard');
       discardPasteSequence(sequence);
     });
-  }, Math.max(MIN_RESTORE_DELAY_MS, restoreDelayMs));
+  }, RESTORE_DELAY_MS);
   sequence.restoreTimer = restoreTimer;
 }
 
@@ -522,7 +518,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       return { kind: 'failed', clipboardWrite, dispatch: dispatchAttempted ? 'uncertain' : 'not_attempted' };
     } finally {
       if (sequence && activePasteSequence === sequence) {
-        schedulePasteRestore(sequence, options.restoreDelayMs);
+        schedulePasteRestore(sequence);
       }
     }
   });

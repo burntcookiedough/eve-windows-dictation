@@ -102,7 +102,9 @@ export async function observeHistory(session, phase, expected, expectedVersion) 
   assert.equal(await session.evaluate('window.murmurMain.getAppVersion()'), expectedVersion,
     'Installed app version did not match the verified release');
   const settings = await session.evaluate('window.murmurMain.getSettings()');
-  assert.equal(settings.serverAutoStart, false, 'Server auto-start must stay disabled');
+  // Builds that still read serverAutoStart must have it off; newer builds ignore it and
+  // are kept stopped by MURMUR_SERVER_AUTOSTART=0. The backend check below covers both.
+  assert.notEqual(settings.serverAutoStart, true, 'Server auto-start must stay disabled');
   assert.equal(settings.startMinimized, false);
   // Backend detection runs after the overlay loads. Quitting during idle can abort startup.
   await waitFor(() => session.evaluate('window.murmurMain.getServerStatus()'), server => {

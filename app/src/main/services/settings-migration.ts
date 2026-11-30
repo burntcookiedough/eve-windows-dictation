@@ -1,4 +1,4 @@
-import type { Settings } from '../../shared/types.js';
+import type { DeliveryMode, Settings } from '../../shared/types.js';
 
 /** The stored settings a migration reads and writes. */
 export interface MigratableSettingsStore {
@@ -10,6 +10,8 @@ export interface MigratableSettingsStore {
  * Records, for each legacy group, the legacy values the current settings were
  * last derived from. Legacy keys stay on disk so a rollback keeps working; the
  * snapshot keeps a later re-upgrade from overwriting choices made since.
+ * Unread keys (pasteMethod, clipboardRestoreDelayMs, serverAutoStart) also stay
+ * for the rollback; nothing in this build reads them.
  */
 export const LEGACY_SNAPSHOT_KEY = 'legacySettingsSnapshot';
 
@@ -26,6 +28,13 @@ interface LegacyGroup {
 // These three modes ran identical code: sentence case plus a final period.
 const FINAL_PERIOD_MODES = new Set<unknown>(['clean_prompt', 'codex_prompt', 'message_rewrite']);
 
+function legacyDelivery({ autoCopy, autoPaste, restoreClipboardAfterPaste }: StoredValues): DeliveryMode {
+  if (autoPaste !== true) return autoCopy === true ? 'copy_only' : 'history_only';
+  // Restore was inert while auto-copy was on; keeping it selected meant the
+  // user wanted the clipboard back, which is now what the default does.
+  return restoreClipboardAfterPaste === true ? 'paste_keep_clipboard' : 'paste_leave_text';
+}
+
 const LEGACY_GROUPS: Readonly<Record<string, LegacyGroup>> = {
   dictationMode: {
     defaults: { dictationMode: 'clean_prompt' },
@@ -35,6 +44,11 @@ const LEGACY_GROUPS: Readonly<Record<string, LegacyGroup>> = {
       ...(FINAL_PERIOD_MODES.has(dictationMode) ? { appendPeriod: true } : {}),
       spokenLineBreaks: dictationMode === 'command',
     }),
+  },
+  delivery: {
+    defaults: { autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true },
+    currentKey: 'delivery',
+    migrate: (legacy) => ({ delivery: legacyDelivery(legacy) }),
   },
 };
 

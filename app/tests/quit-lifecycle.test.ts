@@ -211,6 +211,7 @@ test('an accepted final still reaches the History pipeline if the overlay has cl
     },
     perfTraceManager: { server: () => {}, completeTrace: () => {} }, serviceTraceId: undefined,
     getSettings: () => ({}), autoPaste: false, pasteTarget: null, historyService: history,
+    sessionDelivery: 'copy_only', finalDelivery: () => 'history_only',
     processFinalTranscription: async (received: unknown, _settings: unknown, store: unknown) => {
       calls.push(received, store);
       return { delivery: { kind: 'saved' } };

@@ -560,6 +560,9 @@ function Launch-AppWithCdp {
         '--remote-debugging-address=127.0.0.1'
     )
 
+    # Current builds always start their speech service; this keeps the gate backend-free.
+    # Earlier builds ignore it and read the pre-seeded serverAutoStart instead.
+    $env:MURMUR_SERVER_AUTOSTART = '0'
     $proc = Start-Process -FilePath $exePath -ArgumentList $arguments -WorkingDirectory $InstallDir -WindowStyle Hidden -PassThru
     # Retain the original OS handle so exit status remains available after PID removal/reuse.
     if ($proc) { $null = $proc.Handle }

@@ -44,17 +44,18 @@ describe('Gate 5 information architecture', () => {
     expect(settingsView).toContain('label="Server"');
     expect(settingsView).toContain('title="Diagnostics"');
     expect(settingsView).toContain('data-server-diagnostics');
-    expect(settingsView).toContain('<ServerView embedded showAutoStart={false} />');
+    expect(settingsView).toContain('<ServerView embedded />');
 
     for (const operation of [
       'startServer',
       'stopServer',
       'restartServer',
       'getServerLogs',
-      'updateSetting',
     ]) {
       expect(serverView).toContain(`window.murmurMain.${operation}`);
     }
     expect(serverView).toContain('serverStatusState');
+    // Packaged Eve always starts its speech service, so Settings offers no switch for it.
+    expect(serverView).not.toContain('updateSetting');
   });
 });

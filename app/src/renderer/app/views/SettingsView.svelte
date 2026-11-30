@@ -29,7 +29,7 @@
     shouldRefreshCommittedSettings,
   } from '../engine-settings-transaction';
   import { toast } from '$lib/toast.svelte';
-  import { DEFAULT_SETTINGS, type Settings, type Hotkey, type EngineStatus, type GpuPackState, type ModelCatalogItem, type ServerSetting, type ServerSettingOption } from '$shared/types';
+  import { DEFAULT_SETTINGS, type DeliveryMode, type Settings, type Hotkey, type EngineStatus, type GpuPackState, type ModelCatalogItem, type ServerSetting, type ServerSettingOption } from '$shared/types';
   import { HOTWORDS_WARNING_THRESHOLD, formatHotwordsCsl, parseHotwordsCsl } from '$shared/hotwords';
 
   const TEXT_OPTIONS = [
@@ -37,10 +37,12 @@
     { key: 'spokenLineBreaks', label: 'line breaks', ariaLabel: 'Spoken line breaks' },
     { key: 'appendSpace', label: 'space', ariaLabel: 'Add trailing space' },
   ] satisfies readonly { key: 'appendPeriod' | 'spokenLineBreaks' | 'appendSpace'; label: string; ariaLabel: string }[];
-  const PASTE_METHOD_OPTIONS: EveDropdownOption[] = [
-    { value: 'sendinput', label: 'SendInput' },
-    { value: 'vbscript', label: 'VBScript (legacy setting)' },
-  ];
+  const DELIVERY_OPTIONS = [
+    { value: 'paste_keep_clipboard', label: 'Paste and keep my clipboard' },
+    { value: 'paste_leave_text', label: 'Paste and leave text on clipboard' },
+    { value: 'copy_only', label: 'Copy only' },
+    { value: 'history_only', label: "Don't copy (History only)" },
+  ] satisfies { value: DeliveryMode; label: string }[];
   const WHISPER_LANGUAGE_AUTO_VALUE = '__whisper_language_auto__';
   const whisperLanguageNames = new Intl.DisplayNames(undefined, { type: 'language' });
   const ACTIVATION_OPTIONS = [
@@ -924,12 +926,13 @@
             {/each}
           </div>
         </SettingsRow>
-        <SettingsRow label="Afterwards" description="Restore applies after a paste only when auto-copy is off.">
-          <div class="settings-segments" role="group" aria-label="After dictation actions">
-            <button type="button" class="settings-segment" class:selected={settings.autoCopy} aria-pressed={settings.autoCopy} onclick={() => updateSetting('autoCopy', !settings.autoCopy)}>copy</button>
-            <button type="button" class="settings-segment" class:selected={settings.autoPaste} aria-pressed={settings.autoPaste} onclick={() => updateSetting('autoPaste', !settings.autoPaste)}>paste</button>
-            <button type="button" class="settings-segment" class:selected={settings.restoreClipboardAfterPaste} aria-pressed={settings.restoreClipboardAfterPaste} onclick={() => updateSetting('restoreClipboardAfterPaste', !settings.restoreClipboardAfterPaste)}>restore</button>
-          </div>
+        <SettingsRow label="Delivery" description="Choose what happens to finished text and your clipboard.">
+          <EveDropdown
+            label="Delivery"
+            value={settings.delivery}
+            options={DELIVERY_OPTIONS}
+            onchange={(value) => updateSetting('delivery', value as DeliveryMode)}
+          />
         </SettingsRow>
         <SettingsRow label="Vocabulary" description="Edit custom recognition terms, or import and export them.">
           <button type="button" class="settings-link settings-value-link" onclick={openVocabularySheet}>
@@ -974,16 +977,6 @@
               <p class="settings-note">Loading engine settings…</p>
             {:else}
               <div id="compatibility-controls" data-compatibility-controls>
-                {#if serverSettings.whisper_model}
-                  <SettingsRow label={serverSettings.whisper_model.label} description="Raw compatibility model selection.">
-                    <EveDropdown
-                      label={serverSettings.whisper_model.label}
-                      value={String(getSettingValue('whisper_model') ?? serverSettings.whisper_model.value)}
-                      options={toDropdownOptions(getOptions('whisper_model'))}
-                      onchange={(value) => updateEngineSetting('whisper_model', value)}
-                    />
-                  </SettingsRow>
-                {/if}
                 {#if serverSettings.whisper_device && isVisible(serverSettings.whisper_device)}
                   <SettingsRow label="Device" description="Hardware device used for speech inference.">
                     <EveDropdown
@@ -1052,18 +1045,6 @@
                 </div>
               {/if}
             {/if}
-
-            <SettingsRow label="Paste method" description="Both options use guarded SendInput to verify clipboard ownership and the target window.">
-              <EveDropdown
-                label="Paste method"
-                value={settings.pasteMethod}
-                options={PASTE_METHOD_OPTIONS}
-                onchange={(value) => updateSetting('pasteMethod', value as Settings['pasteMethod'])}
-              />
-            </SettingsRow>
-            <SettingsRow label="Auto-start server" description="Automatically start the built-in speech server when Eve launches.">
-              <Toggle enabled={settings.serverAutoStart} onchange={(value) => updateSetting('serverAutoStart', value)} label="Auto-start server" />
-            </SettingsRow>
 
             <div data-gpu-pack-card class="settings-gpu-support">
               <div class="settings-gpu-heading">
@@ -1196,7 +1177,7 @@
               open={serverDiagnosticsNeedAttention}
             >
               <div data-server-diagnostics class="settings-diagnostics">
-                <ServerView embedded showAutoStart={false} />
+                <ServerView embedded />
               </div>
             </SettingsGroup>
           </div>
