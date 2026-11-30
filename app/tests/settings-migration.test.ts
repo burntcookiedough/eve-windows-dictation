@@ -115,6 +115,7 @@ describe('legacy settings migration', () => {
   test.each([
     ['missing', undefined],
     ['corrupted', 'not a snapshot'],
+    ['malformed group', { dictationMode: {} }],
   ])('a %s snapshot does not clobber values already migrated', (_label, snapshot) => {
     const target = memoryStore({ dictationMode: 'clean_prompt', appendPeriod: false, spokenLineBreaks: true });
     if (snapshot !== undefined) target.store[LEGACY_SNAPSHOT_KEY] = snapshot;
