@@ -182,6 +182,7 @@ describe('TranscriptionService protocol readiness', () => {
   test.each([
     ['pasted', 'success'],
     ['copied_not_pasted', 'notice'],
+    ['saved_not_pasted', 'notice'],
     ['failed', 'error'],
     ['rejected', 'error'],
   ] as const)('publishes the %s pill outcome and closes the session only after delivery settles', async (outcome, state) => {

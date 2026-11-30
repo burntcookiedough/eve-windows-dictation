@@ -14,6 +14,7 @@ import { HistoryService } from './services/history.js';
 import { ServerManager } from './services/server-manager.js';
 import { createGpuPackManager, PINNED_GPU_PACK_DESCRIPTOR } from './services/gpu-pack-manager.js';
 import { processFinalTranscription } from './services/pipeline.js';
+import { recordingDelivery } from './services/delivery-status.js';
 import { suspendClipboardPaste } from './services/clipboard.js';
 import { isPasteWarmingUp, pasteHelper, type ForegroundSnapshot } from './services/paste-helper.js';
 import { autoPasteEnabled, deliveryMode, getReleaseCheckState, getSettings, getSetting, onAutoPasteChange, setReleaseCheckState } from './services/settings.js';
@@ -53,6 +54,9 @@ let recordingSessionMode: DictationSessionMode = 'quick';
 let isStopping = false;
 let quitCleanupStarted = false;
 let startLongAfterStop: { hotkeyAt: number | undefined; pasteTarget: Promise<ForegroundSnapshot> | null } | null = null;
+// The window that was foreground when each session stopped. A late paste may
+// bring its keydown window back only while the user is still there.
+const stopForegrounds = new WeakMap<object, Promise<number | null>>();
 let currentRecordingState: RecordingStatePayload = { state: 'idle', isRecording: false, mode: 'quick' };
 let currentConnectionState: ConnectionStatePayload = { status: 'disconnected' };
 let latestTranscription: TranscriptionPayload | null = null;
@@ -319,6 +323,7 @@ async function startRecording(
 
   // Set up transcription callbacks
   service.onFinal(async (frame: TextFrameFinal, receivedAt?: number) => {
+    const finalReceivedAtUnixMs = Date.now() - (receivedAt === undefined ? 0 : performance.now() - receivedAt);
     if (transcriptionService !== service || recordingTerminalOverride) return 'failed';
     if (serviceCapture && !serviceCapture.canCommit) {
       log.warn('Server finalized before capture drained; available text is incomplete.');
@@ -355,6 +360,9 @@ async function startRecording(
       pasteTarget,
       serviceTraceId,
       {
+        // A server-side stop (for example the silence timeout) is sampled now.
+        stopForeground: pasteTarget ? (stopForegrounds.get(service) ?? pasteHelper.currentForeground()) : null,
+        finalReceivedAtUnixMs,
         onHistorySaved: entry => {
           if (transcriptionService === service && mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send(IPC_CHANNELS.HISTORY_NEW_ENTRY, entry);
@@ -364,15 +372,7 @@ async function startRecording(
     );
 
     perfTraceManager.completeTrace(serviceTraceId);
-    const { delivery } = result;
-    if (delivery.kind === 'skipped_unsafe') {
-      if (delivery.copied) return result.historyFailed ? 'history_failed' : 'copied_not_pasted';
-      if (!result.entryWithGroup) return 'failed';
-      return delivery.reason === 'foreground_changed' || delivery.reason === 'clipboard_sequence_unavailable'
-        ? 'saved' : 'paste_skipped';
-    }
-    if (delivery.kind !== 'failed' && result.historyFailed) return 'history_failed';
-    return delivery.kind;
+    return recordingDelivery(result);
   });
 
   service.onClose(() => {
@@ -452,6 +452,7 @@ async function stopRecording() {
   isStopping = true;
   const service = transcriptionService;
   const capture = captureSession;
+  if (service) stopForegrounds.set(service, pasteHelper.currentForeground());
 
   // Tell overlay to stop audio capture
   sendOverlayRecordingState({ state: 'processing', isRecording: true, mode: recordingSessionMode });

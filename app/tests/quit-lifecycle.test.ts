@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { recordingDelivery } from '../src/main/services/delivery-status.js';
 
 function probe() {
   // Exercise the actual listener, with only Electron and the clock controlled.
@@ -211,7 +212,7 @@ test('an accepted final still reaches the History pipeline if the overlay has cl
     },
     perfTraceManager: { server: () => {}, completeTrace: () => {} }, serviceTraceId: undefined,
     getSettings: () => ({}), autoPaste: false, pasteTarget: null, historyService: history,
-    sessionDelivery: 'copy_only', finalDelivery: () => 'history_only',
+    sessionDelivery: 'copy_only', finalDelivery: () => 'history_only', recordingDelivery,
     processFinalTranscription: async (received: unknown, _settings: unknown, store: unknown) => {
       calls.push(received, store);
       return { delivery: { kind: 'saved' } };

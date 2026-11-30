@@ -73,6 +73,14 @@ public class NativePaste {
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
 
+  // Bring the keydown window back only soon after the final, and only while
+  // the window that was foreground at stop still is: once the user has moved
+  // on, activating it would steal their focus.
+  private static bool MayActivate(long activationDeadlineUnixMs, long stopForegroundHandle) {
+    return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < activationDeadlineUnixMs
+      && stopForegroundHandle != 0 && GetForegroundWindow() == new IntPtr(stopForegroundHandle);
+  }
+
   private static bool WaitForForeground(IntPtr target) {
     int waitedMs = 0;
     while (GetForegroundWindow() != target && waitedMs < FOREGROUND_WAIT_MS) {
@@ -82,7 +90,8 @@ public class NativePaste {
     return GetForegroundWindow() == target;
   }
 
-  public static int Paste(long targetWindowHandle, uint expectedClipboardSequence, long deadlineUnixMs) {
+  public static int Paste(long targetWindowHandle, uint expectedClipboardSequence, long deadlineUnixMs,
+      long activationDeadlineUnixMs, long stopForegroundHandle) {
     if (targetWindowHandle != 0) {
       IntPtr target = new IntPtr(targetWindowHandle);
       if (IsWindow(target)) {
@@ -93,9 +102,17 @@ public class NativePaste {
           if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
             return ${PasteAbortCode.ClipboardChanged};
           }
+          if (!MayActivate(activationDeadlineUnixMs, stopForegroundHandle)) {
+            return ${PasteAbortCode.ForegroundChanged};
+          }
           if (IsIconic(target)) {
             ShowWindow(target, SW_RESTORE);
             System.Threading.Thread.Sleep(80);
+            // The user can move on during the restore. SW_RESTORE may already
+            // have brought the target forward, which needs no new activation.
+            if (GetForegroundWindow() != target && !MayActivate(activationDeadlineUnixMs, stopForegroundHandle)) {
+              return ${PasteAbortCode.ForegroundChanged};
+            }
           }
           bool activationRequested = SetForegroundWindow(target);
           if (!activationRequested && GetForegroundWindow() != target) {
@@ -140,13 +157,15 @@ export function buildSendInputScriptContent(): string {
 param(
   [Parameter(Mandatory=$true)][long]$TargetWindowHandle,
   [Parameter(Mandatory=$true)][uint32]$ClipboardSequence,
-  [Parameter(Mandatory=$true)][long]$DeadlineUnixMs
+  [Parameter(Mandatory=$true)][long]$DeadlineUnixMs,
+  [Parameter(Mandatory=$true)][long]$ActivationDeadlineUnixMs,
+  [Parameter(Mandatory=$true)][long]$StopForegroundHandle
 )
 
 $ErrorActionPreference = 'Stop'
 ${ADD_NATIVE_PASTE_TYPE}
 if ($TargetWindowHandle -le 0) { throw 'Invalid paste target window handle.' }
-exit ([NativePaste]::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs))
+exit ([NativePaste]::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs, $ActivationDeadlineUnixMs, $StopForegroundHandle))
 `.trimStart();
 }
 
@@ -161,6 +180,12 @@ ${ADD_NATIVE_PASTE_TYPE}
   [Console]::Error.WriteLine('EVE_HELPER_ADD_TYPE_FAILED')
   exit 1
 }
+
+# Run the sequence reply path once before Ready so the first request is warm.
+try {
+  $warm = ConvertFrom-Json -InputObject '{"id":0,"type":"sequence"}'
+  $null = ConvertTo-Json -InputObject @{ id = [long]$warm.id; type = $warm.type; sequence = [NativePaste]::GetClipboardSequenceNumber() } -Compress
+} catch {}
 
 $prepared = @{}
 while ($null -ne ($line = [Console]::ReadLine())) {
@@ -179,7 +204,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     'paste' {
       $target = [long]$request.targetWindowHandle
       if ($target -le 0) { throw 'Invalid paste target window handle.' }
-      $prepared[$id] = @{ target = $target; sequence = [uint32]$request.clipboardSequence; deadline = [long]$request.deadlineUnixMs }
+      $prepared[$id] = @{
+        target = $target; sequence = [uint32]$request.clipboardSequence; deadline = [long]$request.deadlineUnixMs
+        activationDeadline = [long]$request.activationDeadlineUnixMs; stopForeground = [long]$request.stopForegroundHandle
+      }
       $reply.type = 'prepared'
     }
     'commit' {
@@ -187,7 +215,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
       $paste = $prepared[$id]
       $prepared.Remove($id)
       try {
-        $code = [NativePaste]::Paste($paste.target, $paste.sequence, $paste.deadline)
+        $code = [NativePaste]::Paste($paste.target, $paste.sequence, $paste.deadline, $paste.activationDeadline, $paste.stopForeground)
         if ($code -eq 0) {
           $reply.type = 'pasted'
         } else {
@@ -280,6 +308,10 @@ public static class ForegroundTracker {
   private static int syncObjectId;
   private static int syncChildId;
   private static bool syncCompleted;
+
+  // The window that is foreground now. Eve samples it at stop, so a late paste
+  // can tell whether the user has moved on. It never selects a paste target.
+  public static long Current() { return GetForegroundWindow().ToInt64(); }
 
   // Read-only views for diagnostics and the native ordering tests.
   public static long TrackerWindow { get { lock (Gate) { return trackerWindow.ToInt64(); } } }
@@ -433,11 +465,12 @@ try {
   exit 1
 }
 
-while ($null -ne ($line = [Console]::ReadLine())) {
+function Get-SnapshotReply($line) {
   $request = ConvertFrom-Json -InputObject $line
   $reply = @{ id = [long]$request.id; type = $request.type }
   switch ($request.type) {
     'ready' {}
+    'current' { $reply.handle = [ForegroundTracker]::Current() }
     'foreground' {
       $remaining = [long]$request.deadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
       if ($remaining -le 0) {
@@ -456,7 +489,18 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     }
     default { throw 'Unknown foreground snapshot request.' }
   }
-  [Console]::WriteLine((ConvertTo-Json -InputObject $reply -Compress))
+  ConvertTo-Json -InputObject $reply -Compress
+}
+
+# Run one capture through the request path before Ready so the first hotkey is
+# warm. Tick 0 names no recent keydown, and the reply is discarded either way.
+try {
+  $deadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 250
+  $null = Get-SnapshotReply ('{"id":0,"type":"foreground","keydownTick":0,"deadlineUnixMs":' + $deadline + '}')
+} catch {}
+
+while ($null -ne ($line = [Console]::ReadLine())) {
+  [Console]::WriteLine((Get-SnapshotReply $line))
 }
 `.trim();
 }
