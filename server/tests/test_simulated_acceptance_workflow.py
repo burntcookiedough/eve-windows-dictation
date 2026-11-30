@@ -60,6 +60,23 @@ def test_matrix_restores_archive_cache_seeded_by_source_manifest_digest():
     assert "github.event_name == 'pull_request'" in acceptance["if"]
 
 
+def test_trunk_push_warms_smoke_corpus_cache_key_and_verifies_digest():
+    seed = workflow()["jobs"]["corpus"]
+    hash_step = next(step for step in seed["steps"] if step.get("id") == "corpus-key")
+    assert '"smoke_key=$env:RUNNER_OS-eve-corpus-true-$digest" >> $env:GITHUB_OUTPUT' in hash_step["run"]
+    smoke_lookup = next(step for step in seed["steps"] if step.get("id") == "smoke-corpus-cache")
+    assert smoke_lookup["if"] == "github.event_name == 'push'"
+    assert smoke_lookup["with"]["key"] == "${{ steps.corpus-key.outputs.smoke_key }}"
+    assert smoke_lookup["with"]["lookup-only"] == "true"
+    prep_smoke = next(step for step in seed["steps"] if step.get("name") == "Prepare smoke corpus archives")
+    assert prep_smoke["if"] == "github.event_name == 'push' && steps.smoke-corpus-cache.outputs.cache-hit != 'true'"
+    assert "--download-only --config close-quiet --smoke" in prep_smoke["run"]
+    save_smoke = next(step for step in seed["steps"] if step.get("name") == "Save verified smoke corpus archives")
+    assert save_smoke["if"] == "github.event_name == 'push' && steps.smoke-corpus-cache.outputs.cache-hit != 'true'"
+    assert save_smoke["with"]["key"] == "${{ steps.corpus-key.outputs.smoke_key }}"
+    assert save_smoke["with"]["path"] == "${{ runner.temp }}/eve-corpus-archives"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="PowerShell release verification runs on Windows")
 def test_published_candidate_rejects_bad_manifest_before_extracting(tmp_path):
     script = r"""

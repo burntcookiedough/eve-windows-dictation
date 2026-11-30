@@ -65,6 +65,7 @@ jobs:
         run: |
           $digest = (Get-FileHash -LiteralPath scripts/sim_acceptance/sources.json -Algorithm SHA256).Hash.ToLowerInvariant()
           "key=$env:RUNNER_OS-eve-corpus-$env:SMOKE_ONLY-$digest" >> $env:GITHUB_OUTPUT
+          "smoke_key=$env:RUNNER_OS-eve-corpus-true-$digest" >> $env:GITHUB_OUTPUT
 
       - name: Restore corpus archives
         id: corpus-cache
@@ -73,8 +74,17 @@ jobs:
           path: ${{ runner.temp }}/eve-corpus-archives
           key: ${{ steps.corpus-key.outputs.key }}
 
+      - name: Check smoke corpus cache
+        id: smoke-corpus-cache
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/eve-corpus-archives
+          key: ${{ steps.corpus-key.outputs.smoke_key }}
+          lookup-only: true
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        if: steps.corpus-cache.outputs.cache-hit != 'true'
+        if: steps.corpus-cache.outputs.cache-hit != 'true' || (github.event_name == 'push' && steps.smoke-corpus-cache.outputs.cache-hit != 'true')
         with:
           python-version: '3.11'
 
@@ -96,6 +106,28 @@ jobs:
         with:
           path: ${{ runner.temp }}/eve-corpus-archives
           key: ${{ steps.corpus-cache.outputs.cache-primary-key }}
+
+      - name: Prepare smoke corpus archives
+        if: github.event_name == 'push' && steps.smoke-corpus-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          CORPUS_ARCHIVES: ${{ runner.temp }}/eve-corpus-archives
+        run: |
+          if (Test-Path -LiteralPath $env:CORPUS_ARCHIVES) {
+            Get-ChildItem -LiteralPath $env:CORPUS_ARCHIVES -File | Where-Object { $_.Name -ne 'test-clean.tar.gz' } | Remove-Item -Force
+          }
+          if ('${{ steps.corpus-cache.outputs.cache-hit }}' -eq 'true') {
+            python -m pip install --disable-pip-version-check -r scripts/sim_acceptance/requirements.txt
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python scripts/sim_acceptance/prepare_corpus.py --root $env:CORPUS_ARCHIVES --download-only --config close-quiet --smoke
+
+      - name: Save verified smoke corpus archives
+        if: github.event_name == 'push' && steps.smoke-corpus-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/eve-corpus-archives
+          key: ${{ steps.corpus-key.outputs.smoke_key }}
 
   acceptance:
     name: Simulated CPU (${{ matrix.config }})
