@@ -1,6 +1,6 @@
 # [Historical] Eve v0.8.2-alpha.6 candidate evidence
 
-> **Historical candidate evidence**: This document records local preflight and candidate verification evidence for the v0.8.2-alpha.6 milestone. Eve v0.8.2-alpha.8 is now published. Retained as frozen measurement evidence; see the current [documentation index](../README.md) and [roadmap](../project/roadmap.md).
+> **Historical candidate evidence**: This document records local preflight and candidate verification evidence for the v0.8.2-alpha.6 milestone. It is superseded by later pre-releases and retained as frozen measurement evidence; see the current [documentation index](../../README.md) and [roadmap](../../project/roadmap.md).
 
 Status: local preparation, not a published release. The candidate branch depends on PRs #87 and #88. This record distinguishes the local package preflight from the final exact-head release candidate.
 
@@ -22,7 +22,7 @@ The packaged Python runtime transcribed the repository's 47.33-second test WAV u
 
 Earlier preflight runs passed 294 server tests and, on one captured repeat, 312 app tests. Other local app runs failed rendered Electron fixtures; those runs are not a claim that the complete local app suite passes today.
 
-The optional GPU-pack preflight used a later unpacked Eve package built from a working tree based on `3e7a44e` with the production descriptor change subsequently committed at `dda2b9d`. Its public Settings download, restart, CUDA transcription, and no-pack CPU fallback passed in isolated profiles. That unpacked package was not installed through NSIS or rebuilt from the exact `dda2b9d` commit. See [GPU-pack provenance](eve-gpu-pack-provenance.md).
+The optional GPU-pack preflight used a later unpacked Eve package built from a working tree based on `3e7a44e` with the production descriptor change subsequently committed at `dda2b9d`. Its public Settings download, restart, CUDA transcription, and no-pack CPU fallback passed in isolated profiles. That unpacked package was not installed through NSIS or rebuilt from the exact `dda2b9d` commit. See [GPU-pack provenance](../../architecture/eve-gpu-pack-provenance.md).
 
 ## October 2 review evidence
 

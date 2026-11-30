@@ -164,6 +164,8 @@ Before a release-authorized package attempt, verify:
 4. The generated third-party notice inventory matches the prepared closure.
 5. Model downloads, CPU dictation, optional GPU inference, CUDA diagnostics, model
    replacement, and Quick/Long Dictation are covered by the lean-runtime release plan.
+6. Draft release notes following the [release notes format and template](releases/README.md)
+   so plain-language `What's new` bullets stay separate from `Verification` evidence.
 
 Packaging, signing, tagging, uploading, and publication remain separately authorized
 release actions. This document does not authorize any of them.

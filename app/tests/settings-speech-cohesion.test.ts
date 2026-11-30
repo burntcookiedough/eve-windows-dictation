@@ -80,6 +80,7 @@ describe('Settings engine and speech controls', () => {
     expect(settings).toContain('title="Advanced"');
     expect(settings).toContain('summary={advancedSettingsSummary}');
     expect(settings).toContain('open={advancedSettingsNeedAttention}');
+    expect(settings).toContain('open={troubleshootingNeedsAttention}');
     expect(settings).toContain('id="compatibility-controls"');
     expect(settings).not.toContain("updateEngineSetting('whisper_model'");
     expect(settings).toContain("'whisper_device'");

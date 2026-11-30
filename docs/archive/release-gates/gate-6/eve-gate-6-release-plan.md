@@ -1,4 +1,6 @@
-# Eve Gate 6 release plan
+# [Historical] Eve Gate 6 release plan
+
+> **Historical release plan**: Gate 6 is completed and Eve v0.7.0 is public. Retained for historical provenance; see the [documentation index](../../../README.md).
 
 - Status: Gate 6 completed; Eve v0.7.0 is public. Historical Gate 6 evidence remains unchanged.
 - Repository: `burntcookiedough/eve-windows-dictation`

@@ -90,9 +90,6 @@ function buildHistoryQuery(filters?: HistoryFilters): HistoryQuery {
     conditions.push('confidence >= @minConfidence');
     params.minConfidence = filters.minConfidence;
   }
-  if (filters?.editedOnly) {
-    conditions.push('editedAt IS NOT NULL');
-  }
 
   return {
     whereClause: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '',

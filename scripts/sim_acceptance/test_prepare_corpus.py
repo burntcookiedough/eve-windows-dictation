@@ -90,3 +90,51 @@ class CorpusDownloadTests(unittest.TestCase):
                 with patch.object(prepare_corpus.subprocess, "run", side_effect=simulated_download) as download:
                     self.assertEqual(prepare_corpus.source_file(root, pin).read_bytes(), correct)
                 self.assertEqual(download.call_count, 2)
+
+    def test_mirror_fallback_recovers_when_primary_url_fails_and_verifies_digest(self):
+        correct = b"verified mirror archive"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pin = {
+                "filename": "fixture.tar.gz",
+                "url": "https://primary.invalid/fixture.tar.gz",
+                "mirrors": ["https://mirror.invalid/fixture.tar.gz"],
+                "sha256": hashlib.sha256(correct).hexdigest(),
+            }
+            seen_urls = []
+
+            def download(args, **kwargs):
+                url = args[-1]
+                seen_urls.append(url)
+                partial = Path(args[args.index("--output") + 1])
+                if url == pin["url"]:
+                    partial.write_bytes(b"partial timeout bytes")
+                    return subprocess.CompletedProcess(args, 28, stdout="000")
+                partial.write_bytes(correct)
+                return subprocess.CompletedProcess(args, 0, stdout="200")
+
+            with patch.object(prepare_corpus.subprocess, "run", side_effect=download):
+                archive = prepare_corpus.source_file(root, pin)
+            self.assertEqual(archive.read_bytes(), correct)
+            self.assertEqual(seen_urls, [pin["url"], pin["url"], pin["mirrors"][0]])
+
+    def test_mirror_fallback_rejects_wrong_digest_from_all_urls(self):
+        correct = b"verified mirror archive"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pin = {
+                "filename": "fixture.tar.gz",
+                "url": "https://primary.invalid/fixture.tar.gz",
+                "mirrors": ["https://mirror.invalid/fixture.tar.gz"],
+                "sha256": hashlib.sha256(correct).hexdigest(),
+            }
+
+            def download(args, **kwargs):
+                partial = Path(args[args.index("--output") + 1])
+                partial.write_bytes(b"tampered bytes")
+                return subprocess.CompletedProcess(args, 0, stdout="200")
+
+            with patch.object(prepare_corpus.subprocess, "run", side_effect=download):
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    prepare_corpus.source_file(root, pin)
+            self.assertFalse((root / pin["filename"]).exists())

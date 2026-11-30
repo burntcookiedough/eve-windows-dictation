@@ -8,7 +8,6 @@ const HISTORY_FILTER_KEYS = new Set([
   'minDuration',
   'maxDuration',
   'minConfidence',
-  'editedOnly',
 ]);
 
 const NUMERIC_HISTORY_FILTER_KEYS = [
@@ -29,7 +28,6 @@ export function isHistoryFilters(value: unknown): value is HistoryFilters | unde
   if (Object.keys(filters).some((key) => !HISTORY_FILTER_KEYS.has(key))) return false;
   if (filters.sessionMode !== undefined && filters.sessionMode !== 'quick' && filters.sessionMode !== 'long') return false;
   if (filters.text !== undefined && typeof filters.text !== 'string') return false;
-  if (filters.editedOnly !== undefined && typeof filters.editedOnly !== 'boolean') return false;
 
   return NUMERIC_HISTORY_FILTER_KEYS.every((key) => {
     const candidate = filters[key];
