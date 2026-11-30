@@ -441,12 +441,14 @@ sequence of 0 is valid, because Windows reports 0 until the session's first
 clipboard write. The sequence read after Eve's write must be nonzero. That read
 waits up to 1.5 seconds and gives up 1.5 seconds before the delivery deadline,
 without a retry. If it is unavailable, Eve skips the paste. When restoration is
-enabled, Eve then restores the baseline and reports that the paste was skipped.
+enabled, Eve then schedules a restore of the baseline, which the content checks
+below can still prevent, and reports that the paste was skipped.
 Otherwise it reports a copy when read-back confirms the dictation.
 
 A successful dictation write can still be restored after cancellation or
-foreground refusal. The delayed restore retries its sequence read once within
-its 1-second read window, then reads the clipboard content. It requires
+foreground refusal. When the post-write sequence was known, the delayed restore
+reads the sequence again, retrying once within its 1-second read window if that
+read is unavailable, and then reads the clipboard content. It requires
 matching text, formats, and payload hashes, and a matching sequence when one
 can be read. If the sequence stays unknown, the content signature is the only
 guard. It can replace a user copy only when that copy is identical to the
