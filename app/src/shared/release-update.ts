@@ -19,6 +19,8 @@ export interface ReleaseUpdateNotice {
 const CORE_PART_RE = /^(0|[1-9]\d*)$/;
 const PRERELEASE_ID_RE = /^(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)$/;
 const BUILD_METADATA_RE = /^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/;
+const SAFE_RELEASE_TAG_PATH_RE =
+  /^\/burntcookiedough\/eve-windows-dictation\/releases\/tag\/[^/]+$/;
 
 function parseVersionParts(raw: string): { parsed: SemverVersion; normalized: string } | null {
   const trimmed = raw.trim();
@@ -125,28 +127,31 @@ export function compareSemver(a: string, b: string): number | null {
   return compareParsedSemver(parsedA, parsedB);
 }
 
-export function isSafeHttpsUrl(rawUrl: unknown): rawUrl is string {
+export function isSafeReleasePageUrl(rawUrl: unknown): rawUrl is string {
   if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 2048) {
     return false;
   }
   try {
     const parsed = new URL(rawUrl);
-    return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '';
-  } catch {
-    return false;
-  }
-}
-
-export function isSafeReleasePageUrl(rawUrl: unknown): rawUrl is string {
-  if (!isSafeHttpsUrl(rawUrl)) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    return (
-      parsed.hostname === 'github.com' &&
-      parsed.port === '' &&
-      (parsed.pathname === '/burntcookiedough/eve-windows-dictation/releases' ||
-        parsed.pathname.startsWith('/burntcookiedough/eve-windows-dictation/releases/'))
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname !== 'github.com' ||
+      parsed.port !== '' ||
+      parsed.username !== '' ||
+      parsed.password !== ''
+    ) {
+      return false;
+    }
+    if (parsed.pathname === '/burntcookiedough/eve-windows-dictation/releases') {
+      return true;
+    }
+    if (!SAFE_RELEASE_TAG_PATH_RE.test(parsed.pathname)) {
+      return false;
+    }
+    const tag = decodeURIComponent(
+      parsed.pathname.slice('/burntcookiedough/eve-windows-dictation/releases/tag/'.length),
     );
+    return tag.length > 0 && tag !== '.' && tag !== '..' && !tag.includes('/') && !tag.includes('\\');
   } catch {
     return false;
   }

@@ -67,6 +67,70 @@ function validateNoticeForCurrentState(
   return { version: normalized, releaseUrl: candidate.releaseUrl };
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!response.body) {
+    const text = await raceWithAbort(response.text(), signal);
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('Release response exceeded size limit');
+    }
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await raceWithAbort(reader.read(), signal);
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          throw new Error('Release response exceeded size limit');
+        }
+        chunks.push(value);
+      }
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  }
+
+  const decoder = new TextDecoder();
+  let result = '';
+  for (const chunk of chunks) {
+    result += decoder.decode(chunk, { stream: true });
+  }
+  result += decoder.decode();
+  return result;
+}
+
 export function createReleaseUpdateChecker(
   deps: ReleaseUpdateCheckerDependencies,
 ): ReleaseUpdateChecker {
@@ -83,6 +147,16 @@ export function createReleaseUpdateChecker(
     deps.getState().dismissedVersion,
   );
   let inFlight: Promise<ReleaseUpdateNotice | null> | null = null;
+
+  const trySetState = (next: ReleaseCheckStoreState): void => {
+    try {
+      deps.setState(next);
+    } catch (error) {
+      log.debug('Failed to persist release check state', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
 
   const publish = (next: ReleaseUpdateNotice | null): void => {
     const unchanged =
@@ -114,7 +188,7 @@ export function createReleaseUpdateChecker(
     const normalized = normalizeSemverString(version) ?? version.trim();
     if (!normalized) return;
     const state = deps.getState();
-    deps.setState({
+    trySetState({
       ...state,
       dismissedVersion: normalized,
       cachedNotice:
@@ -152,17 +226,54 @@ export function createReleaseUpdateChecker(
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let response: Response;
+    let bodyText: string;
+    let checkedAt: number;
     try {
-      response = await fetchImpl(apiUrl, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': RELEASE_CHECK_USER_AGENT,
-        },
-        credentials: 'omit',
-        signal: controller.signal,
-      });
+      const response = await raceWithAbort(
+        fetchImpl(apiUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': RELEASE_CHECK_USER_AGENT,
+          },
+          credentials: 'omit',
+          signal: controller.signal,
+        }),
+        controller.signal,
+      );
+
+      checkedAt = now();
+      if (!response.ok) {
+        // Throttle after HTTP responses (such as rate limits) to avoid repeated calls.
+        trySetState({ ...deps.getState(), lastCheckedAt: checkedAt });
+        log.debug('Release check received non-OK status', { status: response.status });
+        return null;
+      }
+
+      const contentLengthHeader = response.headers?.get?.('content-length') ?? null;
+      if (contentLengthHeader !== null) {
+        const parsedLength = /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : NaN;
+        if (!Number.isSafeInteger(parsedLength) || parsedLength > MAX_RESPONSE_BYTES) {
+          trySetState({ ...deps.getState(), lastCheckedAt: checkedAt, cachedNotice: null });
+          publish(null);
+          return null;
+        }
+      }
+
+      try {
+        bodyText = await readBoundedResponseText(response, MAX_RESPONSE_BYTES, controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted) {
+          log.debug('Release check aborted during response body read');
+          return getCurrentNotice();
+        }
+        trySetState({ ...deps.getState(), lastCheckedAt: checkedAt, cachedNotice: null });
+        publish(null);
+        log.debug('Release check failed reading response body', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      }
     } catch {
       log.debug('Release check failed silently due to network or timeout error');
       return getCurrentNotice();
@@ -170,35 +281,11 @@ export function createReleaseUpdateChecker(
       clearTimeout(timer);
     }
 
-    const checkedAt = now();
-    if (!response.ok) {
-      // Throttle after HTTP responses (such as rate limits) to avoid repeated calls.
-      deps.setState({ ...deps.getState(), lastCheckedAt: checkedAt });
-      log.debug('Release check received non-OK status', { status: response.status });
-      return null;
-    }
-
-    const contentLengthHeader = response.headers.get('content-length');
-    if (contentLengthHeader !== null) {
-      const parsedLength = /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : NaN;
-      if (!Number.isSafeInteger(parsedLength) || parsedLength > MAX_RESPONSE_BYTES) {
-        deps.setState({ ...deps.getState(), lastCheckedAt: checkedAt, cachedNotice: null });
-        publish(null);
-        return null;
-      }
-    }
-
     let payload: unknown;
     try {
-      const body = await response.text();
-      if (body.length > MAX_RESPONSE_BYTES) {
-        deps.setState({ ...deps.getState(), lastCheckedAt: checkedAt, cachedNotice: null });
-        publish(null);
-        return null;
-      }
-      payload = JSON.parse(body);
+      payload = JSON.parse(bodyText);
     } catch {
-      deps.setState({ ...deps.getState(), lastCheckedAt: checkedAt, cachedNotice: null });
+      trySetState({ ...deps.getState(), lastCheckedAt: checkedAt, cachedNotice: null });
       publish(null);
       return null;
     }
@@ -210,7 +297,7 @@ export function createReleaseUpdateChecker(
       deps.currentVersion,
       latestState.dismissedVersion,
     );
-    deps.setState({
+    trySetState({
       ...latestState,
       lastCheckedAt: checkedAt,
       cachedNotice: latest,
@@ -221,9 +308,11 @@ export function createReleaseUpdateChecker(
 
   const checkOnLaunch = (): Promise<ReleaseUpdateNotice | null> => {
     if (inFlight) return inFlight;
-    const run = performCheck().finally(() => {
-      if (inFlight === run) inFlight = null;
-    });
+    const run = performCheck()
+      .catch(() => null)
+      .finally(() => {
+        if (inFlight === run) inFlight = null;
+      });
     inFlight = run;
     return run;
   };

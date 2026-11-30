@@ -1,10 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   compareSemver,
   findNewerRelease,
   GITHUB_RELEASES_API_URL,
-  isSafeHttpsUrl,
   isSafeReleasePageUrl,
   normalizeSemverString,
   parseSemver,
@@ -15,6 +14,7 @@ import {
   RELEASE_CHECK_USER_AGENT,
 } from '../src/main/services/release-check.js';
 import type { ReleaseCheckStoreState } from '../src/main/services/settings.js';
+import { handleMainWindowOpen } from '../src/main/windows/main-window-open.js';
 
 function releaseItem(tag: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -178,7 +178,7 @@ describe('release update checker', () => {
     expect(await checker.checkOnLaunch()).toBeNull();
   });
 
-  test('fails silently on offline errors, timeouts, and rate limits', async () => {
+  test('fails silently on offline errors, timeouts, stalled response bodies, and rate limits', async () => {
     let persisted: ReleaseCheckStoreState = {};
     let currentTime = 1_700_000_000_000;
 
@@ -206,7 +206,36 @@ describe('release update checker', () => {
     });
     await expect(timeoutChecker.checkOnLaunch()).resolves.toBeNull();
 
+    let stalledAttempts = 0;
+    const stalledBodyChecker = createReleaseUpdateChecker({
+      currentVersion: '0.9.0-beta.3',
+      isEnabled: () => true,
+      getState: () => persisted,
+      setState: (next) => { persisted = next; },
+      now: () => currentTime,
+      timeoutMs: 25,
+      fetch: async () => {
+        stalledAttempts += 1;
+        if (stalledAttempts === 1) {
+          const neverEnds = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('['));
+            },
+          });
+          return new Response(neverEnds, { status: 200 });
+        }
+        return new Response(JSON.stringify([releaseItem('v0.9.0-beta.4')]), { status: 200 });
+      },
+    });
+    await expect(stalledBodyChecker.checkOnLaunch()).resolves.toBeNull();
+    expect(persisted.lastCheckedAt).toBeUndefined();
+    // Subsequent check must not reuse a hung in-flight promise.
+    const recovered = await stalledBodyChecker.checkOnLaunch();
+    expect(recovered?.version).toBe('0.9.0-beta.4');
+    expect(stalledAttempts).toBe(2);
+
     let rateLimitCalls = 0;
+    persisted = {};
     const rateLimitedChecker = createReleaseUpdateChecker({
       currentVersion: '0.9.0-beta.3',
       isEnabled: () => true,
@@ -223,13 +252,14 @@ describe('release update checker', () => {
     expect(rateLimitCalls).toBe(1);
   });
 
-  test('fails silently on malformed API responses and rejects unsafe release URLs', async () => {
+  test('fails silently on malformed API responses and rejects unsafe or download URLs', async () => {
     const payloads: string[] = [
       '<html>502 Bad Gateway</html>',
       JSON.stringify({ message: 'Unexpected object' }),
       JSON.stringify([
         { tag_name: 'v0.9.0-beta.4', html_url: 'javascript:alert(1)' },
         { tag_name: 'v0.9.0-beta.4', html_url: 'http://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4' },
+        { tag_name: 'v0.9.0-beta.4', html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe' },
         { tag_name: 'v0.9.0-beta.4', html_url: 'https://evil.example/releases/tag/v0.9.0-beta.4' },
         { tag_name: 'invalid-tag', html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4' },
         { html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4' },
@@ -249,31 +279,66 @@ describe('release update checker', () => {
       expect(checker.getCurrentNotice()).toBeNull();
     }
 
+    expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases')).toBeTrue();
     expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4')).toBeTrue();
+    expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe')).toBeFalse();
+    expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/..')).toBeFalse();
+    expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/%2e%2e')).toBeFalse();
     expect(isSafeReleasePageUrl('https://github.com/other/repo/releases/tag/v1.0.0')).toBeFalse();
     expect(isSafeReleasePageUrl('javascript:alert(1)')).toBeFalse();
-    expect(isSafeHttpsUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases')).toBeTrue();
-    expect(isSafeHttpsUrl('http://github.com/burntcookiedough/eve-windows-dictation/releases')).toBeFalse();
   });
 });
 
-describe('release update notice UI and safe external link wiring', () => {
-  const source = (relativePath: string) => readFileSync(new URL(relativePath, import.meta.url), 'utf8');
+describe('window-open policy and IPC toggle behavior', () => {
+  test('main window open handler denies popups and only opens validated release pages externally', () => {
+    const opened: string[] = [];
+    const openExternal = async (url: string) => {
+      opened.push(url);
+    };
 
-  test('routes release links through safe Electron external-link handling', () => {
-    const mainWindow = source('../src/main/windows/main.ts');
-    const ipcHandlers = source('../src/main/ipc/handlers.ts');
-    const noticeComponent = source('../src/renderer/app/components/ReleaseUpdateNotice.svelte');
-    const appView = source('../src/renderer/app/App.svelte');
+    expect(handleMainWindowOpen('https://example.com', openExternal)).toEqual({ action: 'deny' });
+    expect(
+      handleMainWindowOpen(
+        'https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe',
+        openExternal,
+      ),
+    ).toEqual({ action: 'deny' });
+    expect(
+      handleMainWindowOpen(
+        'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+        openExternal,
+      ),
+    ).toEqual({ action: 'deny' });
 
-    expect(mainWindow).toContain('setWindowOpenHandler');
-    expect(mainWindow).toContain('shell.openExternal');
-    expect(mainWindow).toContain("return { action: 'deny' };");
-    expect(ipcHandlers).toContain('isSafeReleasePageUrl');
-    expect(ipcHandlers).toContain('shell.openExternal(url)');
-    expect(noticeComponent).toContain('data-release-update-notice');
-    expect(noticeComponent).toContain('data-release-update-link');
-    expect(noticeComponent).toContain('data-release-update-dismiss');
-    expect(appView).toContain('<ReleaseUpdateNotice');
+    expect(opened).toEqual([
+      'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+    ]);
   });
+
+  test('exercises IPC checkForUpdates toggle and release URL validation in an isolated process', async () => {
+    const fixturePath = resolve(import.meta.dir, 'fixtures/release-check-ipc-fixture.ts');
+    const childEnv = { ...process.env };
+    delete childEnv.ELECTRON_RUN_AS_NODE;
+
+    const proc = Bun.spawn([process.execPath, 'test', fixturePath], {
+      cwd: resolve(import.meta.dir, '..'),
+      env: childEnv,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      windowsHide: true,
+    });
+
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+
+    if (exitCode !== 0) {
+      console.error(stdout);
+      console.error(stderr);
+    }
+
+    expect(exitCode).toBe(0);
+  }, 30_000);
 });

@@ -161,7 +161,7 @@ export function setupIpcHandlers(
       updateSetting(key, value);
       if (key === 'checkForUpdates') {
         if (value === true) {
-          void releaseCheckerRef?.checkOnLaunch();
+          void releaseCheckerRef?.checkOnLaunch().catch(() => {});
         } else {
           releaseCheckerRef?.clearNotice();
         }

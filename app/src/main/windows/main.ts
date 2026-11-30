@@ -1,7 +1,7 @@
 import { app, BrowserWindow, screen, shell } from 'electron';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { isSafeHttpsUrl } from '../../shared/release-update.js';
+import { handleMainWindowOpen } from './main-window-open.js';
 import { getMainWindowBounds, setMainWindowBounds, getSettings } from '../services/settings.js';
 import { getEveIcon } from '../services/app-icon.js';
 import { resumeClipboardPaste, suspendClipboardPaste } from '../services/clipboard.js';
@@ -104,12 +104,9 @@ export async function createMainWindow(options: CreateMainWindowOptions = {}): P
   mainWindowForQuit = mainWindow;
   mainWindow.setBounds(fittedBounds);
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isSafeHttpsUrl(url)) {
-      void shell.openExternal(url).catch(() => {});
-    }
-    return { action: 'deny' };
-  });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) =>
+    handleMainWindowOpen(url, (target) => shell.openExternal(target))
+  );
 
   // Save window bounds when moved or resized
   const saveBounds = () => {

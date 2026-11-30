@@ -1224,7 +1224,7 @@
         >
           <SettingsRow
             label="Check for updates"
-            description="Check GitHub Releases once a day for new Eve versions. Sends only an anonymous request with no identifiers."
+            description="Check GitHub Releases once a day for new Eve versions. GitHub sees your IP address and that Eve is running; no other identifiers or telemetry are sent."
           >
             <Toggle
               enabled={settings.checkForUpdates}

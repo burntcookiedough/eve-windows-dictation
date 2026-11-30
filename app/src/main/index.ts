@@ -693,7 +693,7 @@ async function startApplication(): Promise<void> {
   setupAudioHandler();
   setupMainWindowHandlers();
   setupDisplayChangeHandlers();
-  void releaseChecker.checkOnLaunch();
+  void releaseChecker.checkOnLaunch().catch(() => {});
 
   // The explicit launcher flag shows Eve without changing the saved preference.
   const showOnLaunch = process.argv.includes('--show-window');

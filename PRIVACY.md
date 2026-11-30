@@ -9,7 +9,7 @@ Network access is still required in these cases:
 - the NSIS web installer downloads the application payload from GitHub Releases;
 - an engine downloads its model files from Hugging Face on first use;
 - a user explicitly installs optional NVIDIA GPU support from Eve's versioned GitHub Release assets;
-- on launch (at most once per day, unless disabled under Settings → App → Advanced), Eve makes a single anonymous `GET` request with a generic `User-Agent` and no identifiers or telemetry to the GitHub Releases API for `burntcookiedough/eve-windows-dictation` to check if a newer release exists (notify-only; never downloads or installs updates automatically);
+- on launch (at most once per day, unless disabled under Settings → App → Advanced), Eve makes a single anonymous `GET` request with a generic `User-Agent` and no identifiers or telemetry to the GitHub Releases API for `burntcookiedough/eve-windows-dictation` to check if a newer release exists (GitHub sees your IP address and that Eve is running; notify-only, never downloads or installs updates automatically);
 - a developer runs a separately started localhost speech service during development.
 
 Packaged Eve keeps speech processing on its bundled local service. The release check and optional GPU download send no audio, transcripts, identifiers, or telemetry. Eve does not expose a configurable external-server endpoint.
