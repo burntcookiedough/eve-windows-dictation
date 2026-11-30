@@ -2,6 +2,11 @@ export const PasteAbortCode = {
   ClipboardChanged: 20,
   ForegroundChanged: 21,
   Expired: 22,
+  // The keydown window runs at a higher integrity level than Eve, for example
+  // an app run as administrator. Windows would drop the keys (UIPI).
+  TargetElevated: 23,
+  // SendInput inserted no keys, for example because a secure desktop took over.
+  InputBlocked: 24,
 } as const;
 
 // Both launch paths use the same native window checks and SendInput sequence.
@@ -64,6 +69,18 @@ public class NativePaste {
   public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")]
   public static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll")]
+  public static extern int CountClipboardFormats();
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("kernel32.dll")]
+  public static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
+  [DllImport("advapi32.dll")]
+  public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")]
+  public static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returnLength);
+  [DllImport("kernel32.dll")]
+  public static extern bool CloseHandle(IntPtr handle);
 
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -72,6 +89,48 @@ public class NativePaste {
   public const int SW_RESTORE = 9;
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
+  private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+  private const uint TOKEN_QUERY = 0x0008;
+  private const int TOKEN_INTEGRITY_LEVEL = 25;
+
+  // The process's mandatory integrity RID (0x2000 medium, 0x3000 high), or -1
+  // when it cannot be read.
+  private static long ProcessIntegrity(uint processId) {
+    IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+    if (process == IntPtr.Zero) return -1;
+    IntPtr token = IntPtr.Zero;
+    IntPtr label = IntPtr.Zero;
+    try {
+      if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return -1;
+      int length;
+      GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, IntPtr.Zero, 0, out length);
+      if (length <= 0) return -1;
+      label = Marshal.AllocHGlobal(length);
+      if (!GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, label, length, out length)) return -1;
+      // TOKEN_MANDATORY_LABEL starts with the label SID. Its last subauthority
+      // is the integrity RID.
+      IntPtr sid = Marshal.ReadIntPtr(label);
+      int count = Marshal.ReadByte(sid, 1);
+      if (count < 1) return -1;
+      return (uint)Marshal.ReadInt32(sid, 8 + 4 * (count - 1));
+    } finally {
+      if (label != IntPtr.Zero) Marshal.FreeHGlobal(label);
+      if (token != IntPtr.Zero) CloseHandle(token);
+      CloseHandle(process);
+    }
+  }
+
+  // Windows drops input sent to a window of a higher integrity level (UIPI),
+  // and the send can still report success. A level that cannot be read
+  // counts as higher, so Eve never sends keys it cannot account for.
+  private static bool InputReaches(IntPtr target) {
+    uint processId;
+    GetWindowThreadProcessId(target, out processId);
+    if (processId == 0) return false;
+    long own = ProcessIntegrity((uint)System.Diagnostics.Process.GetCurrentProcess().Id);
+    long theirs = ProcessIntegrity(processId);
+    return own >= 0 && theirs >= 0 && theirs <= own;
+  }
 
   // Bring the keydown window back only soon after the final, and only while
   // the window that was foreground at stop still is: once the user has moved
@@ -95,6 +154,11 @@ public class NativePaste {
     if (targetWindowHandle != 0) {
       IntPtr target = new IntPtr(targetWindowHandle);
       if (IsWindow(target)) {
+        // Checked before any activation: a window Eve cannot type into is
+        // never brought forward.
+        if (!InputReaches(target)) {
+          return ${PasteAbortCode.TargetElevated};
+        }
         // The overlay is non-focusable, so the original editor normally remains
         // foreground. Do not reactivate an already-active top-level window: some
         // Chromium editors lose their focused child control when that happens.
@@ -143,6 +207,11 @@ public class NativePaste {
       return ${PasteAbortCode.Expired};
     }
     uint sent = SendInput((uint)inputs.Length, inputs, inputSize);
+    // No key was inserted, so nothing was pasted. A partial batch stays an
+    // error, because some keys may have reached the window.
+    if (sent == 0) {
+      return ${PasteAbortCode.InputBlocked};
+    }
     if (sent != inputs.Length) {
       throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
@@ -200,6 +269,9 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     'ready' {}
     'sequence' {
       $reply.sequence = [NativePaste]::GetClipboardSequenceNumber()
+    }
+    'formats' {
+      $reply.formats = [NativePaste]::CountClipboardFormats()
     }
     'paste' {
       $target = [long]$request.targetWindowHandle

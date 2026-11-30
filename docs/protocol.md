@@ -434,6 +434,27 @@ payloads for formats exposed by Electron's clipboard API, including rich text,
 images and raw file-list formats. Rich and multi-item baselines are restored in
 one atomic write. An unreadable baseline aborts the paste before replacing it;
 when restoration is disabled, old payloads are not read for preservation.
+On hosted Windows, the baseline read rejects when the clipboard holds no format
+at all, as in a fresh session where nothing was copied. When the paste helper's lock-free
+`CountClipboardFormats` reports 0, Eve treats that baseline as empty and
+restores it by clearing. A clipboard with formats that cannot be read still
+aborts the paste.
+
+Chromium tries to open a clipboard that another app holds for about 25 ms.
+After that, a read comes back with the standard formats listed but their data
+empty, and a write is dropped. Neither raises an error. Eve treats such a read
+as blocked and reads again up to 4 times, 25 ms apart, within the caller's
+deadline. This covers the baseline read, the read-back after Eve's write, the
+ownership and authorization checks, and the restore's content read. When the
+clipboard sequence has not moved since just before Eve's write, the write was
+dropped and Eve writes again, up to 4 times. If the read-back stays blocked
+but the sequence moved past the baseline, Eve skips the paste and the restore
+relies on that sequence alone. If the restore's content read stays blocked, the restore runs only
+when the sequence still proves the dictation is on the clipboard.
+The read-back compares text with CRLF and LF line breaks treated as equal, so
+another app that rewrites spoken line breaks does not stop the paste. The
+post-write sequence is sampled after the read-back, so it includes such a
+rewrite.
 
 Eve samples the Windows clipboard sequence on both sides of the baseline read
 and skips the write if the sequence changed or is unavailable. A baseline
@@ -465,6 +486,16 @@ The native paste checks both rules when it would activate the window, and again
 after restoring a minimized window. Otherwise Eve neither activates the window
 nor pastes, keeps the dictation in History, and reports "Saved to History, not
 pasted", or "Copied, not pasted" when the delivery leaves the text copied.
+
+Windows drops input sent to a window of a higher integrity level (UIPI), such
+as an app run as administrator, and the send can still report success. Before
+any activation, the native paste compares the keydown window's process
+integrity level with its own. A higher level, or one it cannot read, aborts
+the paste with code 23 and no keys sent. Eve then reports "Admin app: copied,
+not pasted" or "Admin app: saved to History", with the same clipboard handling
+as a foreground refusal. When `SendInput` inserts no keys, the paste aborts
+with code 24 and is reported as not pasted. A partial batch stays a delivery
+failure, because some keys may have reached the window.
 Native format round trips and actual editor insertion still require isolated
 Windows product validation. Clipboard contents are retained only in memory.
 

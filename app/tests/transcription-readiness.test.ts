@@ -183,6 +183,8 @@ describe('TranscriptionService protocol readiness', () => {
     ['pasted', 'success'],
     ['copied_not_pasted', 'notice'],
     ['saved_not_pasted', 'notice'],
+    ['admin_copied', 'notice'],
+    ['admin_saved', 'notice'],
     ['failed', 'error'],
     ['rejected', 'error'],
   ] as const)('publishes the %s pill outcome and closes the session only after delivery settles', async (outcome, state) => {
