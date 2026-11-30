@@ -1,5 +1,11 @@
-import { describe, expect, test } from 'bun:test';
-import { resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { compileModule } from 'svelte/compiler';
+import ts from 'typescript';
 import {
   compareSemver,
   findNewerRelease,
@@ -9,6 +15,7 @@ import {
   normalizeSemverString,
   parseSemver,
   sanitizeReleaseCheckState,
+  type ReleaseUpdateNotice,
 } from '../src/shared/release-update.js';
 import {
   createReleaseUpdateChecker,
@@ -17,6 +24,7 @@ import {
 } from '../src/main/services/release-check.js';
 import type { ReleaseCheckStoreState } from '../src/main/services/settings.js';
 import { handleMainWindowOpen } from '../src/main/windows/main-window-open.js';
+import { DEFAULT_SETTINGS, type Settings } from '../src/shared/types.js';
 
 function releaseItem(tag: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -380,7 +388,7 @@ describe('release update checker', () => {
     expect(events).toEqual([]);
   });
 
-  test('keeps dismissal hidden in memory and throws when persistence fails', async () => {
+  test('keeps dismissal hidden in memory, notifies listeners, and throws when persistence fails', async () => {
     let persisted: ReleaseCheckStoreState = {
       lastCheckedAt: 1_700_000_000_000,
       cachedNotice: {
@@ -389,6 +397,7 @@ describe('release update checker', () => {
       },
     };
     let shouldFailWrite = true;
+    const events: Array<ReleaseUpdateNotice | null> = [];
     const checker = createReleaseUpdateChecker({
       currentVersion: '0.9.0-beta.3',
       isEnabled: () => true,
@@ -401,14 +410,17 @@ describe('release update checker', () => {
       },
       now: () => 1_700_000_010_000,
     });
+    checker.onNoticeChange((notice) => events.push(notice));
 
     expect(() => checker.dismiss('0.9.0-beta.4')).toThrow('Failed to persist dismissed release version');
+    expect(events).toEqual([null]);
     expect(persisted.dismissedVersion).toBeUndefined();
     expect(checker.getCurrentNotice()).toBeNull();
     await expect(checker.checkOnLaunch()).resolves.toBeNull();
 
     shouldFailWrite = false;
     expect(() => checker.dismiss('0.9.0-beta.4')).not.toThrow();
+    expect(events).toEqual([null]);
     expect(persisted.dismissedVersion).toBe('0.9.0-beta.4');
     expect(persisted.cachedNotice).toBeNull();
   });
@@ -528,4 +540,278 @@ describe('window-open policy and IPC toggle behavior', () => {
 
     expect(exitCode).toBe(0);
   }, 30_000);
+});
+
+describe('main wiring and Svelte rollback behavior', () => {
+  interface AppNoticeProbe {
+    getNotice(): ReleaseUpdateNotice | null;
+    getRevision(): number;
+    setNotice(next: ReleaseUpdateNotice | null): void;
+    dismissReleaseNotice(version: string): void;
+    dispose(): void;
+  }
+
+  interface SettingsRollbackProbe {
+    getSettings(): Settings;
+    setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void;
+    updateSetting<K extends keyof Settings>(key: K, value: Settings[K]): Promise<void>;
+    dispose(): void;
+  }
+
+  let probeDir = '';
+  let createAppNoticeProbe: (env: {
+    dismissReleaseUpdate: (version: string) => Promise<void>;
+    toast: (message: string, type?: string) => void;
+  }) => AppNoticeProbe;
+  let createSettingsRollbackProbe: (env: {
+    updateSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => Promise<void>;
+    toast: (message: string, type?: string) => void;
+  }) => SettingsRollbackProbe;
+
+  beforeAll(async () => {
+    probeDir = mkdtempSync(join(tmpdir(), 'eve-release-check-probe-'));
+    const svelteInternalClient = import.meta.resolve('svelte/internal/client');
+    const sharedTypesUrl = new URL('../src/shared/types.ts', import.meta.url).href;
+
+    const extractScriptDecls = (fileUrl: URL, wantedVars: Set<string>, wantedFns: Set<string>): string => {
+      const svelteSource = readFileSync(fileUrl, 'utf8');
+      const script = svelteSource.split('<script lang="ts">')[1]!.split('</script>')[0]!;
+      const sourceFile = ts.createSourceFile(fileUrl.pathname, script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      return sourceFile.statements
+        .filter((stmt) => {
+          if (ts.isVariableStatement(stmt)) {
+            return stmt.declarationList.declarations.some(
+              (decl) => ts.isIdentifier(decl.name) && wantedVars.has(decl.name.text),
+            );
+          }
+          return ts.isFunctionDeclaration(stmt) && wantedFns.has(stmt.name?.text ?? '');
+        })
+        .map((stmt) => stmt.getText(sourceFile))
+        .join('\n');
+    };
+
+    const appDecls = extractScriptDecls(
+      new URL('../src/renderer/app/App.svelte', import.meta.url),
+      new Set(['releaseNotice', 'releaseNoticeRevision']),
+      new Set(['dismissReleaseNotice']),
+    );
+    const appProbeSource = `
+      export function createAppNoticeProbe(env) {
+        const prevWindow = globalThis.window;
+        const window = { murmurMain: { dismissReleaseUpdate: env.dismissReleaseUpdate } };
+        const toast = env.toast;
+        let controls;
+        globalThis.window = window;
+        try {
+          const dispose = $effect.root(() => {
+            ${appDecls}
+            const runWithWindow = (fn) => (...args) => {
+              const saved = globalThis.window;
+              globalThis.window = window;
+              try { return fn(...args); } finally { globalThis.window = saved; }
+            };
+            controls = {
+              getNotice: () => releaseNotice,
+              getRevision: () => releaseNoticeRevision,
+              setNotice: (next) => { releaseNotice = next; },
+              dismissReleaseNotice: runWithWindow(dismissReleaseNotice),
+            };
+          });
+          return { ...controls, dispose };
+        } finally {
+          globalThis.window = prevWindow;
+        }
+      }
+    `;
+
+    const settingsDecls = extractScriptDecls(
+      new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url),
+      new Set(['settings']),
+      new Set(['updateSetting']),
+    );
+    const settingsProbeSource = `
+      import { DEFAULT_SETTINGS } from ${JSON.stringify(sharedTypesUrl)};
+      export function createSettingsRollbackProbe(env) {
+        const prevWindow = globalThis.window;
+        const window = { murmurMain: { updateSetting: env.updateSetting } };
+        const toast = env.toast;
+        let controls;
+        globalThis.window = window;
+        try {
+          const dispose = $effect.root(() => {
+            ${settingsDecls}
+            const runWithWindow = (fn) => (...args) => {
+              const saved = globalThis.window;
+              globalThis.window = window;
+              try { return fn(...args); } finally { globalThis.window = saved; }
+            };
+            controls = {
+              getSettings: () => ({ ...settings }),
+              setSetting: (key, value) => { settings[key] = value; },
+              updateSetting: runWithWindow(updateSetting),
+            };
+          });
+          return { ...controls, dispose };
+        } finally {
+          globalThis.window = prevWindow;
+        }
+      }
+    `;
+
+    const compileProbe = (name: string, tsSource: string) => {
+      const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(tsSource);
+      const compiled = compileModule(js, { filename: `${name}.svelte.js`, generate: 'client', dev: false }).js.code
+        .replaceAll('svelte/internal/client', svelteInternalClient);
+      const outPath = join(probeDir, `${name}.mjs`);
+      writeFileSync(outPath, compiled);
+      return pathToFileURL(outPath).href;
+    };
+
+    ({ createAppNoticeProbe } = await import(compileProbe('app-notice-probe', appProbeSource)));
+    ({ createSettingsRollbackProbe } = await import(compileProbe('settings-rollback-probe', settingsProbeSource)));
+  });
+
+  afterAll(() => {
+    if (probeDir) rmSync(probeDir, { recursive: true, force: true });
+  });
+
+  test('index.ts startApplication wires releaseChecker.isEnabled to normalized getSettings().checkForUpdates', async () => {
+    const source = ts.createSourceFile(
+      'index.ts',
+      readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const start = source.statements.find(
+      (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'startApplication',
+    );
+    const script = ts.transpileModule(start!.getText(source), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+
+    let capturedDeps: {
+      currentVersion: string;
+      isEnabled: () => boolean;
+      getState: () => ReleaseCheckStoreState;
+      setState: (state: ReleaseCheckStoreState) => void;
+    } | undefined;
+    let checkOnLaunchCalls = 0;
+    let normalizedCheckForUpdates = true;
+    let rawSettingValue: unknown = undefined;
+
+    const context = {
+      log: { info: () => {}, debug: () => {} },
+      autoPasteEnabled: false,
+      getSettings: () => ({ checkForUpdates: normalizedCheckForUpdates }),
+      getSetting: () => rawSettingValue,
+      onAutoPasteChange: () => {},
+      pasteHelper: { setAutoPaste: () => {}, readiness: () => 'off', onReadinessChange: () => {} },
+      historyService: null, gpuPackManager: null, serverManager: null, mainWindow: null, overlayWindow: null,
+      HistoryService: class { initialize() {} },
+      createGpuPackManager: () => ({}), resolveGpuPackStorageRoot: () => '',
+      PINNED_GPU_PACK_DESCRIPTOR: null, GPU_PACK_CTRANSLATE2_BUILD_ID: null,
+      createReleaseUpdateChecker: (deps: typeof capturedDeps) => {
+        capturedDeps = deps;
+        return {
+          checkOnLaunch: async () => {
+            checkOnLaunchCalls += 1;
+            return null;
+          },
+        };
+      },
+      getReleaseCheckState: () => ({}),
+      setReleaseCheckState: () => {},
+      ServerManager: class {
+        setMainWindow() {}
+        setPasteReadiness() {}
+        async detectExisting() {}
+        getState() { return { status: 'running' }; }
+      },
+      setupIpcHandlers: () => {}, setupAudioHandler: () => {}, setupMainWindowHandlers: () => {},
+      setupDisplayChangeHandlers: () => {}, setupTray: () => {}, secondInstanceShowRequested: false,
+      createMainWindow: async () => ({}), createOverlayWindow: async () => ({}),
+      setupHotkeyService: () => {},
+      app: { isPackaged: false, getVersion: () => '0.9.0-beta.3', on: () => {} },
+      process: { platform: 'win32', arch: 'x64', argv: [], env: {} },
+    };
+
+    await runInNewContext(script + '\nstartApplication();', context);
+
+    expect(capturedDeps).toBeDefined();
+    expect(capturedDeps!.currentVersion).toBe('0.9.0-beta.3');
+    expect(checkOnLaunchCalls).toBe(1);
+
+    // Must read normalized getSettings().checkForUpdates rather than raw getSetting().
+    normalizedCheckForUpdates = true;
+    rawSettingValue = undefined;
+    expect(capturedDeps!.isEnabled()).toBe(true);
+
+    normalizedCheckForUpdates = false;
+    rawSettingValue = true;
+    expect(capturedDeps!.isEnabled()).toBe(false);
+  });
+
+  test('App.svelte dismissReleaseNotice keeps notice hidden and shows error toast when persistence fails', async () => {
+    const toasts: Array<{ message: string; type?: string }> = [];
+    const deferred = Promise.withResolvers<void>();
+    const probe = createAppNoticeProbe({
+      dismissReleaseUpdate: () => deferred.promise,
+      toast: (message, type) => toasts.push({ message, type }),
+    });
+
+    try {
+      const notice: ReleaseUpdateNotice = {
+        version: '0.9.0-beta.4',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+      };
+      probe.setNotice(notice);
+      expect(probe.getNotice()).toEqual(notice);
+
+      probe.dismissReleaseNotice('0.9.0-beta.4');
+      expect(probe.getNotice()).toBeNull();
+      expect(probe.getRevision()).toBe(1);
+
+      deferred.reject(new Error('Failed to persist dismissed release version'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(probe.getNotice()).toBeNull();
+      expect(toasts).toEqual([{ message: 'Eve could not dismiss the update notice', type: 'error' }]);
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  test('SettingsView.svelte updateSetting rolls back failed writes unless superseded concurrently', async () => {
+    const toasts: Array<{ message: string; type?: string }> = [];
+    const pendingWrites: Array<{ key: keyof Settings; value: unknown; deferred: PromiseWithResolvers<void> }> = [];
+    const probe = createSettingsRollbackProbe({
+      updateSetting: (key, value) => {
+        const deferred = Promise.withResolvers<void>();
+        pendingWrites.push({ key, value, deferred });
+        return deferred.promise;
+      },
+      toast: (message, type) => toasts.push({ message, type }),
+    });
+
+    try {
+      // 1. Rejection while value still matches rolls back to previous and shows toast.
+      const firstWrite = probe.updateSetting('checkForUpdates', false);
+      expect(probe.getSettings().checkForUpdates).toBe(false);
+      pendingWrites[0]!.deferred.reject(new Error('EACCES'));
+      await firstWrite;
+      expect(probe.getSettings().checkForUpdates).toBe(true);
+      expect(toasts).toEqual([{ message: 'Eve could not save that setting', type: 'error' }]);
+
+      // 2. Rejection after a newer concurrent value arrived must NOT clobber the newer value.
+      const secondWrite = probe.updateSetting('delivery', 'copy_only');
+      expect(probe.getSettings().delivery).toBe('copy_only');
+      probe.setSetting('delivery', 'history_only');
+      pendingWrites[1]!.deferred.reject(new Error('EACCES'));
+      await secondWrite;
+      expect(probe.getSettings().delivery).toBe('history_only');
+      expect(toasts).toHaveLength(2);
+    } finally {
+      probe.dispose();
+    }
+  });
 });
