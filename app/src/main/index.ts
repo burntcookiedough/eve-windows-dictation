@@ -32,6 +32,7 @@ import type {
   DictationSessionMode,
   AudioCaptureErrorPayload,
 } from '../shared/types.js';
+import { finalDelivery } from '../shared/types.js';
 import { createLogger } from './lib/logger.js';
 import { CaptureSession } from './services/capture-session.js';
 
@@ -340,12 +341,10 @@ async function startRecording(
       return;
     }
 
-    // The paste mode is fixed at keydown. Without a paste, History only stays
-    // History only and every other choice copies.
     const finalSettings = () => {
       const settings = getSettings();
-      if (autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled)) return { ...settings, delivery: sessionDelivery };
-      return { ...settings, delivery: settings.delivery === 'history_only' ? 'history_only' as const : 'copy_only' as const };
+      const paste = autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled);
+      return { ...settings, delivery: finalDelivery(sessionDelivery, settings.delivery, paste) };
     };
     const result = await processFinalTranscription(
       frame,

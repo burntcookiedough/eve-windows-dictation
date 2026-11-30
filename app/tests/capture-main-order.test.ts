@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { CaptureSession } from '../src/main/services/capture-session';
 import { isPasteWarmingUp } from '../src/main/services/paste-helper';
 import { IPC_CHANNELS } from '../src/shared/constants';
+import { finalDelivery } from '../src/shared/types';
 
 for (const startupAutoPaste of [true, false]) {
   test(`hotkeys are live before Ready and auto-paste toggles never gate them (auto-paste at startup: ${startupAutoPaste})`, async () => {
@@ -115,6 +116,7 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
       beginOverlaySession: () => 1,
       isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
+      finalDelivery,
       get autoPasteEnabled() { return autoPaste; },
       get deliveryMode() { return autoPaste ? pasteDelivery : 'copy_only'; },
       getSettings: () => {

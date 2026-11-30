@@ -381,6 +381,22 @@ export function deliveryPastes(delivery: DeliveryMode): boolean {
   return delivery === 'paste_keep_clipboard' || delivery === 'paste_leave_text';
 }
 
+function leavesTextOnClipboard(delivery: DeliveryMode | undefined): boolean {
+  return delivery === 'copy_only' || delivery === 'paste_leave_text';
+}
+
+/**
+ * Delivery for a finished dictation. Whether to paste is fixed when the session
+ * starts. The text stays on the clipboard only when both the choice at keydown and
+ * the current choice leave it there, so a change during recording never puts the
+ * transcript on a clipboard either choice meant to keep.
+ */
+export function finalDelivery(atKeydown: DeliveryMode, current: DeliveryMode | undefined, paste: boolean): DeliveryMode {
+  const leaveText = leavesTextOnClipboard(atKeydown) && leavesTextOnClipboard(current);
+  if (paste) return leaveText ? 'paste_leave_text' : 'paste_keep_clipboard';
+  return leaveText ? 'copy_only' : 'history_only';
+}
+
 // Settings (v0 uses hardcoded values, but define the shape)
 export interface Settings {
   hotkey: Hotkey;

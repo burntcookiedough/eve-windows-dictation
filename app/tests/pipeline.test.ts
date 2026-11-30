@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import type { TextFrameFinal } from '../src/shared/protocol.js';
-import type { Settings, TranscriptionEntry } from '../src/shared/types.js';
+import { finalDelivery, type DeliveryMode, type Settings, type TranscriptionEntry } from '../src/shared/types.js';
 import type { ClipboardCopyOutcome, ClipboardPasteOutcome } from '../src/main/services/clipboard.js';
 
 const pasteText = mock(async (): Promise<ClipboardPasteOutcome> => ({ kind: 'pasted' }));
@@ -275,5 +275,38 @@ describe('applyPostProcessing', () => {
     const processed = applyPostProcessing(entry, { ...settings, spokenLineBreaks: true, appendSpace: true });
     expect(processed.text).toBe('Draft\ntext. ');
     expect(processed.originalText).toBe('Draft new line text');
+  });
+});
+
+describe('finalDelivery', () => {
+  test.each([
+    // Paste captured at keydown: restore unless both choices leave text on the clipboard.
+    ['paste_leave_text', 'paste_leave_text', true, 'paste_leave_text'],
+    ['paste_leave_text', 'copy_only', true, 'paste_leave_text'],
+    ['paste_leave_text', 'paste_keep_clipboard', true, 'paste_keep_clipboard'],
+    ['paste_leave_text', 'history_only', true, 'paste_keep_clipboard'],
+    ['paste_keep_clipboard', 'paste_leave_text', true, 'paste_keep_clipboard'],
+    // No paste: copy only when both choices leave text on the clipboard.
+    ['history_only', 'paste_keep_clipboard', false, 'history_only'],
+    ['history_only', 'paste_leave_text', false, 'history_only'],
+    ['history_only', 'copy_only', false, 'history_only'],
+    ['copy_only', 'paste_keep_clipboard', false, 'history_only'],
+    ['copy_only', 'history_only', false, 'history_only'],
+    ['copy_only', 'paste_leave_text', false, 'copy_only'],
+    ['paste_keep_clipboard', 'copy_only', false, 'history_only'],
+    ['paste_leave_text', 'copy_only', false, 'copy_only'],
+  ] as const)('keydown %s, now %s, paste %p → %s', (atKeydown, current, paste, expected) => {
+    expect(finalDelivery(atKeydown, current, paste)).toBe(expected);
+  });
+
+  test('never leaves the transcript on the clipboard when either choice keeps it off', () => {
+    const modes: DeliveryMode[] = ['paste_keep_clipboard', 'paste_leave_text', 'copy_only', 'history_only'];
+    const keepsClipboard = (mode: DeliveryMode) => mode === 'paste_keep_clipboard' || mode === 'history_only';
+    for (const atKeydown of modes) for (const current of modes) for (const paste of [true, false]) {
+      const result = finalDelivery(atKeydown, current, paste);
+      if (keepsClipboard(atKeydown) || keepsClipboard(current)) {
+        expect(result === 'paste_keep_clipboard' || result === 'history_only').toBe(true);
+      }
+    }
   });
 });
