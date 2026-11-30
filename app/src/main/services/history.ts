@@ -409,6 +409,17 @@ export class HistoryService {
       };
     }
 
+    if (lastAutoRunAt !== null && lastAutoRunAt > now) {
+      return {
+        retention,
+        lastAutoCutoff,
+        lastAutoRunAt,
+        catchingUp: false,
+        paused: true,
+        pauseReason: 'clock_jump',
+      };
+    }
+
     const paused = this.getRetentionMetaNonNegativeInt('retention_paused') === 1;
     if (paused) {
       return {
@@ -539,22 +550,24 @@ export class HistoryService {
 
         const lastAutoRunAt = this.getRetentionMetaNullablePositiveInt('last_auto_run_at');
         if (lastAutoRunAt !== null) {
-          const persistedCatchingUp =
-            this.getRetentionMetaNonNegativeInt('retention_catching_up') === 1 &&
-            targetCutoff! > lastAutoCutoff &&
-            this.hasRemainingExpiredEntries(targetCutoff!, true);
           if (lastAutoRunAt > now) {
+            this.setRetentionMetaInt('retention_catching_up', 0);
             return {
               retention,
               deletedCount: 0,
               deletedIds: [],
               effectiveCutoff: lastAutoCutoff,
               targetCutoff,
-              catchingUp: persistedCatchingUp,
-              paused: false,
+              catchingUp: false,
+              paused: true,
+              pauseReason: 'clock_jump',
               skippedReason: 'cooldown_future_clock',
             };
           }
+          const persistedCatchingUp =
+            this.getRetentionMetaNonNegativeInt('retention_catching_up') === 1 &&
+            targetCutoff! > lastAutoCutoff &&
+            this.hasRemainingExpiredEntries(targetCutoff!, true);
           if (now - lastAutoRunAt < AUTO_RETENTION_MIN_INTERVAL_MS) {
             return {
               retention,
@@ -652,6 +665,8 @@ export class HistoryService {
 
       if (automatic) {
         this.setRetentionMetaInt('last_auto_run_at', now);
+        // Bounds a skewed system clock to at most 3 x 48h (6 days) of the oldest retained entries
+        // before pausing automatic cleanup and asking the user to review and confirm.
         const nextStreak = boundedCatchingUp
           ? this.getRetentionMetaNonNegativeInt('consecutive_catchups') + 1
           : 0;

@@ -713,7 +713,7 @@
       <div data-history-retention-paused class="retention-note retention-paused" role="status">
         <span>
           {#if retentionStatus.pauseReason === 'clock_jump'}
-            Automatic History cleanup is paused after falling behind across 3 runs. Check your system clock, then review and confirm to resume.
+            Automatic History cleanup is paused because the schedule fell behind or detected a clock change. Check your system clock, then review and confirm to resume.
           {:else}
             Automatic History cleanup is paused until you review and confirm your {HISTORY_RETENTION_LABELS[historyRetention]} retention setting.
           {/if}

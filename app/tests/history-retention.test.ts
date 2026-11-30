@@ -466,15 +466,87 @@ describe('History retention policy & SQLite behavior', () => {
       }
     }
 
-    // If the clock is later corrected behind lastAutoRunAt, automatic run skips safely.
+    // If the clock is later corrected behind lastAutoRunAt, status and automatic run report paused (clock_jump).
     const backwardService = new HistoryService(dbPath);
     backwardService.initialize();
     try {
+      const backwardStatus = backwardService.getRetentionStatus('7d', now + 2 * MS_PER_DAY);
+      expect(backwardStatus.paused).toBe(true);
+      expect(backwardStatus.pauseReason).toBe('clock_jump');
+      expect(backwardStatus.catchingUp).toBe(false);
+
       const backwardRes = backwardService.pruneExpiredEntries('7d', now + 2 * MS_PER_DAY, { automatic: true });
       expect(backwardRes.deletedCount).toBe(0);
+      expect(backwardRes.paused).toBe(true);
+      expect(backwardRes.pauseReason).toBe('clock_jump');
+      expect(backwardRes.catchingUp).toBe(false);
       expect(backwardRes.skippedReason).toBe('cooldown_future_clock');
     } finally {
       backwardService.close();
+    }
+  });
+
+  test('one run at +1 year followed by corrected clock shows paused and resumes normal cleanup after confirm', () => {
+    const dbPath = path.join(createTempDir(), 'future-last-run-pause.db');
+    seedPriorSession(dbPath, [
+      transcription('oldest-29d', now - 29 * MS_PER_DAY, 'Oldest -29d'),
+      transcription('day-27d', now - 27 * MS_PER_DAY, 'Becomes expired on day 3 real time'),
+      transcription('today', now, 'Today entry'),
+    ]);
+
+    const service = new HistoryService(dbPath);
+    service.initialize();
+    let retention: HistoryRetention = 'forever';
+    try {
+      const ipc = createHistoryRetentionIpcHandlers({
+        getRetention: () => retention,
+        setRetention: (next) => {
+          retention = next;
+        },
+        getSettings: () => ({ ...DEFAULT_SETTINGS, historyRetention: retention }),
+        getHistoryService: () => service,
+      });
+
+      const initPreview = ipc.preview('30d', now);
+      ipc.set({ retention: '30d', confirmationToken: initPreview.confirmationToken }, now);
+
+      // Single run with clock +1 year ahead deletes oldest 48h and stores future lastAutoRunAt.
+      const jumpRun = service.pruneExpiredEntries('30d', now + 365 * MS_PER_DAY, { automatic: true });
+      expect(jumpRun.deletedIds).toEqual(['oldest-29d']);
+      expect(jumpRun.catchingUp).toBe(true);
+      expect(jumpRun.paused).toBe(false);
+
+      // Clock is corrected back to real time (now + 1 day): status & next run must show PAUSED (not catchingUp).
+      const correctedAt = now + MS_PER_DAY;
+      const correctedStatus = ipc.status(correctedAt);
+      expect(correctedStatus.paused).toBe(true);
+      expect(correctedStatus.pauseReason).toBe('clock_jump');
+      expect(correctedStatus.catchingUp).toBe(false);
+
+      const skippedRun = service.pruneExpiredEntries('30d', correctedAt, { automatic: true });
+      expect(skippedRun.deletedCount).toBe(0);
+      expect(skippedRun.paused).toBe(true);
+      expect(skippedRun.pauseReason).toBe('clock_jump');
+      expect(skippedRun.catchingUp).toBe(false);
+      expect(skippedRun.skippedReason).toBe('cooldown_future_clock');
+
+      // Reviewing & confirming resets future lastAutoRunAt and resumes normal automatic cleanup.
+      const confirmPreview = ipc.preview('30d', correctedAt);
+      expect(typeof confirmPreview.confirmationToken).toBe('string');
+      const confirmed = ipc.set(
+        { retention: '30d', confirmationToken: confirmPreview.confirmationToken },
+        correctedAt,
+      );
+      expect(confirmed.pruned.paused).toBe(false);
+      expect(ipc.status(correctedAt).paused).toBe(false);
+      expect(ipc.status(correctedAt).catchingUp).toBe(false);
+
+      const day3Run = service.pruneExpiredEntries('30d', now + 3 * MS_PER_DAY, { automatic: true });
+      expect(day3Run.paused).toBe(false);
+      expect(day3Run.deletedIds).toEqual(['day-27d']);
+      expect(service.getEntryIds()).toEqual(['today']);
+    } finally {
+      service.close();
     }
   });
 
