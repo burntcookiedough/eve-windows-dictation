@@ -20,6 +20,8 @@ type StoredValues = Readonly<Record<string, unknown>>;
 interface LegacyGroup {
   /** Legacy keys, with the defaults earlier builds write when a key is missing. */
   readonly defaults: StoredValues;
+  /** A current key no earlier build writes. Migration sets it last. */
+  readonly currentKey: keyof Settings;
   migrate(legacy: StoredValues): Partial<Settings>;
 }
 
@@ -36,6 +38,7 @@ function legacyDelivery({ autoCopy, autoPaste, restoreClipboardAfterPaste }: Sto
 const LEGACY_GROUPS: Readonly<Record<string, LegacyGroup>> = {
   dictationMode: {
     defaults: { dictationMode: 'clean_prompt' },
+    currentKey: 'spokenLineBreaks',
     // A final period the user already enabled stays on; the mode only adds one.
     migrate: ({ dictationMode }) => ({
       ...(FINAL_PERIOD_MODES.has(dictationMode) ? { appendPeriod: true } : {}),
@@ -44,6 +47,7 @@ const LEGACY_GROUPS: Readonly<Record<string, LegacyGroup>> = {
   },
   delivery: {
     defaults: { autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true },
+    currentKey: 'delivery',
     migrate: (legacy) => ({ delivery: legacyDelivery(legacy) }),
   },
 };
@@ -69,6 +73,11 @@ function sameValues(left: unknown, right: StoredValues): boolean {
  * Derive current settings from legacy values that are new or changed since the
  * last migration: first launch after an upgrade, or a choice made in an earlier
  * build after a rollback. Unchanged legacy values leave current settings alone.
+ *
+ * `stored` is the file as found, before current defaults are merged in. Without
+ * any legacy key (a fresh or hand-written profile), or with a group's current key
+ * already present but no usable snapshot (a lost or corrupted snapshot), the
+ * current values are kept and only the snapshot is written.
  */
 export function migrateLegacySettings(stored: StoredValues): SettingsMigration {
   const recorded = isRecord(stored[LEGACY_SNAPSHOT_KEY]) ? stored[LEGACY_SNAPSHOT_KEY] as Record<string, unknown> : {};
@@ -81,19 +90,25 @@ export function migrateLegacySettings(stored: StoredValues): SettingsMigration {
       [key, key in stored ? stored[key] : fallback]));
     snapshot[name] = legacy;
     if (sameValues(recorded[name], legacy)) continue;
-    Object.assign(updates, group.migrate(legacy));
     migratedGroups.push(name);
+    const hasLegacyKey = Object.keys(group.defaults).some((key) => key in stored);
+    const alreadyCurrent = !isRecord(recorded[name]) && group.currentKey in stored;
+    if (hasLegacyKey && !alreadyCurrent) Object.assign(updates, group.migrate(legacy));
   }
 
   return { updates, migratedGroups, snapshot };
 }
 
 /**
- * Apply the migration in place. Updates are written before the snapshot, so an
- * interrupted run repeats with the same result on the next launch.
+ * Apply the migration in place. Updates are written before the snapshot, and each
+ * group's current key is written last, so an interrupted run repeats with the
+ * same result on the next launch.
  */
-export function applyLegacySettingsMigration(target: MigratableSettingsStore): SettingsMigration {
-  const migration = migrateLegacySettings(target.store);
+export function applyLegacySettingsMigration(
+  target: MigratableSettingsStore,
+  storedBeforeDefaults: StoredValues = target.store,
+): SettingsMigration {
+  const migration = migrateLegacySettings(storedBeforeDefaults);
   if (migration.migratedGroups.length === 0) return migration;
   for (const [key, value] of Object.entries(migration.updates)) target.set(key, value);
   target.set(LEGACY_SNAPSHOT_KEY, migration.snapshot);
