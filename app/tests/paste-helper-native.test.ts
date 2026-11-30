@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPersistentPasteScript, buildSendInputScriptContent, PasteAbortCode } from '../src/main/services/paste-helper-script.js';
+import { buildForegroundSnapshotScript, buildPersistentPasteScript, buildSendInputScriptContent, PasteAbortCode } from '../src/main/services/paste-helper-script.js';
 
 // Simulated Win32 state. No clipboard, process or keystroke reaches Windows.
 const NATIVE_STATE = `
@@ -12,6 +12,9 @@ const NATIVE_STATE = `
   public static long ForegroundAfterRestore = 0;
   public static uint SequenceNow = 77;
   public static int FormatCount = 1;
+  public static int CountError = 0;
+  public static bool ClipboardHeld = false;
+  public static uint ClipboardOpens = 0;
   public static IntPtr Foreground = new IntPtr(12345);
   public static int InputsAccepted = -1;
   public static uint KeysSent = 0;
@@ -19,6 +22,7 @@ const NATIVE_STATE = `
   public static uint Activations = 0;
   public const uint TargetProcess = 0xFFFFFFFC;
   public static bool TargetReadable = true;
+  public static bool OwnReadable = true;
   public static int TargetIntegrity = 0x2000;
   public static int OwnIntegrity = 0x2000;`;
 
@@ -33,8 +37,11 @@ const NATIVE_API: Record<string, string> = {
   IsIconic: 'return Iconic;',
   GetClipboardSequenceNumber: 'return SequenceNow;',
   CountClipboardFormats: 'return FormatCount;',
+  SetLastError: '',
+  OpenClipboard: 'if (ClipboardHeld) return false; ClipboardOpens++; return true;',
+  CloseClipboard: 'ClipboardOpens--; return true;',
   GetWindowThreadProcessId: 'processId = TargetProcess; return 1;',
-  OpenProcess: 'return processId == TargetProcess && !TargetReadable ? IntPtr.Zero : new IntPtr((long)processId);',
+  OpenProcess: 'return (processId == TargetProcess ? TargetReadable : OwnReadable) ? new IntPtr((long)processId) : IntPtr.Zero;',
   OpenProcessToken: 'token = process; return true;',
   GetTokenInformation: `returnLength = 32;
     if (info == IntPtr.Zero || length < 32) return false;
@@ -52,7 +59,11 @@ function stubNative(script: string, overrides: Record<string, string> = {}): str
     (_original, type, name, parameters) => {
       if (!(name in api)) throw new Error(`Missing stub for ${name}`);
       return `  public static ${type} ${name}${parameters} { ${api[name]} }`;
-    }).replace('public class NativePaste {', `public class NativePaste {${NATIVE_STATE}`);
+    }).replace('public class NativePaste {', `public class NativePaste {${NATIVE_STATE}`)
+    // The last Win32 error comes from the simulated state as well.
+    .replace('private static int LastWin32Error() { return Marshal.GetLastWin32Error(); }',
+      'private static int LastWin32Error() { return CountError; }');
+  expect(stubbed).toContain('return CountError;');
   expect(stubbed).not.toContain('[DllImport');
   return stubbed;
 }
@@ -198,7 +209,8 @@ test.skipIf(process.platform !== 'win32').each([
 test.skipIf(process.platform !== 'win32').each([
   ['an admin window is foreground', 12345, 'TargetIntegrity = 0x3000', PasteAbortCode.TargetElevated, 0, 0],
   ['an admin window would need to be brought back', 23456, 'TargetIntegrity = 0x3000', PasteAbortCode.TargetElevated, 0, 0],
-  ['the target integrity level cannot be read', 12345, 'TargetReadable = $false', PasteAbortCode.TargetElevated, 0, 0],
+  ['the target integrity level cannot be read', 12345, 'TargetReadable = $false', PasteAbortCode.TargetUnverified, 0, 0],
+  ['Eve cannot read its own integrity level', 12345, 'OwnReadable = $false; [NativePaste]::TargetIntegrity = 0x1000', PasteAbortCode.TargetUnverified, 0, 0],
   ['the target runs at a lower integrity level', 12345, 'TargetIntegrity = 0x1000', 0, 4, 0],
   ['Eve runs as administrator and the target does not', 12345, 'OwnIntegrity = 0x3000', 0, 4, 0],
   ['Eve and an admin target both run as administrator', 12345, 'OwnIntegrity = 0x3000; [NativePaste]::TargetIntegrity = 0x3000', 0, 4, 0],
@@ -274,3 +286,53 @@ test.skipIf(process.platform !== 'win32')('the one-shot script exits with the ad
     rmSync(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+test.skipIf(process.platform !== 'win32').each([
+  ['an empty clipboard', 'FormatCount = 0', 0],
+  ['two formats', 'FormatCount = 2', 2],
+  ['a failed count', 'FormatCount = 0; [NativePaste]::CountError = 5', -1],
+] as const)('the native format count reports %s', (_case, setup, expected) => {
+  const result = runNativePaste(`
+[NativePaste]::${setup}
+[NativePaste]::CountFormats()
+`);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().trim()).toBe(String(expected));
+});
+
+test.skipIf(process.platform !== 'win32').each([
+  ['nobody holds the clipboard', '$false', 'True'],
+  ['another app holds the clipboard', '$true', 'False'],
+] as const)('the native lock probe reports free when %s and leaves it closed', (_case, held, free) => {
+  const result = runNativePaste(`
+[NativePaste]::ClipboardHeld = ${held}
+[NativePaste]::ClipboardFree()
+[NativePaste]::ClipboardOpens
+`);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().trim().split(/\s+/)).toEqual([free, '0']);
+});
+
+test.skipIf(process.platform !== 'win32')('the persistent helper answers the lock probe and a failed format count', () => {
+  const script = stubNative(buildPersistentPasteScript())
+    .replace('public static int CountError = 0;', 'public static int CountError = 5;')
+    .replace('public static int FormatCount = 1;', 'public static int FormatCount = 0;');
+  const result = Bun.spawnSync(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64')], {
+    stdin: Buffer.from('{"id":1,"type":"free"}\n{"id":2,"type":"formats"}\n'), windowsHide: true,
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().trim().split(/\r?\n/).map(line => JSON.parse(line))).toEqual([
+    { id: 1, type: 'free', free: true }, { id: 2, type: 'formats', formats: -1 },
+  ]);
+}, 60_000);
+
+test.each([
+  ['paste', buildPersistentPasteScript],
+  ['snapshot', buildForegroundSnapshotScript],
+] as const)('the %s helper launch fits the Windows command line with room to grow', (_channel, build) => {
+  const script = build();
+  const commandLine = `powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`;
+  expect(commandLine.length).toBeLessThan(32_767 - 4096);
+  expect(script).not.toMatch(/^[ 	]*\/\//m);
+});

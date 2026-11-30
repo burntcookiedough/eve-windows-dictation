@@ -7,7 +7,14 @@ export const PasteAbortCode = {
   TargetElevated: 23,
   // SendInput inserted no keys, for example because a secure desktop took over.
   InputBlocked: 24,
+  // The keydown window's integrity level could not be read (SYSTEM, protected
+  // or another user's process), so Eve cannot tell whether the keys would land.
+  TargetUnverified: 25,
 } as const;
+
+// Comment-only C# lines are dropped before launch. The persistent helpers start
+// with -EncodedCommand, which must fit Windows' 32,767-character command line.
+const CSHARP_COMMENT_LINES = /^[ \t]*\/\/.*\n/gm;
 
 // Both launch paths use the same native window checks and SendInput sequence.
 const ADD_NATIVE_PASTE_TYPE = `
@@ -69,8 +76,14 @@ public class NativePaste {
   public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")]
   public static extern uint GetClipboardSequenceNumber();
-  [DllImport("user32.dll")]
+  [DllImport("user32.dll", SetLastError=true)]
   public static extern int CountClipboardFormats();
+  [DllImport("kernel32.dll")]
+  public static extern void SetLastError(uint errorCode);
+  [DllImport("user32.dll")]
+  public static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")]
+  public static extern bool CloseClipboard();
   [DllImport("user32.dll")]
   public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("kernel32.dll")]
@@ -121,15 +134,36 @@ public class NativePaste {
   }
 
   // Windows drops input sent to a window of a higher integrity level (UIPI),
-  // and the send can still report success. A level that cannot be read
-  // counts as higher, so Eve never sends keys it cannot account for.
-  private static bool InputReaches(IntPtr target) {
+  // and the send can still report success. A level that cannot be read is
+  // refused as well, so Eve never sends keys it cannot account for. UIAccess
+  // processes run at a raised RID, which this comparison already covers.
+  // Returns 0 when the keys can land, otherwise the abort code.
+  private static int InputRefusal(IntPtr target) {
     uint processId;
     GetWindowThreadProcessId(target, out processId);
-    if (processId == 0) return false;
+    if (processId == 0) return ${PasteAbortCode.TargetUnverified};
     long own = ProcessIntegrity((uint)System.Diagnostics.Process.GetCurrentProcess().Id);
     long theirs = ProcessIntegrity(processId);
-    return own >= 0 && theirs >= 0 && theirs <= own;
+    if (own < 0 || theirs < 0) return ${PasteAbortCode.TargetUnverified};
+    return theirs <= own ? 0 : ${PasteAbortCode.TargetElevated};
+  }
+
+  private static int LastWin32Error() { return Marshal.GetLastWin32Error(); }
+
+  // The number of clipboard formats, read without opening the clipboard, or
+  // -1 when Windows reports a failure rather than an empty clipboard.
+  public static int CountFormats() {
+    SetLastError(0);
+    int count = CountClipboardFormats();
+    return count == 0 && LastWin32Error() != 0 ? -1 : count;
+  }
+
+  // Whether no other process holds the clipboard open. Opening and closing it
+  // without changes leaves its contents and sequence untouched.
+  public static bool ClipboardFree() {
+    if (!OpenClipboard(IntPtr.Zero)) return false;
+    CloseClipboard();
+    return true;
   }
 
   // Bring the keydown window back only soon after the final, and only while
@@ -156,8 +190,9 @@ public class NativePaste {
       if (IsWindow(target)) {
         // Checked before any activation: a window Eve cannot type into is
         // never brought forward.
-        if (!InputReaches(target)) {
-          return ${PasteAbortCode.TargetElevated};
+        int refusal = InputRefusal(target);
+        if (refusal != 0) {
+          return refusal;
         }
         // The overlay is non-focusable, so the original editor normally remains
         // foreground. Do not reactivate an already-active top-level window: some
@@ -219,7 +254,7 @@ public class NativePaste {
   }
 }
 "@
-`.trim();
+`.trim().replace(CSHARP_COMMENT_LINES, '');
 
 export function buildSendInputScriptContent(): string {
   return `
@@ -271,7 +306,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
       $reply.sequence = [NativePaste]::GetClipboardSequenceNumber()
     }
     'formats' {
-      $reply.formats = [NativePaste]::CountClipboardFormats()
+      $reply.formats = [NativePaste]::CountFormats()
+    }
+    'free' {
+      $reply.free = [NativePaste]::ClipboardFree()
     }
     'paste' {
       $target = [long]$request.targetWindowHandle
@@ -511,7 +549,7 @@ public static class ForegroundTracker {
   }
 }
 "@
-`.trim();
+`.trim().replace(CSHARP_COMMENT_LINES, '');
 
 export function buildForegroundSnapshotScript(): string {
   return `

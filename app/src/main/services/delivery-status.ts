@@ -8,8 +8,10 @@ export function recordingDelivery({ delivery, entryWithGroup, historyFailed }: P
     if (delivery.copied) return historyFailed ? 'history_failed' : elevated ? 'admin_copied' : 'copied_not_pasted';
     if (!entryWithGroup) return 'failed';
     if (elevated) return 'admin_saved';
-    // The user moved on, or Windows took no keys, so Eve kept the dictation in History only.
-    return delivery.reason === 'foreground_changed' || delivery.reason === 'input_blocked' ? 'saved_not_pasted' : 'paste_skipped';
+    // The user moved on, Windows took no keys, or the window could not be
+    // verified, so Eve kept the dictation in History only.
+    return delivery.reason === 'foreground_changed' || delivery.reason === 'input_blocked'
+      || delivery.reason === 'target_unverified' ? 'saved_not_pasted' : 'paste_skipped';
   }
   if (delivery.kind !== 'failed' && historyFailed) return 'history_failed';
   return delivery.kind;
