@@ -436,12 +436,32 @@ one atomic write. An unreadable baseline aborts the paste before replacing it;
 when restoration is disabled, old payloads are not read for preservation.
 
 Eve samples the Windows clipboard sequence on both sides of the baseline read
-and skips the write if the sequence changed or is unavailable. A successful
-dictation write can still be restored after cancellation or foreground refusal.
-The delayed restore requires the post-write sequence and matching text, formats,
-and payload hashes. If the post-write sequence is unavailable, Eve skips paste
-and restoration and reports a copy when read-back confirms the dictation.
+and skips the write if the sequence changed or is unavailable. A baseline
+sequence of 0 is valid, because Windows reports 0 until the session's first
+clipboard write. The sequence read after Eve's write must be nonzero. That read
+waits up to 1.5 seconds and gives up 1.5 seconds before the delivery deadline,
+without a retry. If it is unavailable, Eve skips the paste. When restoration is
+enabled, Eve then restores the baseline and reports that the paste was skipped.
+Otherwise it reports a copy when read-back confirms the dictation.
+
+A successful dictation write can still be restored after cancellation or
+foreground refusal. The delayed restore retries its sequence read once within
+its 1-second read window, then reads the clipboard content. It requires
+matching text, formats, and payload hashes, and a matching sequence when one
+can be read. If the sequence stays unknown, the content signature is the only
+guard. It can replace a user copy only when that copy is identical to the
+dictation in every format, and History also holds that text. Refusing to
+restore instead would leave the dictation over the user's clipboard.
 Electron does not provide a compare-and-swap for the final check and write.
+
+The paste goes only to the window that was foreground at the hotkey keydown,
+and lands whenever that window is still foreground before the delivery
+deadline. Eve brings that window back to the foreground only within 3 seconds
+of the final, and only while the window that was foreground at stop still is.
+The native paste checks both rules when it would activate the window, and again
+after restoring a minimized window. Otherwise Eve neither activates the window
+nor pastes, keeps the dictation in History, and reports "Saved to History, not
+pasted", or "Copied, not pasted" when the delivery leaves the text copied.
 Native format round trips and actual editor insertion still require isolated
 Windows product validation. Clipboard contents are retained only in memory.
 
