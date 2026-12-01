@@ -1,4 +1,4 @@
-"""Capture website demo video and light-theme screenshots on a hosted Windows runner."""
+"""Capture website demo video, overlay pill, and light/dark screenshots on a hosted Windows runner."""
 from __future__ import annotations
 
 import argparse
@@ -15,6 +15,7 @@ import sys
 import time
 import wave
 from ctypes import wintypes
+from io import BytesIO
 from pathlib import Path
 
 import psutil
@@ -189,8 +190,10 @@ def verify_single_insertion(editor_text: str, expected_final: str | None) -> boo
     return bool(expected) and observed == expected
 
 
-def build_screenshot_settings(existing: dict | None = None) -> dict:
-    """Return settings for light-theme screenshots with default hotkeys and clean UI."""
+def build_screenshot_settings(existing: dict | None = None, *, appearance: str = "light") -> dict:
+    """Return settings for themed screenshots with default hotkeys and clean UI."""
+    if appearance not in {"light", "dark"}:
+        raise ValueError(f"Unsupported appearance: {appearance}")
     base = dict(existing or {})
     base.update({
         "hotkey": dict(DEFAULT_QUICK_HOTKEY),
@@ -202,7 +205,7 @@ def build_screenshot_settings(existing: dict | None = None) -> dict:
         "spokenLineBreaks": False,
         "startMinimized": False,
         "launchOnBoot": False,
-        "appearance": "light",
+        "appearance": appearance,
         "checkForUpdates": False,
         "hotwordsEnabled": True,
         "hotwordsCsl": "Kubernetes, CUDA, SQLite, Faster-Whisper",
@@ -212,18 +215,162 @@ def build_screenshot_settings(existing: dict | None = None) -> dict:
     return base
 
 
-def write_demo_transcript(output_txt: Path, spoken_text: str, observed_text: str, target_name: str) -> None:
-    """Write a one-paragraph accessible text alternative describing the demo video."""
+OVERLAY_STATE_OBSERVER_JS = """(() => {
+  const seen = [];
+  const record = () => {
+    const pill = document.querySelector('.eve-pill');
+    const label = document.querySelector('.eve-pill .label')?.textContent?.trim() || '';
+    const phase = pill?.dataset.phase || '';
+    const open = pill?.dataset.open || '';
+    const alert = pill?.dataset.alert || '';
+    const last = seen[seen.length - 1];
+    if (!last || last.phase !== phase || last.label !== label || last.open !== open) {
+      seen.push({ phase, label, open, alert });
+    }
+  };
+  window.evePillStates = seen;
+  const obs = new MutationObserver(record);
+  obs.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  record();
+  return true;
+})()"""
+
+OVERLAY_DONE_TRACKER_JS = """(() => {
+  window.__evePillDoneAt = null;
+  const check = () => {
+    const pill = document.querySelector('.eve-pill');
+    const label = document.querySelector('.eve-pill .label')?.textContent?.trim() || '';
+    if (pill?.dataset.phase === 'done' && pill?.dataset.open === 'true' && label === 'Paste sent') {
+      if (window.__evePillDoneAt === null) window.__evePillDoneAt = performance.now();
+    } else {
+      window.__evePillDoneAt = null;
+    }
+  };
+  if (!window.__evePillObserverInstalled) {
+    window.__evePillObserverInstalled = true;
+    new MutationObserver(check).observe(document.body, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+    });
+  }
+  check();
+  return true;
+})()"""
+
+OVERLAY_DONE_READ_JS = """(() => {
+  const pill = document.querySelector('.eve-pill');
+  const label = document.querySelector('.eve-pill .label')?.textContent?.trim() || '';
+  return {
+    phase: pill?.dataset.phase || '',
+    open: pill?.dataset.open || '',
+    label,
+    elapsedSinceDoneMs: window.__evePillDoneAt === null ? null : performance.now() - window.__evePillDoneAt,
+  };
+})()"""
+
+
+def _dedupe_in_order(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def write_demo_transcript(
+    output_txt: Path,
+    spoken_text: str,
+    observed_text: str,
+    target_name: str,
+    pill_states: list[dict] | None = None,
+) -> None:
+    """Write a one-paragraph accessible text alternative matching the observed pill states."""
+    if pill_states is None:
+        has_starting = True
+        live_timers: list[str] = []
+        working_label = "Transcribing"
+        done_label = "Paste sent"
+    else:
+        has_starting = any(
+            s.get("phase") == "starting" and s.get("label") == "Starting" for s in pill_states
+        )
+        live_timers = _dedupe_in_order([
+            str(s["label"]) for s in pill_states
+            if s.get("phase") == "live" and s.get("label")
+        ])
+        working_labels = [
+            str(s["label"]) for s in pill_states
+            if s.get("phase") == "working" and s.get("label")
+        ]
+        working_label = working_labels[-1] if working_labels else "Transcribing"
+        done_labels = [
+            str(s["label"]) for s in pill_states
+            if s.get("phase") == "done" and s.get("label")
+        ]
+        done_label = done_labels[-1] if done_labels else "Paste sent"
+
+    if len(live_timers) >= 2:
+        timer_phrase = f"a live timer ({live_timers[0]} to {live_timers[-1]})"
+    elif len(live_timers) == 1:
+        timer_phrase = f"a live timer ({live_timers[0]})"
+    else:
+        timer_phrase = "a live timer"
+
+    opening_clause = (
+        f", briefly showing \"Starting\" before switching to {timer_phrase}"
+        if has_starting
+        else f", where it expands with {timer_phrase}"
+    )
+
     paragraph = (
         f"Screen recording of Eve dictating into {target_name}. "
         f"With {target_name} open and focused, pressing the Quick Dictation hotkey opens Eve's "
-        "translucent pill near the bottom of the screen, where it expands with a live timer and "
+        f"translucent pill near the bottom of the screen{opening_clause} and "
         f"voice activity indicator while the phrase \"{spoken_text}\" is spoken. "
-        "Pressing the hotkey again stops recording, the pill briefly shows transcribing status, "
+        f"Pressing the hotkey again stops recording, the pill displays \"{working_label}\", "
         f"and the recognized text (\"{observed_text}\") is pasted once into {target_name} "
-        "before the pill shows a completed word count and fades out."
+        f"while the pill shows a checkmark with \"{done_label}\" before fading out."
     )
     output_txt.write_text(paragraph + "\n", encoding="utf-8")
+
+
+def crop_overlay_pill(png_bytes: bytes, output_png: Path, padding: int = 16) -> tuple[int, int]:
+    """Verify transparent background and tightly crop the overlay pill PNG around its alpha bounds."""
+    with Image.open(BytesIO(png_bytes)) as raw:
+        img = raw.convert("RGBA")
+    width, height = img.size
+    corners = [
+        img.getpixel((0, 0)),
+        img.getpixel((width - 1, 0)),
+        img.getpixel((0, height - 1)),
+        img.getpixel((width - 1, height - 1)),
+    ]
+    if any(px[3] != 0 for px in corners):
+        raise MediaCaptureError(f"Overlay screenshot background is not transparent: corners={corners}")
+    bbox = img.getchannel("A").getbbox()
+    if bbox is None:
+        raise MediaCaptureError("Overlay screenshot is completely transparent")
+    left, top, right, bottom = bbox
+    crop_left = max(0, left - padding)
+    crop_top = max(0, top - padding)
+    crop_right = min(width, right + padding)
+    crop_bottom = min(height, bottom + padding)
+    if (crop_right - crop_left) % 2 == 1:
+        if crop_right < width:
+            crop_right += 1
+        elif crop_left > 0:
+            crop_left -= 1
+    if (crop_bottom - crop_top) % 2 == 1:
+        if crop_bottom < height:
+            crop_bottom += 1
+        elif crop_top > 0:
+            crop_top -= 1
+    cropped = img.crop((crop_left, crop_top, crop_right, crop_bottom))
+    if cropped.width <= cropped.height or cropped.height < 40:
+        raise MediaCaptureError(f"Unexpected cropped overlay pill size: {cropped.size}")
+    cropped.save(output_png, format="PNG", optimize=True)
+    return cropped.size
 
 
 def _round_card(image_path: Path, target_size: tuple[int, int], border_color: tuple[int, int, int, int]) -> Image.Image:
@@ -244,10 +391,16 @@ def _round_card(image_path: Path, target_size: tuple[int, int], border_color: tu
     return rounded
 
 
-def _paste_with_shadow(canvas: Image.Image, card: Image.Image, position: tuple[int, int], shadow_alpha: int) -> None:
+def _paste_with_shadow(
+    canvas: Image.Image,
+    card: Image.Image,
+    position: tuple[int, int],
+    shadow_alpha: int,
+    shadow_rgb: tuple[int, int, int] = (18, 18, 16),
+) -> None:
     pad = 40
     shadow_layer = Image.new("RGBA", (card.width + pad * 2, card.height + pad * 2), (0, 0, 0, 0))
-    shadow_shape = Image.new("RGBA", card.size, (18, 18, 16, shadow_alpha))
+    shadow_shape = Image.new("RGBA", card.size, (*shadow_rgb, shadow_alpha))
     alpha = card.getchannel("A")
     shadow_layer.paste(shadow_shape, (pad, pad + 14), alpha)
     shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=22))
@@ -260,21 +413,36 @@ def compose_hero_image(
     home_png: Path,
     history_png: Path,
     output_png: Path,
+    *,
+    theme: str = "light",
 ) -> None:
-    """Compose a 2400x1370 hero image from light-theme Insights, Home, and History captures."""
+    """Compose a 2400x1370 hero image from Insights, Home, and History captures for a theme."""
+    if theme not in {"light", "dark"}:
+        raise ValueError(f"Unsupported hero theme: {theme}")
     width, height = 2400, 1370
-    canvas = Image.new("RGBA", (width, height), (235, 235, 232, 255))
     side_size = (720, 1080)
     center_size = (800, 1200)
-    border = (20, 20, 20, 38)
+    if theme == "light":
+        canvas_bg = (235, 235, 232, 255)
+        side_border = (20, 20, 20, 38)
+        center_border = (20, 20, 20, 56)
+        shadow_rgb = (18, 18, 16)
+        side_shadow_alpha, center_shadow_alpha = 34, 52
+    else:
+        canvas_bg = (10, 10, 10, 255)
+        side_border = (255, 255, 255, 38)
+        center_border = (255, 255, 255, 56)
+        shadow_rgb = (0, 0, 0)
+        side_shadow_alpha, center_shadow_alpha = 90, 130
 
-    insights_card = _round_card(insights_png, side_size, border)
-    history_card = _round_card(history_png, side_size, border)
-    home_card = _round_card(home_png, center_size, (20, 20, 20, 56))
+    canvas = Image.new("RGBA", (width, height), canvas_bg)
+    insights_card = _round_card(insights_png, side_size, side_border)
+    history_card = _round_card(history_png, side_size, side_border)
+    home_card = _round_card(home_png, center_size, center_border)
 
-    _paste_with_shadow(canvas, insights_card, (250, 145), 34)
-    _paste_with_shadow(canvas, history_card, (1430, 145), 34)
-    _paste_with_shadow(canvas, home_card, (800, 85), 52)
+    _paste_with_shadow(canvas, insights_card, (250, 145), side_shadow_alpha, shadow_rgb)
+    _paste_with_shadow(canvas, history_card, (1430, 145), side_shadow_alpha, shadow_rgb)
+    _paste_with_shadow(canvas, home_card, (800, 85), center_shadow_alpha, shadow_rgb)
 
     canvas.convert("RGB").save(output_png, format="PNG", optimize=True)
 
@@ -827,7 +995,10 @@ async def record_demo_with_notepad(
                 foreground_trace["after_idle"] = win32.foreground_info(hwnd)
                 return hotkey_started
 
-            hotkey_delay_ms = await _capture_gdigrab_recording(raw_mkv, geom["capture"], drive)
+            async with hosted.overlay_observer(main, install) as overlay:
+                await overlay.eval(OVERLAY_STATE_OBSERVER_JS)
+                hotkey_delay_ms = await _capture_gdigrab_recording(raw_mkv, geom["capture"], drive)
+                pill_states = await overlay.eval("window.evePillStates || []")
 
             state = await main.eval("window.eveQaState")
             finals = state["finals"]
@@ -851,17 +1022,20 @@ async def record_demo_with_notepad(
                     f"reason={diagnostics.get('b4_perf', {}).get('pastePreDispatchReason') if diagnostics.get('b4_perf') else None})",
                     diagnostics,
                 )
+            if not any(s.get("phase") == "done" and s.get("label") == "Paste sent" for s in pill_states):
+                raise MediaCaptureError(f"overlay-paste-sent-not-observed: {pill_states}")
         finally:
             if notepad.poll() is None:
                 notepad.kill()
                 notepad.wait(timeout=5)
 
     probe = postprocess_demo_video(raw_mkv, Path(demo_clip["audio"]), hotkey_delay_ms, final_mp4, poster_png)
-    write_demo_transcript(transcript_txt, demo_clip["text"], final_text.strip(), "Windows Notepad")
+    write_demo_transcript(transcript_txt, demo_clip["text"], final_text.strip(), "Windows Notepad", pill_states=pill_states)
     return {
         "target": "notepad",
         "observed_text": final_text.strip(),
         "capture_rect": [cap_x, cap_y, cap_w, cap_h],
+        "pill_states": pill_states,
         "notepad_diagnostics": diagnostics,
         "probe": probe,
     }
@@ -919,7 +1093,10 @@ async def record_demo_with_fallback_editor(
                 await asyncio.sleep(2.0)
                 return hotkey_started
 
-            hotkey_delay_ms = await _capture_gdigrab_recording(raw_mkv, geom["capture"], drive)
+            async with hosted.overlay_observer(main, install) as overlay:
+                await overlay.eval(OVERLAY_STATE_OBSERVER_JS)
+                hotkey_delay_ms = await _capture_gdigrab_recording(raw_mkv, geom["capture"], drive)
+                pill_states = await overlay.eval("window.evePillStates || []")
 
             state = await main.eval("window.eveQaState")
             finals = state["finals"]
@@ -927,19 +1104,111 @@ async def record_demo_with_fallback_editor(
             editor = await desktop.send("read", final=final_text)
             if not verify_single_insertion(editor["text"], final_text):
                 raise MediaCaptureError("fallback-editor-insertion-mismatch")
+            if not any(s.get("phase") == "done" and s.get("label") == "Paste sent" for s in pill_states):
+                raise MediaCaptureError(f"overlay-paste-sent-not-observed: {pill_states}")
     finally:
         if editor_proc.returncode is None:
             editor_proc.kill()
         await editor_proc.wait()
 
     probe = postprocess_demo_video(raw_mkv, Path(demo_clip["audio"]), hotkey_delay_ms, final_mp4, poster_png)
-    write_demo_transcript(transcript_txt, demo_clip["text"], final_text.strip(), "the test editor")
+    write_demo_transcript(transcript_txt, demo_clip["text"], final_text.strip(), "the test editor", pill_states=pill_states)
     return {
         "target": "desktop-editor",
         "observed_text": final_text.strip(),
         "capture_rect": [cap_x, cap_y, cap_w, cap_h],
+        "pill_states": pill_states,
         "probe": probe,
     }
+
+
+async def capture_overlay_pill(root: Path, install: Path, clip: dict, out_dir: Path) -> dict:
+    """Capture the standalone overlay pill in its 'Paste sent' done state with transparent background."""
+    target_path = out_dir / "eve-overlay.png"
+    editor_proc = await asyncio.create_subprocess_exec(
+        sys.executable, str(hosted.HERE / "desktop.py"),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
+    )
+    desktop = hosted.Desktop(editor_proc)
+    try:
+        async with hosted.app_session(root, install, clip, trace=False, label="overlay-pill") as (main, _process, _owner, _stdout, _stderr):
+            await dismiss_launch_intro(main)
+            await main.eval("window.murmurMain.closeWindow()")
+            await asyncio.sleep(0.4)
+
+            async with hosted.overlay_observer(main, install) as overlay:
+                await overlay.send("Emulation.setDeviceMetricsOverride", {
+                    "width": OVERLAY_WIDTH,
+                    "height": OVERLAY_HEIGHT,
+                    "deviceScaleFactor": 4,
+                    "mobile": False,
+                })
+                try:
+                    await overlay.eval(OVERLAY_DONE_TRACKER_JS)
+                    for _attempt in range(2):
+                        await desktop.send("reset")
+                        await desktop.send("key", mode="quick")
+                        await hosted.poll(
+                            lambda: hosted.recording(main),
+                            lambda value: value["state"] in hosted.LISTENING,
+                            10,
+                        )
+                        await asyncio.sleep(clip["duration_s"] + 0.3)
+                        await desktop.send("key", mode="quick")
+
+                        deadline = time.perf_counter() + 45
+                        pill_state = None
+                        while time.perf_counter() < deadline:
+                            candidate = await overlay.eval(OVERLAY_DONE_READ_JS)
+                            if (
+                                candidate.get("phase") == "done"
+                                and candidate.get("open") == "true"
+                                and candidate.get("label") == "Paste sent"
+                            ):
+                                pill_state = candidate
+                                break
+                            await asyncio.sleep(0.025)
+                        if pill_state is None:
+                            raise MediaCaptureError("Overlay pill did not enter 'Paste sent' done state")
+
+                        elapsed_ms = pill_state.get("elapsedSinceDoneMs") or 0
+                        if elapsed_ms < 280:
+                            await asyncio.sleep((280 - elapsed_ms) / 1000.0)
+
+                        shot = await overlay.send(
+                            "Page.captureScreenshot",
+                            {"format": "png", "fromSurface": True, "omitBackground": True},
+                        )
+                        post_state = await overlay.eval(OVERLAY_DONE_READ_JS)
+                        if (
+                            post_state.get("phase") == "done"
+                            and post_state.get("open") == "true"
+                            and post_state.get("label") == "Paste sent"
+                        ):
+                            size = crop_overlay_pill(base64.b64decode(shot["data"]), target_path)
+                            return {
+                                "file": "eve-overlay.png",
+                                "size": list(size),
+                                "bytes": target_path.stat().st_size,
+                                "label": "Paste sent",
+                            }
+
+                        await hosted.poll(
+                            lambda: hosted.recording(main),
+                            lambda value: value["state"] == "idle",
+                            10,
+                        )
+                        await asyncio.sleep(1.2)
+                    raise MediaCaptureError("Overlay pill dwell elapsed before screenshot completed")
+                finally:
+                    await overlay.send("Emulation.clearDeviceMetricsOverride", {})
+    finally:
+        if editor_proc.returncode is None:
+            editor_proc.kill()
+        await editor_proc.wait()
 
 
 async def seed_history(root: Path, install: Path, clips: list[dict]) -> list[str]:
@@ -968,89 +1237,139 @@ async def seed_history(root: Path, install: Path, clips: list[dict]) -> list[str
     return observed_finals
 
 
+def verify_home_streak_text(streak_info: dict | None) -> None:
+    """Assert Home Streak displays '1 day' and never '1 days'."""
+    if not streak_info:
+        raise MediaCaptureError("Home Streak row missing or still loading")
+    num = str(streak_info.get("num") or "").strip()
+    unit = str(streak_info.get("unit") or "").strip()
+    body_text = str(streak_info.get("bodyText") or "")
+    if num != "1" or unit != "day":
+        raise MediaCaptureError(f"Expected Home Streak to show '1 day', observed '{num} {unit}'")
+    if "1 days" in body_text.lower():
+        raise MediaCaptureError("Home UI unexpectedly contains '1 days'")
+
+
 async def capture_screenshots(root: Path, install: Path, clip: dict, out_dir: Path) -> dict:
-    """Capture Home, Insights, History, and Settings in light theme at 600x900@2x via CDP."""
+    """Capture Home, Insights, History, Settings, and Hero in light and dark themes at 600x900@2x via CDP."""
     profile = root / "profile" / "Eve"
     settings_path = profile / "settings.json"
     existing = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
-    settings_path.write_text(json.dumps(build_screenshot_settings(existing), indent=2), encoding="utf-8")
+    settings_path.write_text(json.dumps(build_screenshot_settings(existing, appearance="light"), indent=2), encoding="utf-8")
 
     captured: dict[str, dict] = {}
     async with hosted.app_session(root, install, clip, trace=False, label="screenshots") as (main, _process, _owner, _stdout, _stderr):
         await dismiss_launch_intro(main)
-        await main.eval("window.murmurMain.updateSetting('appearance', 'light')")
-        await hosted.poll(
-            lambda: main.eval("document.querySelector('.eve-shell--light') !== null"),
-            bool,
-            10,
-            failure="renderer-command-error",
-        )
         await main.send("Emulation.setDeviceMetricsOverride", {
             "width": 600,
             "height": 900,
             "deviceScaleFactor": 2,
             "mobile": False,
         })
-        await asyncio.sleep(0.8)
-
-        views = [
-            ("home", "eve-home.png"),
-            ("insights", "eve-insights.png"),
-            ("history", "eve-history.png"),
-            ("settings", "eve-settings.png"),
-        ]
-        for view, filename in views:
-            clicked = await main.eval(
-                f"(() => {{ const btn = document.querySelector('[data-view=\"{view}\"]'); "
-                "if (!btn) return false; btn.click(); return true; })()"
-            )
-            if not clicked:
-                raise MediaCaptureError(f"Navigation tab not found for {view}")
-            if view in {"history", "settings"}:
-                await main.eval(
-                    f"document.querySelector('[data-scroll-owner=\"{view}\"]')?.scrollTo(0, 0)"
+        try:
+            for theme in ("light", "dark"):
+                expected_bg = "rgb(244, 244, 242)" if theme == "light" else "rgb(11, 11, 11)"
+                expect_light_class = "true" if theme == "light" else "false"
+                await main.eval(f"window.murmurMain.updateSetting('appearance', {json.dumps(theme)})")
+                await hosted.poll(
+                    lambda expect=expect_light_class, bg=expected_bg: main.eval(
+                        "(() => {"
+                        " const shell = document.querySelector('.eve-shell');"
+                        " if (!shell) return false;"
+                        f" const hasLight = shell.classList.contains('eve-shell--light') === {expect};"
+                        f" return hasLight && getComputedStyle(shell).backgroundColor === {json.dumps(bg)};"
+                        "})()"
+                    ),
+                    bool,
+                    10,
+                    failure="renderer-command-error",
                 )
-            await asyncio.sleep(1.5)
+                await asyncio.sleep(0.8)
 
-            if view == "history":
-                filters = await main.eval(
-                    "[...document.querySelectorAll('[data-history-session-filter]')]"
-                    ".map(el => el.dataset.historySessionFilter)"
-                )
-                entry_count = await main.eval("document.querySelectorAll('[data-history-entry]').length")
-                if "edited" in filters:
-                    raise MediaCaptureError("History UI unexpectedly contains 'edited' filter")
-                if entry_count != len(SYNTHETIC_CLIPS):
-                    raise MediaCaptureError(
-                        f"Expected exactly {len(SYNTHETIC_CLIPS)} unique History entries, observed {entry_count}"
+                suffix = "" if theme == "light" else "-dark"
+                for view in ("home", "insights", "history", "settings"):
+                    filename = f"eve-{view}{suffix}.png"
+                    clicked = await main.eval(
+                        f"(() => {{ const btn = document.querySelector('[data-view=\"{view}\"]'); "
+                        "if (!btn) return false; btn.click(); return true; })()"
                     )
+                    if not clicked:
+                        raise MediaCaptureError(f"Navigation tab not found for {view}")
+                    if view in {"history", "settings"}:
+                        await main.eval(
+                            f"document.querySelector('[data-scroll-owner=\"{view}\"]')?.scrollTo(0, 0)"
+                        )
+                    await asyncio.sleep(1.5)
 
-            if view == "settings":
-                body_text = await main.eval("document.body.innerText")
-                lower = body_text.lower()
-                if "clean prompt" in lower:
-                    raise MediaCaptureError("Settings UI unexpectedly contains 'Clean Prompt'")
-                if "final period" not in lower or "line breaks" not in lower:
-                    raise MediaCaptureError("Settings UI missing current Text toggles")
+                    if view == "home":
+                        streak_info = await hosted.poll(
+                            lambda: main.eval(
+                                "(() => {"
+                                " const rows = [...document.querySelectorAll('.home-stat-row')];"
+                                " const row = rows.find(r => r.firstElementChild?.textContent?.trim() === 'Streak');"
+                                " if (!row) return null;"
+                                " const num = row.querySelector('b > span')?.textContent?.trim() || '';"
+                                " const unit = row.querySelector('b > small')?.textContent?.trim() || '';"
+                                " if (!num || num === '—' || !unit) return null;"
+                                " return { num, unit, bodyText: document.body.innerText };"
+                                "})()"
+                            ),
+                            bool,
+                            15,
+                            failure="renderer-command-error",
+                        )
+                        verify_home_streak_text(streak_info)
 
-            shot = await main.send("Page.captureScreenshot", {"format": "png", "fromSurface": True})
-            png_bytes = base64.b64decode(shot["data"])
-            target_path = out_dir / filename
-            target_path.write_bytes(png_bytes)
-            with Image.open(target_path) as img:
-                captured[view] = {"file": filename, "size": list(img.size), "bytes": len(png_bytes)}
+                    if view == "history":
+                        filters = await main.eval(
+                            "[...document.querySelectorAll('[data-history-session-filter]')]"
+                            ".map(el => el.dataset.historySessionFilter)"
+                        )
+                        entry_count = await main.eval("document.querySelectorAll('[data-history-entry]').length")
+                        if "edited" in filters:
+                            raise MediaCaptureError("History UI unexpectedly contains 'edited' filter")
+                        if entry_count != len(SYNTHETIC_CLIPS):
+                            raise MediaCaptureError(
+                                f"Expected exactly {len(SYNTHETIC_CLIPS)} unique History entries, observed {entry_count}"
+                            )
 
-        await main.send("Emulation.clearDeviceMetricsOverride", {})
+                    if view == "settings":
+                        body_text = await main.eval("document.body.innerText")
+                        lower = body_text.lower()
+                        if "clean prompt" in lower:
+                            raise MediaCaptureError("Settings UI unexpectedly contains 'Clean Prompt'")
+                        if "final period" not in lower or "line breaks" not in lower:
+                            raise MediaCaptureError("Settings UI missing current Text toggles")
+                        selected_appearance = await main.eval(
+                            "document.querySelector('[aria-label=\"Appearance\"] .settings-segment.selected')"
+                            "?.textContent?.trim() || ''"
+                        )
+                        if selected_appearance != theme:
+                            raise MediaCaptureError(
+                                f"Settings Appearance mismatch: expected {theme!r}, observed {selected_appearance!r}"
+                            )
 
-    hero_path = out_dir / "eve-hero.png"
-    compose_hero_image(
-        out_dir / "eve-insights.png",
-        out_dir / "eve-home.png",
-        out_dir / "eve-history.png",
-        hero_path,
-    )
-    with Image.open(hero_path) as hero_img:
-        captured["hero"] = {"file": "eve-hero.png", "size": list(hero_img.size), "bytes": hero_path.stat().st_size}
+                    shot = await main.send("Page.captureScreenshot", {"format": "png", "fromSurface": True})
+                    png_bytes = base64.b64decode(shot["data"])
+                    target_path = out_dir / filename
+                    target_path.write_bytes(png_bytes)
+                    with Image.open(target_path) as img:
+                        captured[f"{view}{suffix}"] = {"file": filename, "size": list(img.size), "bytes": len(png_bytes)}
+        finally:
+            await main.send("Emulation.clearDeviceMetricsOverride", {})
+
+    for theme, suffix in (("light", ""), ("dark", "-dark")):
+        hero_name = f"eve-hero{suffix}.png"
+        hero_path = out_dir / hero_name
+        compose_hero_image(
+            out_dir / f"eve-insights{suffix}.png",
+            out_dir / f"eve-home{suffix}.png",
+            out_dir / f"eve-history{suffix}.png",
+            hero_path,
+            theme=theme,
+        )
+        with Image.open(hero_path) as hero_img:
+            captured[f"hero{suffix}"] = {"file": hero_name, "size": list(hero_img.size), "bytes": hero_path.stat().st_size}
     return captured
 
 
@@ -1131,10 +1450,13 @@ async def run(args: argparse.Namespace) -> None:
         demo_info = await record_demo_with_fallback_editor(root, install, clips[0], out_dir, win32)
         demo_info["notepad_fallback_reason"] = f"{type(exc).__name__}: {exc}"
 
-    # Reset the QA profile after demo retries so history.db has zero duplicate entries.
+    # Reset the QA profile after demo/overlay runs so history.db has zero duplicate entries.
+    reset_eve_profile(root)
+    overlay_info = await capture_overlay_pill(root, install, clips[0], out_dir)
     reset_eve_profile(root)
     seeded_finals = await seed_history(root, install, [*clips[1:], clips[0]])
     screenshots = await capture_screenshots(root, install, clips[0], out_dir)
+    screenshots["overlay"] = overlay_info
 
     manifest = {
         "version": os.environ.get("VERIFIED_VERSION"),
