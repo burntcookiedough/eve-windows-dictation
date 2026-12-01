@@ -57,7 +57,7 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                                        output=root / "evidence.json", entity_audit=root / "audit.json")
                 app = args.source / "app"
                 app.mkdir(parents=True)
-                (app / "package.json").write_text('{"version": "0.9.0-beta.2"}', encoding="utf-8")
+                (app / "package.json").write_text('{"version": "0.9.0-beta.3"}', encoding="utf-8")
                 server = args.source / "server"
                 python = server / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
                 python.parent.mkdir(parents=True)
@@ -117,7 +117,7 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         await replay.run_gpu(args, candidate=NEW_CANDIDATE)
                         health.assert_awaited_once_with(789, "cuda", "large-v3-turbo", 1800,
-                                                       expected_version="0.9.0-beta.2")
+                                                       expected_version="0.9.0-beta.3")
                         evidence = json.loads(args.output.read_text(encoding="utf-8"))
                         audit = json.loads(args.entity_audit.read_text(encoding="utf-8"))
                         self.assertEqual(evidence["candidate"], NEW_CANDIDATE)

@@ -21,9 +21,9 @@ NEW_CANDIDATE = {
 
 class AcceptanceScoreTests(unittest.TestCase):
     def test_cli_defaults_to_the_published_beta_candidate(self):
-        candidate = {"release_tag": "v0.9.0-beta.1",
-                     "commit": "9fd6bf0f9fdef32b9217fc5825f669da62f709dd",
-                     "manifest_sha256": "8044025a18378e2d5e1990b184a358066d971e7d41780f39683c9b90209bd9c7"}
+        candidate = {"release_tag": "v0.9.0-beta.2",
+                     "commit": "c7436adebeb46ce45d003f767cc57e2fd581e62f",
+                     "manifest_sha256": "7d5c59b3b78f093963ca1ce55a9d248b7a907ca36bd2bd777ca321001d10c8c5"}
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             evidence, report = root / "evidence.json", root / "report.md"
@@ -31,14 +31,14 @@ class AcceptanceScoreTests(unittest.TestCase):
             args = ["score.py", "--output", str(report), str(evidence)]
             with patch("sys.argv", args):
                 self.assertEqual(score.main(), 2)
-            self.assertIn("published release `v0.9.0-beta.1`", report.read_text(encoding="utf-8"))
+            self.assertIn("published release `v0.9.0-beta.2`", report.read_text(encoding="utf-8"))
             with patch("sys.argv", [*args, "--lifecycle-run", "123"]):
                 with self.assertRaises(SystemExit) as caught:
                     score.main()
                 self.assertEqual(caught.exception.code, 2)
 
     def test_cli_scores_published_pr_evidence_against_its_pins(self):
-        candidate = {"release_tag": "v0.9.0-beta.1", "commit": "ab" * 20, "manifest_sha256": "cd" * 32}
+        candidate = {"release_tag": "v0.9.0-beta.2", "commit": "ab" * 20, "manifest_sha256": "cd" * 32}
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             evidence, report = root / "evidence.json", root / "report.md"
@@ -46,7 +46,7 @@ class AcceptanceScoreTests(unittest.TestCase):
             args = ["score.py", "--output", str(report), "--published-candidate", *candidate.values(), str(evidence)]
             with patch("sys.argv", args):
                 self.assertEqual(score.main(), 2)
-            self.assertIn("published release `v0.9.0-beta.1`", report.read_text(encoding="utf-8"))
+            self.assertIn("published release `v0.9.0-beta.2`", report.read_text(encoding="utf-8"))
             with patch("sys.argv", [*args, "--lifecycle-run", "123"]):
                 with self.assertRaises(SystemExit) as caught:
                     score.main()
