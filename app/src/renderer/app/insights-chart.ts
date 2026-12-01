@@ -1,4 +1,5 @@
 import type { InsightsTrendPoint } from '../../shared/types.js';
+import { localeDate, localeNumber } from './locale-format.js';
 
 /**
  * The primary Insights chart is daily dictation time: persisted audio seconds
@@ -359,7 +360,7 @@ function dayOrdinal(dayKey: string): number | null {
 function formatDayLabel(dayKey: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
   if (!match) return dayKey;
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).toLocaleDateString('en-US', {
+  return localeDate(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])), 'en-US', {
     month: 'short',
     day: 'numeric',
   });
@@ -382,14 +383,14 @@ function formatCompact(value: number): string {
   if (!Number.isFinite(value)) return '0';
   if (value >= EXTREME_DURATION_SECONDS) return value.toExponential(2);
   if (value < 10) return value.toFixed(1).replace(/\.0$/, '');
-  return Math.round(value).toLocaleString('en-US');
+  return localeNumber(Math.round(value), 'en-US');
 }
 
 function formatChartCount(value: number): string {
   const safeValue = finiteNonNegative(value);
   return safeValue < 1
-    ? safeValue.toLocaleString('en-US', { maximumFractionDigits: 1 })
-    : Math.round(safeValue).toLocaleString('en-US');
+    ? localeNumber(safeValue, 'en-US', { maximumFractionDigits: 1 })
+    : localeNumber(Math.round(safeValue), 'en-US');
 }
 
 function pathNumber(value: number): string {

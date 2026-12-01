@@ -9,6 +9,7 @@
   } from '$shared/types';
   import { formatDayUnit } from '$shared/insights';
   import { createLatestRequestGuard } from '../latest-request';
+  import { localeDate, localeNumber } from '../locale-format';
   import PrimaryPage from '../components/PrimaryPage.svelte';
   import { buildDictationTimeChart, buildWordsAreaChart, formatInsightsDuration } from '../insights-chart';
   import type { DictationTimeChart, WordsAreaChart } from '../insights-chart';
@@ -127,7 +128,7 @@
   }
 
   function formatInteger(value: number): string {
-    return Math.round(finiteNonNegative(value)).toLocaleString();
+    return localeNumber(Math.round(finiteNonNegative(value)));
   }
 
   function formatDuration(seconds: number): string {
@@ -140,7 +141,7 @@
   }
 
   function formatEntryDate(timestamp: number): string {
-    return new Date(timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    return localeDate(timestamp, 'en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   }
 
   function formatEntryWpm(entry: InsightsEntryStat): number {
@@ -274,7 +275,7 @@
       const date = parseDateKey(cell.date);
       if (!date) continue;
       if (date.getMonth() !== previousMonth && date.getDate() <= 7 && week < 52) {
-        months.push({ week, label: date.toLocaleDateString('en-US', { month: 'short' }) });
+        months.push({ week, label: localeDate(date, 'en-US', { month: 'short' }) });
       }
       previousMonth = date.getMonth();
     }
@@ -309,7 +310,7 @@
 
   function formatDay(dateKey: string): string {
     const date = parseDateKey(dateKey);
-    return date?.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) ?? dateKey;
+    return date ? localeDate(date, 'en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : dateKey;
   }
 
   function parseDateKey(value: string): Date | null {
@@ -350,7 +351,7 @@
   }
 
   function formatStatCount(value: number): string {
-    return Math.round(finiteNonNegative(value)).toLocaleString();
+    return localeNumber(Math.round(finiteNonNegative(value)));
   }
 </script>
 

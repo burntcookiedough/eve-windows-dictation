@@ -5,7 +5,10 @@ import { readFileSync } from 'node:fs';
 // headless trace live in scripts/perf/ui-switch-trace.mjs.
 const read = (path: string) => readFileSync(new URL(`../src/renderer/app/${path}`, import.meta.url), 'utf8');
 const appCss = read('app.css');
+const homeView = read('views/HomeView.svelte');
 const insightsView = read('views/InsightsView.svelte');
+const historyView = read('views/HistoryView.svelte');
+const insightsChart = read('insights-chart.ts');
 
 function cssRule(css: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -29,5 +32,19 @@ describe('renderer render-cost guards', () => {
     expect(appCss).toContain('animation: home-cell .6s var(--ease) backwards;');
     expect(insightsView).toContain('animation: cell-in .6s var(--ease) backwards;');
     expect(`${appCss}\n${insightsView}`).not.toMatch(/animation:\s*(page-rise|home-cell|cell-in)[^;]*\bboth\b/);
+  });
+
+  test('per-item render paths use cached locale formatters', () => {
+    for (const [name, source] of Object.entries({ homeView, insightsView, historyView, insightsChart })) {
+      expect(source, name).not.toMatch(/\.toLocale(Date|Time)?String\(/);
+    }
+  });
+
+  test('the home activity grid rebuilds per day, not per clock tick', () => {
+    const activity = /let activityDays = \$derived\.by\(([\s\S]*?)\n {2}\}\);/.exec(homeView)?.[1];
+    expect(activity).toBeDefined();
+    expect(activity).toContain('todayKey');
+    expect(activity).not.toMatch(/\bnow\b/);
+    expect(homeView).toContain('title={day.title}');
   });
 });

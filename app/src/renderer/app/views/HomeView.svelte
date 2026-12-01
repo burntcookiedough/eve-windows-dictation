@@ -6,14 +6,15 @@
   import Cactus from '../components/Cactus.svelte';
   import { serverStatusState, retryManagedServer, type ServerStatusPhase } from '../server-status';
   import { recordingRendererState } from '../recording-renderer-state';
+  import { localeDate, localeNumber } from '../locale-format';
 
   interface Props {
     onNavigate: (view: 'history' | 'insights' | 'settings') => void;
   }
 
   interface ActivityDay {
-    date: Date;
     key: string;
+    title: string;
     words: number;
     dictations: number;
     today: boolean;
@@ -76,22 +77,27 @@
   let todayWords = $derived(insightsReady ? insights?.summary.totalWords ?? null : null);
   let spokenMinutes = $derived(insightsReady && insights ? (insights.summary.totalAudioSeconds / 60).toFixed(1) : null);
   let pace = $derived(insightsReady && insights ? Math.round(insights.summary.avgWpm) : null);
+  // `now` ticks every second for the listening timer; day-level values derive
+  // from these primitives so the activity grid rebuilds only when the day changes.
+  let todayKey = $derived(localDayKey(now));
+  let currentHour = $derived(now.getHours());
   let activityByDate = $derived(new Map((insights?.yearActivity ?? []).map((day) => [day.date, day])));
   let activityDays = $derived.by((): ActivityDay[] => {
     if (!insightsReady || !insights?.yearActivity) return [];
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const today = parseLocalDayKey(todayKey);
     const mondayOffset = (today.getDay() + 6) % 7;
     const firstDay = addLocalDays(today, -28 - mondayOffset);
     return Array.from({ length: 35 }, (_, index) => {
       const date = addLocalDays(firstDay, index);
       const key = localDayKey(date);
       const summary = activityByDate.get(key);
+      const words = summary?.words ?? 0;
       return {
-        date,
         key,
-        words: summary?.words ?? 0,
+        title: `${localeDate(date, 'en-GB', { day: 'numeric', month: 'short' })} · ${localeNumber(words, 'en-US')} words`,
+        words,
         dictations: summary?.dictations ?? 0,
-        today: key === localDayKey(today),
+        today: key === todayKey,
       };
     });
   });
@@ -103,15 +109,20 @@
   });
   let activityPeak = $derived(Math.max(0, ...activityDays.map((day) => day.words)));
   let greeting = $derived(
-    now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening'
+    currentHour < 12 ? 'Good morning' : currentHour < 18 ? 'Good afternoon' : 'Good evening'
   );
-  let todayLabel = $derived(now.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }));
+  let todayLabel = $derived(localeDate(parseLocalDayKey(todayKey), 'en-GB', { weekday: 'short', day: 'numeric', month: 'short' }));
 
   function localDayKey(date: Date): string {
     const year = date.getFullYear();
     const month = String(date.getMonth() + 1).padStart(2, '0');
     const day = String(date.getDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
+  }
+
+  function parseLocalDayKey(key: string): Date {
+    const [year, month, day] = key.split('-').map(Number);
+    return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1);
   }
 
   function addLocalDays(date: Date, count: number): Date {
@@ -126,7 +137,7 @@
   }
 
   function formatNumber(value: number | null): string {
-    return value === null || !Number.isFinite(value) ? '—' : Math.round(value).toLocaleString('en-US');
+    return value === null || !Number.isFinite(value) ? '—' : localeNumber(Math.round(value), 'en-US');
   }
 
   function formatLatestTime(timestamp: number): string {
@@ -134,7 +145,7 @@
     if (minutes < 1) return 'just now';
     if (minutes < 60) return `${minutes} min ago`;
     if (minutes < 1440) return `${Math.round(minutes / 60)} h ago`;
-    return new Date(timestamp).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    return localeDate(timestamp, 'en-GB', { day: 'numeric', month: 'short' });
   }
 
   function activityOpacity(words: number): number {
@@ -275,7 +286,7 @@
   <div class="home-view" role="presentation" onpointermove={handlePlantPointerMove} onpointerleave={resetPlantLean}>
     <header class="home-top" data-r style="--r:0">
       <span>{greeting}</span>
-      <time class="home-date" datetime={localDayKey(now)}>{todayLabel}</time>
+      <time class="home-date" datetime={todayKey}>{todayLabel}</time>
     </header>
 
     <div class="home-main">
@@ -329,7 +340,7 @@
               <span
                 class="home-activity-cell"
                 class:home-activity-cell--today={day.today}
-                title={`${day.date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · ${day.words.toLocaleString('en-US')} words`}
+                title={day.title}
                 style={`--o:${activityOpacity(day.words)}`}
               ></span>
             {/each}
