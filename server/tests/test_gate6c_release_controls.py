@@ -330,6 +330,7 @@ def test_release_workflow_maps_inputs_and_preserves_release_boundaries() -> None
         "- name: Verify draft checksums and artifacts", 1
     )[1].split("\n  promote:", 1)[0]
     assert "$ErrorActionPreference = 'Stop'" in verify_checksums_step
+    assert "EXPECTED_COMMIT" not in verify_checksums_step
     assert verifier in verify_checksums_step
     promote_step = workflow.split(
         "- name: Re-download and reverify after approval", 1
@@ -423,6 +424,13 @@ def test_release_artifacts_create_generates_and_verifies_manifest_from_three_inp
         ),
         (
             lambda d: (d / "latest.yml").write_text("version: 1.2.3\n", encoding="utf-8")
+            and None,
+            "Release asset allowlist mismatch",
+        ),
+        (
+            lambda d: (d / "murmur-1.2.3-x64.nsis.7z").rename(
+                d / "murmur-1.2.3-x64.NSIS.7z"
+            )
             and None,
             "Release asset allowlist mismatch",
         ),
@@ -612,6 +620,18 @@ def test_release_workflow_publish_step_updates_by_id_and_verifies(
             },
             "Published asset digest or size mismatch",
         ),
+        (
+            lambda r: {
+                **r,
+                "assets": [
+                    {**asset, "name": "murmur-1.2.3-x64.NSIS.7z"}
+                    if asset["name"] == "murmur-1.2.3-x64.nsis.7z"
+                    else asset
+                    for asset in r["assets"]
+                ],
+            },
+            "Published release asset allowlist mismatch.",
+        ),
     ],
 )
 def test_release_workflow_publish_step_fails_on_post_publish_mismatch(
@@ -702,3 +722,60 @@ def test_release_workflow_verification_rejects_other_release_sharing_tag(
         assert "Another release (464495873) already shares tag v1.2.3." in (
             result.stdout + result.stderr
         )
+
+
+@pytest.mark.parametrize(
+    ("step_name", "expected_error", "extra_env"),
+    [
+        ("Download existing draft assets only", "Draft release asset allowlist mismatch.", {}),
+        (
+            "Re-download and reverify after approval",
+            "Draft release asset allowlist changed after verification.",
+            {"ALLOW_UNSIGNED": "true", "EXPECTED_SHA256SUMS_SHA256": "0" * 64},
+        ),
+    ],
+)
+def test_release_workflow_rejects_wrong_case_draft_asset_names(
+    tmp_path: Path, step_name: str, expected_error: str, extra_env: dict[str, str]
+) -> None:
+    fixture_dir = tmp_path / "fixture"
+    fixture_dir.mkdir()
+    _write_release_fixture(fixture_dir, include_manifest=False)
+    assets_payload = [
+        {**asset, "name": "murmur-1.2.3-x64.NSIS.7z"}
+        if asset["name"] == "murmur-1.2.3-x64.nsis.7z"
+        else asset
+        for asset in _release_assets_payload(fixture_dir)
+    ]
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    script = _extract_release_step_script(step_name)
+    result, _ = _run_release_step_with_gh_stub(
+        tmp_path,
+        workdir=workdir,
+        script=script,
+        fixture_dir=fixture_dir,
+        env_vars={
+            "TAG": "v1.2.3",
+            "EXPECTED_COMMIT": RELEASE_COMMIT,
+            "EXPECTED_RELEASE_ID": "464500468",
+            "PUBLISH_PRERELEASE": "false",
+            **extra_env,
+        },
+        gh_responses={
+            "tag_ref": {"object": {"type": "commit", "sha": RELEASE_COMMIT}},
+            "release_get": {
+                "id": 464500468,
+                "draft": True,
+                "prerelease": False,
+                "tag_name": "v1.2.3",
+                "target_commitish": RELEASE_COMMIT,
+                "assets": assets_payload,
+            },
+            "list": [{"id": 464500468, "tag_name": "v1.2.3"}],
+        },
+    )
+
+    assert result.returncode != 0
+    assert expected_error in result.stdout + result.stderr

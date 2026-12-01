@@ -2,10 +2,9 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Retained')][ValidatePattern('\A[1-9][0-9]*\z')][string]$RunId,
     [Parameter(Mandatory, ParameterSetName = 'Retained')][ValidatePattern('\A[1-9][0-9]*\z')][string]$ArtifactId,
-    [Parameter(Mandatory, ParameterSetName = 'Published')][Parameter(Mandatory, ParameterSetName = 'PublishedChecksums')][ValidatePattern('\Av\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\z')][string]$ReleaseTag,
+    [Parameter(Mandatory, ParameterSetName = 'Published')][ValidatePattern('\Av\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\z')][string]$ReleaseTag,
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Commit,
-    [Parameter(Mandatory, ParameterSetName = 'Retained')][Parameter(Mandatory, ParameterSetName = 'Published')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ManifestSha256,
-    [Parameter(Mandatory, ParameterSetName = 'PublishedChecksums')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ChecksumsSha256
+    [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ManifestSha256
 )
 
 Set-StrictMode -Version Latest
@@ -16,7 +15,7 @@ if ($env:OS -ne 'Windows_NT' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     throw 'Simulated acceptance requires the repository''s disposable GitHub-hosted Windows runner.'
 }
 if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-    if ($PSCmdlet.ParameterSetName -notin @('Published', 'PublishedChecksums')) { throw 'Pull requests require a pinned published release.' }
+    if ($PSCmdlet.ParameterSetName -ne 'Published') { throw 'Pull requests require a pinned published release.' }
     $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
     if ($event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or $event.pull_request.base.ref -cne 'trunk') {
         throw 'Only pull requests from the same repository to trunk may run packaged trials.'
@@ -33,43 +32,34 @@ $script:RepoRoot = $repo
 
 function Initialize-PublishedSimCandidate {
     param([string]$Bundle, [string]$Root, [string]$Repository, [string]$Tag,
-          [string]$ExpectedCommit, [string]$ExpectedManifestSha256 = '', [string]$ExpectedChecksumsSha256 = '')
+          [string]$ExpectedCommit, [string]$ExpectedManifestSha256)
 
     New-Item -ItemType Directory -Path $Bundle | Out-Null
     & gh release download $Tag --repo $Repository --dir $Bundle --pattern '*' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not download the pinned published release.' }
-    if ($ExpectedChecksumsSha256) {
-        $verification = @{
-            Mode = 'VerifyRelease'; ArtifactDir = $Bundle; ExpectedTag = $Tag
-            ExpectedChecksumsSha256 = $ExpectedChecksumsSha256; AllowUnsigned = $true
+    # Legacy 7-asset verifier for beta.1-beta.3; delete when the PR smoke test repins off beta.3.
+    $version = $Tag.Substring(1)
+    $manifestPath = Join-Path $Bundle "eve-$Tag-artifact-manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Manifest is missing.' }
+    if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ne $ExpectedManifestSha256.ToUpperInvariant()) {
+        throw 'Manifest SHA-256 mismatch.'
+    }
+    $data = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($data.schema -ne 1 -or $data.tag -cne $Tag -or $data.commit -cne $ExpectedCommit -or $data.version -cne $version) {
+        throw 'Manifest schema, format, tag, commit, or version mismatch.'
+    }
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in @($data.assets)) {
+        if (-not $seen.Add([string]$entry.name) -or [string]$entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or [int64]$entry.bytes -lt 0) {
+            throw 'Manifest asset entry is malformed.'
         }
-        & (Join-Path $script:RepoRoot 'scripts/release-artifacts.ps1') @verification
-        if ($LASTEXITCODE -ne 0) { throw 'Published release verification failed.' }
-    } else {
-        # Minimal explicit verification for legacy 7-asset releases (beta.1-beta.3) pinned by manifest digest.
-        $version = $Tag.Substring(1)
-        $manifestPath = Join-Path $Bundle "eve-$Tag-artifact-manifest.json"
-        if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Manifest is missing.' }
-        if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ne $ExpectedManifestSha256.ToUpperInvariant()) {
-            throw 'Manifest SHA-256 mismatch.'
+        $assetFile = Get-Item -LiteralPath (Join-Path $Bundle $entry.name) -ErrorAction Stop
+        if ($assetFile.Length -ne [int64]$entry.bytes -or (Get-FileHash -LiteralPath $assetFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne [string]$entry.sha256) {
+            throw "Hash or byte mismatch: $($entry.name)"
         }
-        $data = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-        if ($data.schema -ne 1 -or $data.tag -cne $Tag -or $data.commit -cne $ExpectedCommit -or $data.version -cne $version) {
-            throw 'Manifest schema, format, tag, commit, or version mismatch.'
-        }
-        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($entry in @($data.assets)) {
-            if (-not $seen.Add([string]$entry.name) -or [string]$entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or [int64]$entry.bytes -lt 0) {
-                throw 'Manifest asset entry is malformed.'
-            }
-            $assetFile = Get-Item -LiteralPath (Join-Path $Bundle $entry.name) -ErrorAction Stop
-            if ($assetFile.Length -ne [int64]$entry.bytes -or (Get-FileHash -LiteralPath $assetFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne [string]$entry.sha256) {
-                throw "Hash or byte mismatch: $($entry.name)"
-            }
-        }
-        foreach ($requiredName in @("Eve.Web.Setup.$version.exe", "murmur-$version-x64.nsis.7z", 'SHA256SUMS.txt')) {
-            if (-not $seen.Contains($requiredName)) { throw "Manifest missing required asset: $requiredName" }
-        }
+    }
+    foreach ($requiredName in @("Eve.Web.Setup.$version.exe", "murmur-$version-x64.nsis.7z", 'SHA256SUMS.txt')) {
+        if (-not $seen.Contains($requiredName)) { throw "Manifest missing required asset: $requiredName" }
     }
 
     # Derive installed-file expectations from the already verified payload archive.
@@ -90,18 +80,7 @@ $bundle = Join-Path $root 'candidate'
 $commit = $Commit.ToLowerInvariant()
 $identity = @{ commit = $commit }
 try {
-    if ($PSCmdlet.ParameterSetName -eq 'PublishedChecksums') {
-        $digest = $ChecksumsSha256.ToLowerInvariant()
-        $pins = @{
-            Bundle = $bundle; Root = $root; Repository = $env:GITHUB_REPOSITORY
-            Tag = $ReleaseTag; ExpectedCommit = $commit; ExpectedChecksumsSha256 = $digest
-        }
-        $manifest = Initialize-PublishedSimCandidate @pins
-        $stage = $bundle
-        $tag = $ReleaseTag
-        $identity.release_tag = $tag
-        $identity.sha256sums_sha256 = $digest
-    } elseif ($PSCmdlet.ParameterSetName -eq 'Published') {
+    if ($PSCmdlet.ParameterSetName -eq 'Published') {
         $digest = $ManifestSha256.ToLowerInvariant()
         $pins = @{
             Bundle = $bundle; Root = $root; Repository = $env:GITHUB_REPOSITORY

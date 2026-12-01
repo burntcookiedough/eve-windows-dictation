@@ -33,9 +33,9 @@ $manifestLeaf = Split-Path $manifest -Leaf
 $requiredNames = if ($Mode -eq 'Verify') { @($releaseNames + $manifestLeaf) } else { $releaseNames }
 
 $files = @(Get-ChildItem $dir -File)
-$actual = @($files.Name | Sort-Object)
-$expected = @($requiredNames | Sort-Object)
-if ((Compare-Object $actual $expected)) {
+$actual = @($files.Name | Sort-Object -CaseSensitive)
+$expected = @($requiredNames | Sort-Object -CaseSensitive)
+if ((Compare-Object $actual $expected -CaseSensitive)) {
   throw "Release asset allowlist mismatch. Expected exactly: $($requiredNames -join ', ')"
 }
 foreach ($file in $files) {
@@ -56,7 +56,7 @@ function Assert-ChecksumsFile {
     }
     $hash = $Matches[1].ToLowerInvariant()
     $name = $Matches[2]
-    if ($name -notin $binaryNames -or -not $seen.Add($name)) {
+    if ($name -cnotin $binaryNames -or -not $seen.Add($name)) {
       throw "Unexpected or duplicate SHA256 checksum entry: $name"
     }
     $actualHash = (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -125,7 +125,7 @@ if ($data.schema -ne 1 -or $data.tag -cnotmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-
 }
 $manifestNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($entry in $data.assets) {
-  if (-not $manifestNames.Add([string]$entry.name) -or $entry.name -notin $releaseNames -or
+  if (-not $manifestNames.Add([string]$entry.name) -or $entry.name -cnotin $releaseNames -or
       [string]$entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or [int64]$entry.bytes -lt 0) {
     throw 'Manifest asset entry is malformed.'
   }
@@ -139,7 +139,7 @@ if ($manifestNames.Count -ne $releaseNames.Count) {
 }
 $checksums = Assert-ChecksumsFile
 foreach ($name in $binaryNames) {
-  $entry = $data.assets | Where-Object name -eq $name
+  $entry = $data.assets | Where-Object name -ceq $name
   if ($checksums[$name] -ne [string]$entry.sha256) {
     throw 'SHA256 checksum does not match manifest.'
   }

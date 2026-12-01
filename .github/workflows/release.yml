@@ -122,7 +122,7 @@ jobs:
             'SHA256SUMS.txt'
           )
           $assets = @($release.assets)
-          if ($assets.Count -ne $expectedNames.Count -or (@($assets.name | Sort-Object) -join "`n") -ne (@($expectedNames | Sort-Object) -join "`n")) { throw 'Draft release asset allowlist mismatch.' }
+          if ($assets.Count -ne $expectedNames.Count -or (@($assets.name | Sort-Object -CaseSensitive) -join "`n") -cne (@($expectedNames | Sort-Object -CaseSensitive) -join "`n")) { throw 'Draft release asset allowlist mismatch.' }
           New-Item -ItemType Directory -Path release-assets | Out-Null
           foreach ($asset in $assets) {
             if ([string]$asset.id -notmatch '^[1-9][0-9]*$' -or [int64]$asset.size -le 0 -or $asset.state -ne 'uploaded' -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$' -or $asset.url -ne "https://api.github.com/repos/${{ github.repository }}/releases/assets/$($asset.id)") { throw "Malformed asset metadata for $($asset.name)." }
@@ -140,7 +140,6 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
-          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
           EXPECTED_RELEASE_ID: ${{ inputs.expected_release_id }}
           EXPECTED_SHA256SUMS_SHA256: ${{ inputs.expected_sha256sums_sha256 }}
           ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
@@ -216,7 +215,7 @@ jobs:
             'SHA256SUMS.txt'
           )
           $assets = @($release.assets)
-          if ($assets.Count -ne $expectedNames.Count -or (@($assets.name | Sort-Object) -join "`n") -ne (@($expectedNames | Sort-Object) -join "`n")) { throw 'Draft release asset allowlist changed after verification.' }
+          if ($assets.Count -ne $expectedNames.Count -or (@($assets.name | Sort-Object -CaseSensitive) -join "`n") -cne (@($expectedNames | Sort-Object -CaseSensitive) -join "`n")) { throw 'Draft release asset allowlist changed after verification.' }
           New-Item -ItemType Directory -Path release-assets | Out-Null
           foreach ($asset in $assets) {
             if ([string]$asset.id -notmatch '^[1-9][0-9]*$' -or [int64]$asset.size -le 0 -or $asset.state -ne 'uploaded' -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$' -or $asset.url -ne "https://api.github.com/repos/${{ github.repository }}/releases/assets/$($asset.id)") { throw "Malformed asset metadata for $($asset.name)." }
@@ -258,7 +257,7 @@ jobs:
             'SHA256SUMS.txt'
           )
           $publishedAssets = @($published.assets)
-          if ($publishedAssets.Count -ne $expectedNames.Count -or (@($publishedAssets.name | Sort-Object) -join "`n") -ne (@($expectedNames | Sort-Object) -join "`n")) { throw 'Published release asset allowlist mismatch.' }
+          if ($publishedAssets.Count -ne $expectedNames.Count -or (@($publishedAssets.name | Sort-Object -CaseSensitive) -join "`n") -cne (@($expectedNames | Sort-Object -CaseSensitive) -join "`n")) { throw 'Published release asset allowlist mismatch.' }
           foreach ($asset in $publishedAssets) {
             if ([string]$asset.id -notmatch '^[1-9][0-9]*$' -or [int64]$asset.size -le 0 -or $asset.state -ne 'uploaded' -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$' -or $asset.url -ne "https://api.github.com/repos/${{ github.repository }}/releases/assets/$($asset.id)") { throw "Malformed published asset metadata for $($asset.name)." }
             $verifiedPath = Join-Path release-assets $asset.name
