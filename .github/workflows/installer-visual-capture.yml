@@ -1,0 +1,135 @@
+name: Installer Visual Capture
+
+# Builds the unsigned nsis-web installer for any ref, runs it on disposable
+# GitHub-hosted Windows runners and uploads screenshots of its window at
+# several moments. It needs no secrets and publishes nothing.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - trunk
+    paths:
+      - .github/workflows/installer-visual-capture.yml
+      - scripts/installer-visual-build.cjs
+      - scripts/installer-visual-capture.ps1
+      - app/build/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eve-installer-visual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.12.23'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Prepare release server dependencies
+        shell: pwsh
+        working-directory: server
+        run: uv sync --python 3.11.17 --no-dev --extra release --frozen
+
+      - name: Prepare relocatable Python runtime
+        shell: pwsh
+        run: ./scripts/prepare-python-runtime.ps1 -PythonVersion 3.11.17
+
+      - name: Install app dependencies
+        shell: pwsh
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: Build unsigned web installer
+        shell: pwsh
+        working-directory: app
+        run: |
+          bun run notices:generate
+          if ($LASTEXITCODE -ne 0) { throw 'Notice generation failed.' }
+          bun run build
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
+          New-Item -ItemType Directory -Force -Path ../visual-build | Out-Null
+          node ../scripts/installer-visual-build.cjs 'http://127.0.0.1:8765/' ../visual-build/nsis-defines.jsonl
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned visual packaging failed.' }
+          Copy-Item release/nsis-web/Eve.Web.Setup.*.exe, release/nsis-web/*.nsis.7z -Destination ../visual-build
+
+      - name: Summarize identity defines
+        shell: pwsh
+        run: |
+          $keys = 'APP_ID', 'APP_GUID', 'UNINSTALL_APP_KEY', 'PRODUCT_NAME', 'PRODUCT_FILENAME', 'APP_FILENAME',
+                  'INSTALL_REGISTRY_KEY', 'UNINSTALL_REGISTRY_KEY', 'UNINSTALL_REGISTRY_KEY_2', 'ONE_CLICK',
+                  'INSTALL_MODE_PER_ALL_USERS', 'SHORTCUT_NAME', 'UNINSTALL_DISPLAY_NAME', 'APP_PACKAGE_STORE_FILE',
+                  'APP_INSTALLER_STORE_FILE', 'HEADER_ICO', 'APP_PACKAGE_URL'
+          $lines = @('## NSIS identity defines', '', '| pass | define | value |', '| --- | --- | --- |')
+          foreach ($row in Get-Content visual-build/nsis-defines.jsonl | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable }) {
+            foreach ($key in $keys) {
+              if ($row.defines.ContainsKey($key)) {
+                $value = if ($null -eq $row.defines[$key]) { '(set)' } else { [string]$row.defines[$key] }
+                $lines += "| $($row.pass) | $key | ``$value`` |"
+              }
+            }
+          }
+          $lines | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload unsigned visual build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eve-installer-visual-build-${{ github.run_id }}
+          path: visual-build/
+          retention-days: 1
+          if-no-files-found: error
+
+  capture:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        scale: [100, 150]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout capture script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: scripts/installer-visual-capture.ps1
+          sparse-checkout-cone-mode: false
+
+      - name: Download unsigned visual build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: eve-installer-visual-build-${{ github.run_id }}
+          path: visual-build
+
+      - name: Run installer and capture its window
+        shell: pwsh
+        run: ./scripts/installer-visual-capture.ps1 -InstallerDir visual-build -OutDir "screens/${{ matrix.os }}" -Scale ${{ matrix.scale }}
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eve-installer-screens-${{ matrix.os }}-${{ matrix.scale }}-${{ github.run_id }}
+          path: screens/
+          retention-days: 14
+          if-no-files-found: warn

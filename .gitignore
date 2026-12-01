@@ -9,6 +9,9 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
+# Keep the electron-builder installer resources tracked
+!app/build/
+!app/build/**
 develop-eggs/
 dist/
 downloads/
