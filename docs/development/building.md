@@ -6,8 +6,10 @@ PowerShell only; WSL must not create `.venv` or `node_modules`.
 ## Prerequisites
 
 Install Bun, uv, a managed Python 3.11 runtime, and PowerShell 7. An NVIDIA driver is
-optional for GPU transcription. The repository retains Murmur package, environment,
-and runtime names for compatibility.
+optional for GPU transcription. Building the main process (`bun run build` and `bun run dev`)
+also compiles `app/src/main/native/paste-helper.cs` into `app/resources/generated/paste-helper.exe`
+using Windows' in-box .NET Framework 4 compiler (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`).
+The repository retains Murmur package, environment, and runtime names for compatibility.
 
 ## Development
 

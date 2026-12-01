@@ -5,10 +5,9 @@ import { PassThrough } from 'node:stream';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { perfTraceManager } from '../src/main/services/perf-trace.js';
-import { buildPersistentPasteScript, PasteAbortCode } from '../src/main/services/paste-helper-script.js';
 import type { ClipboardCopyOutcome } from '../src/main/services/clipboard.js';
 import { CaptureSession } from '../src/main/services/capture-session.js';
-import { isPasteWarmingUp } from '../src/main/services/paste-helper.js';
+import { isPasteWarmingUp, PasteAbortCode, resolvePasteHelperPath } from '../src/main/services/paste-helper.js';
 import { recordingDelivery } from '../src/main/services/delivery-status.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
 import type { TextFrameFinal } from '../src/shared/protocol.js';
@@ -134,7 +133,6 @@ function setSyntheticClipboard(items: MockClipboardItem[], text?: string) {
 }
 
 const {
-  buildSendInputScriptContent,
   copyToClipboard,
   pasteText,
   readFromClipboard,
@@ -607,7 +605,8 @@ describe('pasteText', () => {
 
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(100);
     expect(execFile).toHaveBeenCalledTimes(1);
-    expect(execFile.mock.calls[0]?.[1]).toContain('-TargetWindowHandle');
+    expect(execFile.mock.calls[0]?.[0]).toBe(resolvePasteHelperPath());
+    expect(execFile.mock.calls[0]?.[1]).toContain('send-input');
     expect(execFile.mock.calls[0]?.[1]).toContain('12345');
     expect(execFile.mock.calls[0]?.[2]).toEqual({
       windowsHide: true, timeout: 8000, signal: expect.any(AbortSignal),
@@ -1080,16 +1079,15 @@ describe('persistent paste helper', () => {
     });
   }
 
-  test('reuses separate hidden PowerShell processes for foreground and several pastes', async () => {
+  test('reuses separate hidden helper processes for foreground and several pastes', async () => {
     const child = nextHelper();
     const snapshot = nextHelper();
     await pasteHelper.warmUp();
     expect(await pasteHelper.foreground(KEYDOWN_TICK)).toEqual({ handle: 12345 });
     for (const target of [12345, 23456, 34567]) await simulatePaste(target, clipboardSequence);
     expect(spawn).toHaveBeenCalledTimes(2);
-    expect(spawn).toHaveBeenCalledWith('powershell',
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', expect.any(String)],
-      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    expect(spawn).toHaveBeenNthCalledWith(1, resolvePasteHelperPath(), ['paste'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    expect(spawn).toHaveBeenNthCalledWith(2, resolvePasteHelperPath(), ['snapshot'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     expect(child.requests.map(({ type }) => type)).toEqual([
       'ready', 'paste', 'commit', 'paste', 'commit', 'paste', 'commit',
     ]);
@@ -1214,9 +1212,9 @@ describe('persistent paste helper', () => {
       await expect(simulatePaste(12345, clipboardSequence)).rejects.toMatchObject({ code });
       expect(execFile).toHaveBeenCalledTimes(1);
       // Without an activation policy the one-shot never brings the window back.
-      expect(execFile.mock.calls[0]?.[1].slice(-10)).toEqual([
-        '-TargetWindowHandle', '12345', '-ClipboardSequence', String(clipboardSequence),
-        '-DeadlineUnixMs', expect.stringMatching(/^\d+$/), '-ActivationDeadlineUnixMs', '0', '-StopForegroundHandle', '0',
+      expect(execFile.mock.calls[0]?.[0]).toBe(resolvePasteHelperPath());
+      expect(execFile.mock.calls[0]?.[1]).toEqual([
+        'send-input', '12345', String(clipboardSequence), expect.stringMatching(/^\d+$/), '0', '0',
       ]);
     });
   }
@@ -1227,8 +1225,9 @@ describe('persistent paste helper', () => {
     expect(await simulatePaste(12345, clipboardSequence, undefined, undefined, undefined, deadlineUnixMs, undefined, {
       deadlineUnixMs: deadlineUnixMs - 2000, stopForegroundHandle: 23456,
     })).toBe(true);
-    expect(execFile.mock.calls[0]?.[1].slice(-4)).toEqual([
-      '-ActivationDeadlineUnixMs', String(deadlineUnixMs - 2000), '-StopForegroundHandle', '23456',
+    expect(execFile.mock.calls[0]?.[0]).toBe(resolvePasteHelperPath());
+    expect(execFile.mock.calls[0]?.[1].slice(-2)).toEqual([
+      String(deadlineUnixMs - 2000), '23456',
     ]);
   });
 
@@ -1477,12 +1476,12 @@ describe('persistent paste helper', () => {
     try {
       const warming = helper.warmUp();
       snapshot.stderr.write('synthetic untrusted text\r\nEVE_HELPER_TRACKER_START_TIMEOUT\r\n');
-      snapshot.stderr.write('x'.repeat(5000) + '\r\nEVE_HELPER_ADD_TYPE_FAILED\r\n');
+      snapshot.stderr.write('x'.repeat(5000) + '\r\nEVE_HELPER_TRACKER_START_FAILED\r\n');
       snapshot.crash();
       await expect(warming).rejects.toThrow();
       const log = writes.mock.calls.map(([line]) => String(line)).join('');
       expect(log).toContain('exitCode=1 diagnostic="tracker_start_timeout"');
-      expect(log).not.toContain('add_type_failed');
+      expect(log).not.toContain('tracker_start_failed');
       expect(log).not.toContain('synthetic untrusted text');
     } finally {
       helper.shutdown();
@@ -3196,43 +3195,55 @@ describe('persistent paste helper', () => {
   });
 });
 
-describe('buildSendInputScriptContent', () => {
-  test('both helper paths inject only the guarded Ctrl+V batch', () => {
-    for (const script of [buildSendInputScriptContent(), buildPersistentPasteScript()]) {
-      expect(script.match(/\bSendInput\(/g)).toHaveLength(2); // The declaration and the Ctrl+V call.
-      expect(script).not.toContain('VK_MENU');
-      expect(script).toContain('SendInput((uint)inputs.Length, inputs, inputSize)');
+describe('resolvePasteHelperPath', () => {
+  test('prefers packaged resourcesPath when paste-helper.exe exists there and falls back to dev build path', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join, resolve } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'eve-resources-'));
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+    try {
+      const packagedExe = join(dir, 'paste-helper.exe');
+      writeFileSync(packagedExe, '');
+      Object.defineProperty(process, 'resourcesPath', { configurable: true, value: dir });
+      expect(resolvePasteHelperPath()).toBe(packagedExe);
+
+      rmSync(packagedExe);
+      expect(resolvePasteHelperPath()).toBe(resolve(import.meta.dir, '../resources/generated/paste-helper.exe'));
+    } finally {
+      if (descriptor) Object.defineProperty(process, 'resourcesPath', descriptor);
+      else Reflect.deleteProperty(process, 'resourcesPath');
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('checks the same absolute deadline after focus restoration, immediately before sending Ctrl+V', () => {
-    const oneShot = buildSendInputScriptContent();
-    const persistent = buildPersistentPasteScript();
-    for (const script of [oneShot, persistent]) {
-      expect(script).toMatch(/WaitForForeground\(target\)[\s\S]*GetClipboardSequenceNumber\(\) != expectedClipboardSequence[\s\S]*GetForegroundWindow\(\) != new IntPtr\(targetWindowHandle\)[\s\S]*UtcNow\.ToUnixTimeMilliseconds\(\) >= deadlineUnixMs\) \{\s*return 22;\s*\}\s*uint sent = SendInput\(\(uint\)inputs.Length/);
+  test('logs loudly when paste-helper.exe is missing (ENOENT) on persistent or one-shot launch', async () => {
+    const writes = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const helper = new PersistentPasteHelper();
+    try {
+      spawn.mockImplementation(() => {
+        const child = new FakePasteHelper(() => {});
+        queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })));
+        return child;
+      });
+      await expect(helper.warmUp()).rejects.toThrow();
+
+      execFile.mockImplementationOnce((_command, _args, _options, callback) => {
+        callback?.(Object.assign(new Error('execFile ENOENT'), { code: 'ENOENT' }));
+        return { kill: mock(() => {}) };
+      });
+      await expect(simulatePaste(12345, clipboardSequence)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const logOutput = writes.mock.calls.map(([line]) => String(line)).join('');
+      expect(logOutput).toContain('Paste helper executable unavailable');
+      expect(logOutput).toContain('code="ENOENT"');
+      expect(logOutput).toContain('Paste helper executable unavailable for fallback paste');
+    } finally {
+      helper.shutdown();
+      spawn.mockImplementation(() => { throw new Error('Simulated paste helper unavailable'); });
+      execFile.mockImplementation(execFileStub);
+      writes.mockRestore();
     }
-    expect(oneShot).toContain('::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs, $ActivationDeadlineUnixMs, $StopForegroundHandle)');
-    expect(persistent).toContain('::Paste($paste.target, $paste.sequence, $paste.deadline, $paste.activationDeadline, $paste.stopForeground)');
-  });
-
-  test('uses the full Windows INPUT union so SendInput has the correct x64 size', () => {
-    const script = buildSendInputScriptContent();
-
-    expect(script).toContain('public struct MOUSEINPUT');
-    expect(script).toContain('public struct KEYBDINPUT');
-    expect(script).toContain('public struct HARDWAREINPUT');
-    expect(script).toContain('public static extern IntPtr GetForegroundWindow();');
-    expect(script).toContain('public static extern bool IsIconic(IntPtr hWnd);');
-    expect(script).toContain('[FieldOffset(0)] public MOUSEINPUT mi;');
-    expect(script).toContain('[FieldOffset(0)] public KEYBDINPUT ki;');
-    expect(script).toContain('[FieldOffset(0)] public HARDWAREINPUT hi;');
-    expect(script).toContain('Marshal.SizeOf(typeof(INPUT))');
-    expect(script).toContain('if (IsIconic(target))');
-    expect(script).toContain('ShowWindow(target, SW_RESTORE);');
-    expect(script).toContain('if (GetForegroundWindow() != target)');
-    expect(script).toContain('private static bool WaitForForeground(IntPtr target)');
-    expect(script).toContain('while (GetForegroundWindow() != target && waitedMs < FOREGROUND_WAIT_MS)');
-    expect(script).toContain('if (!activationRequested && GetForegroundWindow() != target)');
   });
 });
 

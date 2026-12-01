@@ -1,26 +1,27 @@
-export const PasteAbortCode = {
-  ClipboardChanged: 20,
-  ForegroundChanged: 21,
-  Expired: 22,
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+public static class PasteAbortCode {
+  public const int ClipboardChanged = 20;
+  public const int ForegroundChanged = 21;
+  public const int Expired = 22;
   // The keydown window runs at a higher integrity level than Eve, for example
   // an app run as administrator. Windows would drop the keys (UIPI).
-  TargetElevated: 23,
+  public const int TargetElevated = 23;
   // SendInput inserted no keys, for example because a secure desktop took over.
-  InputBlocked: 24,
+  public const int InputBlocked = 24;
   // The keydown window's integrity level could not be read (SYSTEM, protected
   // or another user's process), so Eve cannot tell whether the keys would land.
-  TargetUnverified: 25,
-} as const;
-
-// Comment-only C# lines are dropped before launch. The persistent helpers start
-// with -EncodedCommand, which must fit Windows' 32,767-character command line.
-const CSHARP_COMMENT_LINES = /^[ \t]*\/\/.*\n/gm;
-
-// Both launch paths use the same native window checks and SendInput sequence.
-const ADD_NATIVE_PASTE_TYPE = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
+  public const int TargetUnverified = 25;
+}
 
 public class NativePaste {
   [StructLayout(LayoutKind.Sequential)]
@@ -137,11 +138,11 @@ public class NativePaste {
   private static int InputRefusal(IntPtr target) {
     uint processId;
     GetWindowThreadProcessId(target, out processId);
-    if (processId == 0) return ${PasteAbortCode.TargetUnverified};
-    long own = ProcessIntegrity((uint)System.Diagnostics.Process.GetCurrentProcess().Id);
+    if (processId == 0) return PasteAbortCode.TargetUnverified;
+    long own = ProcessIntegrity((uint)Process.GetCurrentProcess().Id);
     long theirs = ProcessIntegrity(processId);
-    if (own < 0 || theirs < 0) return ${PasteAbortCode.TargetUnverified};
-    return theirs <= own ? 0 : ${PasteAbortCode.TargetElevated};
+    if (own < 0 || theirs < 0) return PasteAbortCode.TargetUnverified;
+    return theirs <= own ? 0 : PasteAbortCode.TargetElevated;
   }
 
   private static int LastWin32Error() { return Marshal.GetLastWin32Error(); }
@@ -165,7 +166,7 @@ public class NativePaste {
   private static bool WaitForForeground(IntPtr target) {
     int waitedMs = 0;
     while (GetForegroundWindow() != target && waitedMs < FOREGROUND_WAIT_MS) {
-      System.Threading.Thread.Sleep(FOREGROUND_POLL_MS);
+      Thread.Sleep(FOREGROUND_POLL_MS);
       waitedMs += FOREGROUND_POLL_MS;
     }
     return GetForegroundWindow() == target;
@@ -187,30 +188,30 @@ public class NativePaste {
         // Chromium editors lose their focused child control when that happens.
         if (GetForegroundWindow() != target) {
           if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
-            return ${PasteAbortCode.ClipboardChanged};
+            return PasteAbortCode.ClipboardChanged;
           }
           if (!MayActivate(activationDeadlineUnixMs, stopForegroundHandle)) {
-            return ${PasteAbortCode.ForegroundChanged};
+            return PasteAbortCode.ForegroundChanged;
           }
           if (IsIconic(target)) {
             ShowWindow(target, SW_RESTORE);
-            System.Threading.Thread.Sleep(80);
+            Thread.Sleep(80);
             // The user can move on during the restore. SW_RESTORE may already
             // have brought the target forward, which needs no new activation.
             if (GetForegroundWindow() != target && !MayActivate(activationDeadlineUnixMs, stopForegroundHandle)) {
-              return ${PasteAbortCode.ForegroundChanged};
+              return PasteAbortCode.ForegroundChanged;
             }
           }
           bool activationRequested = SetForegroundWindow(target);
           if (!activationRequested && GetForegroundWindow() != target) {
-            return ${PasteAbortCode.ForegroundChanged};
+            return PasteAbortCode.ForegroundChanged;
           }
           if (!WaitForForeground(target)) {
-            return ${PasteAbortCode.ForegroundChanged};
+            return PasteAbortCode.ForegroundChanged;
           }
         }
       } else {
-        return ${PasteAbortCode.ForegroundChanged};
+        return PasteAbortCode.ForegroundChanged;
       }
     }
 
@@ -221,112 +222,30 @@ public class NativePaste {
     inputs[3].type = INPUT_KEYBOARD; inputs[3].U.ki.wVk = VK_CONTROL; inputs[3].U.ki.dwFlags = KEYEVENTF_KEYUP;
     int inputSize = Marshal.SizeOf(typeof(INPUT));
     if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
-      return ${PasteAbortCode.ClipboardChanged};
+      return PasteAbortCode.ClipboardChanged;
     }
     if (GetForegroundWindow() != new IntPtr(targetWindowHandle)) {
-      return ${PasteAbortCode.ForegroundChanged};
+      return PasteAbortCode.ForegroundChanged;
     }
     if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= deadlineUnixMs) {
-      return ${PasteAbortCode.Expired};
+      return PasteAbortCode.Expired;
     }
     uint sent = SendInput((uint)inputs.Length, inputs, inputSize);
     // No key was inserted, so nothing was pasted. A partial batch stays an
     // error, because some keys may have reached the window.
     if (sent == 0) {
-      return ${PasteAbortCode.InputBlocked};
+      return PasteAbortCode.InputBlocked;
     }
     if (sent != inputs.Length) {
-      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+      throw new Win32Exception(Marshal.GetLastWin32Error());
     }
     return 0;
   }
 }
-"@
-`.trim().replace(CSHARP_COMMENT_LINES, '');
 
-export function buildSendInputScriptContent(): string {
-  return `
-param(
-  [Parameter(Mandatory=$true)][long]$TargetWindowHandle,
-  [Parameter(Mandatory=$true)][uint32]$ClipboardSequence,
-  [Parameter(Mandatory=$true)][long]$DeadlineUnixMs,
-  [Parameter(Mandatory=$true)][long]$ActivationDeadlineUnixMs,
-  [Parameter(Mandatory=$true)][long]$StopForegroundHandle
-)
-
-$ErrorActionPreference = 'Stop'
-${ADD_NATIVE_PASTE_TYPE}
-if ($TargetWindowHandle -le 0) { throw 'Invalid paste target window handle.' }
-exit ([NativePaste]::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs, $ActivationDeadlineUnixMs, $StopForegroundHandle))
-`.trimStart();
-}
-
-export function buildPersistentPasteScript(): string {
-  return `
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-
-try {
-${ADD_NATIVE_PASTE_TYPE}
-} catch {
-  [Console]::Error.WriteLine('EVE_HELPER_ADD_TYPE_FAILED')
-  exit 1
-}
-
-# Run the sequence reply path once before Ready so the first request is warm.
-try {
-  $warm = ConvertFrom-Json -InputObject '{"id":0,"type":"sequence"}'
-  $null = ConvertTo-Json -InputObject @{ id = [long]$warm.id; type = $warm.type; sequence = [NativePaste]::GetClipboardSequenceNumber() } -Compress
-} catch {}
-
-$prepared = @{}
-while ($null -ne ($line = [Console]::ReadLine())) {
-  $request = ConvertFrom-Json -InputObject $line
-  $id = [long]$request.id
-  if ($request.type -eq 'discard') {
-    $prepared.Remove($id)
-    continue
-  }
-  $reply = @{ id = $id; type = $request.type }
-  switch ($request.type) {
-    'ready' {}
-    'sequence' {
-      $reply.sequence = [NativePaste]::GetClipboardSequenceNumber()
-    }
-    'formats' {
-      $reply.formats = [NativePaste]::CountFormats()
-    }
-    'paste' {
-      $target = [long]$request.targetWindowHandle
-      if ($target -le 0) { throw 'Invalid paste target window handle.' }
-      $prepared[$id] = @{
-        target = $target; sequence = [uint32]$request.clipboardSequence; deadline = [long]$request.deadlineUnixMs
-        activationDeadline = [long]$request.activationDeadlineUnixMs; stopForeground = [long]$request.stopForegroundHandle
-      }
-      $reply.type = 'prepared'
-    }
-    'commit' {
-      if (!$prepared.ContainsKey($id)) { throw 'Paste was not prepared.' }
-      $paste = $prepared[$id]
-      $prepared.Remove($id)
-      try {
-        $code = [NativePaste]::Paste($paste.target, $paste.sequence, $paste.deadline, $paste.activationDeadline, $paste.stopForeground)
-        if ($code -eq 0) {
-          $reply.type = 'pasted'
-        } else {
-          $reply.type = 'aborted'
-          $reply.code = $code
-        }
-      } catch {
-        $reply.type = 'failed'
-        $reply.error = $_.Exception.GetBaseException().Message
-      }
-    }
-    default { throw 'Unknown paste helper request.' }
-  }
-  [Console]::WriteLine((ConvertTo-Json -InputObject $reply -Compress))
-}
-`.trim();
+public sealed class ForegroundCapture {
+  public long Handle;
+  public string Reason;
 }
 
 // The snapshot helper never samples "whatever is foreground now". A background
@@ -334,19 +253,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 // hotkey keydown by its KBDLLHOOKSTRUCT tick. Both use the GetTickCount clock,
 // so the helper returns the window only when no foreground change happened at
 // or after that keydown; otherwise it rejects and Eve uses the copy and History
-// fallback. The C# avoids "$" because it sits in a PowerShell here-string.
-export const FOREGROUND_TRACKER_TYPE = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Threading;
-
-public sealed class ForegroundCapture {
-  public long Handle;
-  public string Reason;
-}
-
+// fallback.
 public static class ForegroundTracker {
   public const ulong MaxKeydownAgeMs = 2000;
   private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
@@ -533,69 +440,210 @@ public static class ForegroundTracker {
     return result;
   }
 }
-"@
-`.trim().replace(CSHARP_COMMENT_LINES, '');
 
-export function buildForegroundSnapshotScript(): string {
-  return `
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-
-try {
-${FOREGROUND_TRACKER_TYPE}
-} catch {
-  [Console]::Error.WriteLine('EVE_HELPER_ADD_TYPE_FAILED')
-  exit 1
-}
-
-# Ready means the foreground hook is installed, so later keydowns can be judged.
-try {
-  if (-not [ForegroundTracker]::Start(2000)) { throw 'Foreground tracker unavailable.' }
-} catch {
-  if ($_.Exception.GetBaseException() -is [System.TimeoutException]) {
-    [Console]::Error.WriteLine('EVE_HELPER_TRACKER_START_TIMEOUT')
-  } else {
-    [Console]::Error.WriteLine('EVE_HELPER_TRACKER_START_FAILED')
+public static class PasteHelperProgram {
+  private struct PreparedPaste {
+    public long Target;
+    public uint Sequence;
+    public long Deadline;
+    public long ActivationDeadline;
+    public long StopForeground;
   }
-  exit 1
-}
 
-function Get-SnapshotReply($line) {
-  $request = ConvertFrom-Json -InputObject $line
-  $reply = @{ id = [long]$request.id; type = $request.type }
-  switch ($request.type) {
-    'ready' {}
-    'current' { $reply.handle = [ForegroundTracker]::Current() }
-    'foreground' {
-      $remaining = [long]$request.deadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      if ($remaining -le 0) {
-        $reply.type = 'expired'
-      } else {
-        $capture = [ForegroundTracker]::Capture([uint32]$request.keydownTick, [int]$remaining)
-        if ($null -ne $capture.Reason) {
-          $reply.type = 'rejected'
-          $reply.reason = $capture.Reason
-        } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$request.deadlineUnixMs) {
-          $reply.type = 'expired'
-        } else {
-          $reply.handle = $capture.Handle
-        }
+  public static int Main(string[] args) {
+    Console.InputEncoding = new UTF8Encoding(false);
+    Console.OutputEncoding = new UTF8Encoding(false);
+    try {
+      if (args.Length < 1) {
+        Console.Error.WriteLine("Missing paste helper mode.");
+        return 1;
       }
+      switch (args[0]) {
+        case "paste":
+          return RunPasteLoop();
+        case "snapshot":
+          return RunSnapshotLoop();
+        case "send-input":
+          return RunSendInput(args);
+        default:
+          Console.Error.WriteLine("Unknown paste helper mode.");
+          return 1;
+      }
+    } catch (Exception ex) {
+      Console.Error.WriteLine(ex.GetBaseException().Message);
+      return 1;
     }
-    default { throw 'Unknown foreground snapshot request.' }
   }
-  ConvertTo-Json -InputObject $reply -Compress
-}
 
-# Run one capture through the request path before Ready so the first hotkey is
-# warm. Tick 0 names no recent keydown, and the reply is discarded either way.
-try {
-  $deadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 250
-  $null = Get-SnapshotReply ('{"id":0,"type":"foreground","keydownTick":0,"deadlineUnixMs":' + $deadline + '}')
-} catch {}
+  private static int RunSendInput(string[] args) {
+    if (args.Length != 6) {
+      Console.Error.WriteLine("Invalid send-input arguments.");
+      return 1;
+    }
+    long targetWindowHandle = long.Parse(args[1], CultureInfo.InvariantCulture);
+    uint clipboardSequence = uint.Parse(args[2], CultureInfo.InvariantCulture);
+    long deadlineUnixMs = long.Parse(args[3], CultureInfo.InvariantCulture);
+    long activationDeadlineUnixMs = long.Parse(args[4], CultureInfo.InvariantCulture);
+    long stopForegroundHandle = long.Parse(args[5], CultureInfo.InvariantCulture);
+    if (targetWindowHandle <= 0) throw new ArgumentException("Invalid paste target window handle.");
+    return NativePaste.Paste(targetWindowHandle, clipboardSequence, deadlineUnixMs, activationDeadlineUnixMs, stopForegroundHandle);
+  }
 
-while ($null -ne ($line = [Console]::ReadLine())) {
-  [Console]::WriteLine((Get-SnapshotReply $line))
-}
-`.trim();
+  private static int RunPasteLoop() {
+    JavaScriptSerializer serializer = new JavaScriptSerializer();
+    // Run the sequence reply path once before Ready so the first request is warm.
+    try {
+      Dictionary<string, object> warm = serializer.DeserializeObject("{\"id\":0,\"type\":\"sequence\"}") as Dictionary<string, object>;
+      if (warm != null) {
+        Dictionary<string, object> warmReply = new Dictionary<string, object>();
+        warmReply["id"] = GetLong(warm, "id");
+        warmReply["type"] = GetString(warm, "type");
+        warmReply["sequence"] = NativePaste.GetClipboardSequenceNumber();
+        serializer.Serialize(warmReply);
+      }
+    } catch {}
+
+    Dictionary<long, PreparedPaste> prepared = new Dictionary<long, PreparedPaste>();
+    string line;
+    while ((line = Console.ReadLine()) != null) {
+      Dictionary<string, object> request = serializer.DeserializeObject(line) as Dictionary<string, object>;
+      if (request == null) throw new InvalidOperationException("Invalid paste helper request.");
+      long id = GetLong(request, "id");
+      string type = GetString(request, "type");
+      if (type == "discard") {
+        prepared.Remove(id);
+        continue;
+      }
+      Dictionary<string, object> reply = new Dictionary<string, object>();
+      reply["id"] = id;
+      reply["type"] = type;
+      switch (type) {
+        case "ready":
+          break;
+        case "sequence":
+          reply["sequence"] = NativePaste.GetClipboardSequenceNumber();
+          break;
+        case "formats":
+          reply["formats"] = NativePaste.CountFormats();
+          break;
+        case "paste": {
+          long target = GetLong(request, "targetWindowHandle");
+          if (target <= 0) throw new ArgumentException("Invalid paste target window handle.");
+          PreparedPaste entry = new PreparedPaste();
+          entry.Target = target;
+          entry.Sequence = GetUInt32(request, "clipboardSequence");
+          entry.Deadline = GetLong(request, "deadlineUnixMs");
+          entry.ActivationDeadline = GetLong(request, "activationDeadlineUnixMs");
+          entry.StopForeground = GetLong(request, "stopForegroundHandle");
+          prepared[id] = entry;
+          reply["type"] = "prepared";
+          break;
+        }
+        case "commit": {
+          PreparedPaste paste;
+          if (!prepared.TryGetValue(id, out paste)) throw new InvalidOperationException("Paste was not prepared.");
+          prepared.Remove(id);
+          try {
+            int code = NativePaste.Paste(paste.Target, paste.Sequence, paste.Deadline, paste.ActivationDeadline, paste.StopForeground);
+            if (code == 0) {
+              reply["type"] = "pasted";
+            } else {
+              reply["type"] = "aborted";
+              reply["code"] = code;
+            }
+          } catch (Exception ex) {
+            reply["type"] = "failed";
+            reply["error"] = ex.GetBaseException().Message;
+          }
+          break;
+        }
+        default:
+          throw new InvalidOperationException("Unknown paste helper request.");
+      }
+      Console.WriteLine(serializer.Serialize(reply));
+    }
+    return 0;
+  }
+
+  private static string GetSnapshotReply(JavaScriptSerializer serializer, string line) {
+    Dictionary<string, object> request = serializer.DeserializeObject(line) as Dictionary<string, object>;
+    if (request == null) throw new InvalidOperationException("Invalid foreground snapshot request.");
+    long id = GetLong(request, "id");
+    string type = GetString(request, "type");
+    Dictionary<string, object> reply = new Dictionary<string, object>();
+    reply["id"] = id;
+    reply["type"] = type;
+    switch (type) {
+      case "ready":
+        break;
+      case "current":
+        reply["handle"] = ForegroundTracker.Current();
+        break;
+      case "foreground": {
+        long deadlineUnixMs = GetLong(request, "deadlineUnixMs");
+        long remaining = deadlineUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (remaining <= 0) {
+          reply["type"] = "expired";
+        } else {
+          int waitMs = remaining > int.MaxValue ? int.MaxValue : (int)remaining;
+          ForegroundCapture capture = ForegroundTracker.Capture(GetUInt32(request, "keydownTick"), waitMs);
+          if (capture.Reason != null) {
+            reply["type"] = "rejected";
+            reply["reason"] = capture.Reason;
+          } else if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= deadlineUnixMs) {
+            reply["type"] = "expired";
+          } else {
+            reply["handle"] = capture.Handle;
+          }
+        }
+        break;
+      }
+      default:
+        throw new InvalidOperationException("Unknown foreground snapshot request.");
+    }
+    return serializer.Serialize(reply);
+  }
+
+  private static int RunSnapshotLoop() {
+    // Ready means the foreground hook is installed, so later keydowns can be judged.
+    try {
+      if (!ForegroundTracker.Start(2000)) throw new InvalidOperationException("Foreground tracker unavailable.");
+    } catch (Exception ex) {
+      if (ex.GetBaseException() is TimeoutException) {
+        Console.Error.WriteLine("EVE_HELPER_TRACKER_START_TIMEOUT");
+      } else {
+        Console.Error.WriteLine("EVE_HELPER_TRACKER_START_FAILED");
+      }
+      return 1;
+    }
+
+    JavaScriptSerializer serializer = new JavaScriptSerializer();
+    // Run one capture through the request path before Ready so the first hotkey is
+    // warm. Tick 0 names no recent keydown, and the reply is discarded either way.
+    try {
+      long deadline = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 250;
+      GetSnapshotReply(serializer, "{\"id\":0,\"type\":\"foreground\",\"keydownTick\":0,\"deadlineUnixMs\":" + deadline.ToString(CultureInfo.InvariantCulture) + "}");
+    } catch {}
+
+    string line;
+    while ((line = Console.ReadLine()) != null) {
+      Console.WriteLine(GetSnapshotReply(serializer, line));
+    }
+    return 0;
+  }
+
+  private static string GetString(Dictionary<string, object> dict, string key) {
+    object value;
+    return dict.TryGetValue(key, out value) && value != null ? Convert.ToString(value, CultureInfo.InvariantCulture) : null;
+  }
+
+  private static long GetLong(Dictionary<string, object> dict, string key) {
+    object value;
+    return dict.TryGetValue(key, out value) && value != null ? Convert.ToInt64(value, CultureInfo.InvariantCulture) : 0L;
+  }
+
+  private static uint GetUInt32(Dictionary<string, object> dict, string key) {
+    object value;
+    return dict.TryGetValue(key, out value) && value != null ? Convert.ToUInt32(value, CultureInfo.InvariantCulture) : 0U;
+  }
 }

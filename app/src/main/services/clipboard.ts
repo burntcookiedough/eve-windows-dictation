@@ -1,18 +1,13 @@
 import { createHash } from 'node:crypto';
-import { app, clipboard, ClipboardItem } from 'electron';
+import { clipboard, ClipboardItem } from 'electron';
 import { execFile } from 'child_process';
-import { writeFileSync } from 'fs';
-import { join } from 'path';
 import { createLogger } from '../lib/logger.js';
 import { isPerfTraceEnabled, perfTraceManager, type ForegroundSnapshotFailure, type PastePreDispatchReason } from './perf-trace.js';
 import {
-  isClipboardBaseline, isClipboardSequence, isPasteAbortCode, NativePasteAbortedError, NO_ACTIVATION, PasteHelperUnavailableError,
-  pasteHelper,
+  isClipboardBaseline, isClipboardSequence, isPasteAbortCode, NativePasteAbortedError, NO_ACTIVATION, PasteAbortCode,
+  PasteHelperUnavailableError, pasteHelper, resolvePasteHelperPath,
 } from './paste-helper.js';
 import type { AuthorizePaste, PasteActivation } from './paste-helper.js';
-import { buildSendInputScriptContent, PasteAbortCode } from './paste-helper-script.js';
-
-export { buildSendInputScriptContent } from './paste-helper-script.js';
 
 const log = createLogger('Clipboard');
 const PASTE_FOCUS_SETTLE_DELAY_MS = 120;
@@ -37,7 +32,6 @@ const CLIPBOARD_BUSY_RETRY_DELAY_MS = 25;
 const CLIPBOARD_BUSY_RETRIES = 4;
 let pasteLifetime = new AbortController();
 
-let sendInputScriptPath: string | null = null;
 // Superseding a dispatch does not transfer ownership of a pending restore.
 let latestPasteGeneration = 0;
 let pasteCriticalSection: Promise<void> = Promise.resolve();
@@ -67,18 +61,6 @@ interface PasteSequence {
 }
 
 let activePasteSequence: PasteSequence | null = null;
-
-function ensureSendInputScript(): string {
-  if (sendInputScriptPath) return sendInputScriptPath;
-  sendInputScriptPath = join(app.getPath('userData'), 'paste-sendinput.ps1');
-  writeFileSync(
-    sendInputScriptPath,
-    buildSendInputScriptContent(),
-    'utf8'
-  );
-  log.debug('Updated SendInput paste helper script', { path: sendInputScriptPath });
-  return sendInputScriptPath;
-}
 
 export type ClipboardCopyOutcome = { kind: 'copied' } | { kind: 'failed' };
 export type PasteSkipReason = 'no_target' | 'paste_unavailable' | 'clipboard_changed' | 'clipboard_sequence_unavailable'
@@ -315,10 +297,8 @@ export async function simulatePaste(
       if (!(error instanceof PasteHelperUnavailableError && error.allowFallback)) throw error;
       if (signal.aborted) return false;
       if (Date.now() >= deadlineUnixMs) throw new NativePasteAbortedError(PasteAbortCode.Expired);
-      const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ensureSendInputScript(),
-        '-TargetWindowHandle', String(targetWindowHandle), '-ClipboardSequence', String(clipboardSequence),
-        '-DeadlineUnixMs', String(deadlineUnixMs), '-ActivationDeadlineUnixMs', String(activation.deadlineUnixMs),
-        '-StopForegroundHandle', String(activation.stopForegroundHandle ?? 0)];
+      const args = ['send-input', String(targetWindowHandle), String(clipboardSequence),
+        String(deadlineUnixMs), String(activation.deadlineUnixMs), String(activation.stopForegroundHandle ?? 0)];
       await dispatchIfAuthorized(onHandoff => runOneShotPaste(args, signal, perfTraceId, onHandoff));
     }
   } catch (error) {
@@ -336,15 +316,20 @@ async function runOneShotPaste(args: string[], signal: AbortSignal, perfTraceId?
   await new Promise<void>((resolve, reject) => {
     if (perfTraceId) perfTraceManager.mark(perfTraceId, 'pasteHelperRequestSentAt');
     onHandoff?.();
-    execFile('powershell', args, {
+    execFile(resolvePasteHelperPath(), args, {
       windowsHide: true,
       timeout: PASTE_PROCESS_TIMEOUT_MS,
       signal,
     }, (error) => {
       if (perfTraceId) perfTraceManager.mark(perfTraceId, 'pasteHelperResponseAt');
       if (isPasteAbortCode(error?.code)) reject(new NativePasteAbortedError(error.code));
-      else if (error) reject(error);
-      else resolve();
+      else if (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') {
+          log.error('Paste helper executable unavailable for fallback paste', { code });
+        }
+        reject(error);
+      } else resolve();
     });
   });
 }

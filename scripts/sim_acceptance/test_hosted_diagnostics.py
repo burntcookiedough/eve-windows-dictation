@@ -47,12 +47,14 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         failure = ('[2026-11-29 03:00:02] WARN  [PasteHelper] Paste helper failed during startup '
                    'channel="snapshot" reason="Paste helper exited"')
         diagnostic = ('[2026-11-29 03:00:02] WARN  [PasteHelper] Paste helper startup diagnostics '
-                      'channel="snapshot" exitCode=1 diagnostic="add_type_failed"')
+                      'channel="snapshot" exitCode=1 diagnostic="tracker_start_timeout"')
+        obsolete = ('[2026-11-29 03:00:02] WARN  [PasteHelper] Paste helper startup diagnostics '
+                    'channel="snapshot" exitCode=1 diagnostic="add_type_failed"')
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "warmup.out.log").write_text(f"{ready}\n{ready} extra=C:/private/example\n", encoding="utf-8")
             (root / "warmup.err.log").write_text(
-                f"{failure}\n{diagnostic}\n{diagnostic} synthetic private text\n", encoding="utf-8",
+                f"{failure}\n{diagnostic}\n{obsolete}\n{diagnostic} synthetic private text\n", encoding="utf-8",
             )
             (root / "Q01.out.log").write_text(f"{ready}\n", encoding="utf-8")
 
