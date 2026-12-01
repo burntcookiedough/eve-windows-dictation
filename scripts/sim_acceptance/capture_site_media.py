@@ -30,6 +30,8 @@ OVERLAY_BOTTOM_MARGIN = 92
 VK_F9 = 0x78
 WM_GETTEXT = 0x000D
 WM_GETTEXTLENGTH = 0x000E
+SMTO_ABORTIFHUNG = 0x0002
+NOTEPAD_READ_TIMEOUT_MS = 500
 SPI_GETWORKAREA = 0x0030
 SW_MINIMIZE = 6
 SW_RESTORE = 9
@@ -328,8 +330,16 @@ class Win32DesktopHelper:
         self.user32.FindWindowExW.restype = wintypes.HWND
         self.user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         self.user32.GetClassNameW.restype = ctypes.c_int
-        self.user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        self.user32.SendMessageW.restype = ctypes.c_ssize_t
+        self.user32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        self.user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
         self.user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
         self.user32.SetCursorPos.restype = wintypes.BOOL
         self.user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -412,13 +422,34 @@ class Win32DesktopHelper:
         if self.user32.SendInput(2, seq, ctypes.sizeof(self._INPUT)) != 2:
             raise MediaCaptureError("SendInput failed")
 
-    def read_notepad_text(self, notepad_hwnd: int) -> str | None:
+    def read_notepad_text(self, notepad_hwnd: int, timeout_ms: int = NOTEPAD_READ_TIMEOUT_MS) -> str | None:
         edit_hwnd = self.user32.FindWindowExW(notepad_hwnd, 0, "Edit", None)
         if not edit_hwnd:
             return None
-        length = self.user32.SendMessageW(edit_hwnd, WM_GETTEXTLENGTH, 0, 0)
+        length_res = ctypes.c_size_t()
+        if not self.user32.SendMessageTimeoutW(
+            edit_hwnd,
+            WM_GETTEXTLENGTH,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            timeout_ms,
+            ctypes.byref(length_res),
+        ):
+            raise MediaCaptureError("Notepad Edit control timed out reading text length")
+        length = int(length_res.value)
         buf = ctypes.create_unicode_buffer(length + 2)
-        self.user32.SendMessageW(edit_hwnd, WM_GETTEXT, length + 1, ctypes.addressof(buf))
+        copied_res = ctypes.c_size_t()
+        if not self.user32.SendMessageTimeoutW(
+            edit_hwnd,
+            WM_GETTEXT,
+            length + 1,
+            ctypes.addressof(buf),
+            SMTO_ABORTIFHUNG,
+            timeout_ms,
+            ctypes.byref(copied_res),
+        ):
+            raise MediaCaptureError("Notepad Edit control timed out reading text")
         return buf.value
 
     def get_window_class(self, hwnd: int) -> str:
@@ -655,16 +686,38 @@ def postprocess_demo_video(
     return json.loads(probe.stdout)
 
 
+_FFMPEG_FIRST_FRAME_RE = re.compile(rb"frame=\s*[1-9]\d*")
+
+
+async def _wait_for_ffmpeg_first_frame(
+    ffmpeg_proc: subprocess.Popen,
+    log_path: Path,
+    timeout_s: float = 10.0,
+) -> float:
+    """Wait until ffmpeg gdigrab reports its first encoded frame and return the perf_counter timestamp."""
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        if log_path.exists() and _FFMPEG_FIRST_FRAME_RE.search(log_path.read_bytes()):
+            return time.perf_counter()
+        if ffmpeg_proc.poll() is not None:
+            raise MediaCaptureError(f"ffmpeg gdigrab exited {ffmpeg_proc.returncode} before capturing a frame")
+        await asyncio.sleep(0.02)
+    raise MediaCaptureError(f"ffmpeg gdigrab did not capture first frame within {timeout_s}s")
+
+
 async def _capture_gdigrab_recording(
     raw_video: Path,
     capture_rect: tuple[int, int, int, int],
     drive_dictation,
+    *,
+    capture_ready_timeout_s: float = 10.0,
 ) -> int:
-    """Record a desktop region with ffmpeg gdigrab using file-backed stderr to avoid pipe deadlocks."""
+    """Record a desktop region with ffmpeg gdigrab and measure hotkey delay from the first captured frame."""
     cap_x, cap_y, cap_w, cap_h = capture_rect
     log_path = raw_video.with_suffix(".ffmpeg.log")
     ffmpeg_cmd = [
-        "ffmpeg", "-y", "-f", "gdigrab", "-framerate", "30",
+        "ffmpeg", "-y", "-stats", "-stats_period", "0.05",
+        "-f", "gdigrab", "-framerate", "30",
         "-offset_x", str(cap_x), "-offset_y", str(cap_y),
         "-video_size", f"{cap_w}x{cap_h}", "-i", "desktop",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
@@ -680,7 +733,11 @@ async def _capture_gdigrab_recording(
             creationflags=NO_WINDOW,
         )
         try:
-            ffmpeg_started = time.perf_counter()
+            first_frame_at = await _wait_for_ffmpeg_first_frame(
+                ffmpeg_proc,
+                log_path,
+                timeout_s=capture_ready_timeout_s,
+            )
             hotkey_started = await drive_dictation()
         finally:
             if ffmpeg_proc.poll() is None and ffmpeg_proc.stdin is not None:
@@ -699,7 +756,7 @@ async def _capture_gdigrab_recording(
     if ffmpeg_proc.returncode != 0 or not raw_video.exists() or raw_video.stat().st_size == 0:
         err_text = log_path.read_text(encoding="utf-8", errors="replace")[-1500:] if log_path.exists() else ""
         raise MediaCaptureError(f"ffmpeg gdigrab exited {ffmpeg_proc.returncode}: {err_text}")
-    return round((hotkey_started - ffmpeg_started) * 1000)
+    return round((hotkey_started - first_frame_at) * 1000)
 
 
 async def record_demo_with_notepad(
@@ -775,7 +832,7 @@ async def record_demo_with_notepad(
             state = await main.eval("window.eveQaState")
             finals = state["finals"]
             final_text = finals[0] if len(finals) == 1 else None
-            editor_text = win32.read_notepad_text(hwnd) or ""
+            editor_text = (await asyncio.to_thread(win32.read_notepad_text, hwnd)) or ""
             diagnostics = collect_notepad_paste_diagnostics(
                 stdout,
                 stderr,
@@ -1012,7 +1069,21 @@ def build_clip_metadata(item: dict, wav_path: Path, duration_s: float) -> dict:
 def reset_eve_profile(root: Path) -> Path:
     """Clear the Eve QA profile so History and settings start clean while preserving root/hf cache."""
     profile = root / "profile" / "Eve"
-    shutil.rmtree(profile, ignore_errors=True)
+    if profile.exists():
+        last_error: OSError | None = None
+        for attempt in range(10):
+            try:
+                shutil.rmtree(profile)
+                last_error = None
+                break
+            except FileNotFoundError:
+                last_error = None
+                break
+            except OSError as exc:
+                last_error = exc
+                time.sleep(0.2 * (attempt + 1))
+        if profile.exists():
+            raise MediaCaptureError(f"Could not reset Eve profile directory: {last_error}")
     hosted.candidate_settings(profile)
     settings_path = profile / "settings.json"
     seeded_settings = json.loads(settings_path.read_text(encoding="utf-8"))

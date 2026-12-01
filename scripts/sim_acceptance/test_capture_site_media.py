@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import json
 import os
 import re
@@ -93,6 +94,87 @@ class CaptureSiteMediaTests(unittest.TestCase):
             self.assertFalse(old_db.exists())
             self.assertTrue((profile / "settings.json").exists())
             self.assertTrue(hf_file.exists())
+
+    def test_reset_eve_profile_retries_transient_error_and_aborts_if_profile_remains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_db = root / "profile" / "Eve" / "history.db"
+            old_db.parent.mkdir(parents=True, exist_ok=True)
+            old_db.write_bytes(b"stale")
+            real_rmtree = media.shutil.rmtree
+            attempts = 0
+
+            def flaky_rmtree(path, *args, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise PermissionError("locked")
+                return real_rmtree(path, *args, **kwargs)
+
+            with (
+                mock.patch.object(media.shutil, "rmtree", side_effect=flaky_rmtree),
+                mock.patch.object(media.time, "sleep"),
+            ):
+                profile = media.reset_eve_profile(root)
+            self.assertEqual(attempts, 2)
+            self.assertFalse(old_db.exists())
+            self.assertTrue((profile / "settings.json").exists())
+
+            old_db.write_bytes(b"locked-forever")
+            with (
+                mock.patch.object(media.shutil, "rmtree", side_effect=PermissionError("still locked")),
+                mock.patch.object(media.time, "sleep"),
+                self.assertRaisesRegex(media.MediaCaptureError, "Could not reset Eve profile directory"),
+            ):
+                media.reset_eve_profile(root)
+
+    def test_read_notepad_text_uses_send_message_timeout_and_distinguishes_empty_from_timeout(self):
+        helper = media.Win32DesktopHelper.__new__(media.Win32DesktopHelper)
+
+        class FakeUser32:
+            def __init__(self, *, edit_hwnd: int, timeout_on: int | None = None, text: str = "") -> None:
+                self.edit_hwnd = edit_hwnd
+                self.timeout_on = timeout_on
+                self.text = text
+                self.calls: list[tuple[int, int, int]] = []
+
+            def FindWindowExW(self, _hwnd, _after, _cls, _title):
+                return self.edit_hwnd
+
+            def SendMessageTimeoutW(self, _hwnd, msg, _wparam, lparam, flags, timeout_ms, result_ptr):
+                self.calls.append((msg, flags, timeout_ms))
+                if self.timeout_on == msg:
+                    return 0
+                if msg == media.WM_GETTEXTLENGTH:
+                    ctypes.c_size_t.from_address(ctypes.addressof(result_ptr._obj)).value = len(self.text)
+                elif msg == media.WM_GETTEXT and self.text:
+                    buf = (ctypes.c_wchar * (len(self.text) + 1)).from_address(lparam)
+                    for i, ch in enumerate(self.text):
+                        buf[i] = ch
+                    buf[len(self.text)] = "\0"
+                return 1
+
+        helper.user32 = FakeUser32(edit_hwnd=0)
+        self.assertIsNone(helper.read_notepad_text(123))
+
+        responsive_empty = FakeUser32(edit_hwnd=456, text="")
+        helper.user32 = responsive_empty
+        self.assertEqual(helper.read_notepad_text(123), "")
+        self.assertEqual(
+            responsive_empty.calls,
+            [
+                (media.WM_GETTEXTLENGTH, media.SMTO_ABORTIFHUNG, media.NOTEPAD_READ_TIMEOUT_MS),
+                (media.WM_GETTEXT, media.SMTO_ABORTIFHUNG, media.NOTEPAD_READ_TIMEOUT_MS),
+            ],
+        )
+
+        helper.user32 = FakeUser32(edit_hwnd=456, timeout_on=media.WM_GETTEXTLENGTH)
+        with self.assertRaisesRegex(media.MediaCaptureError, "timed out"):
+            helper.read_notepad_text(123)
+
+        helper.user32 = FakeUser32(edit_hwnd=456, timeout_on=media.WM_GETTEXT, text="hi")
+        with self.assertRaisesRegex(media.MediaCaptureError, "timed out"):
+            helper.read_notepad_text(123)
 
     def test_pad_wav_silence_preserves_pcm_format_and_extends_duration(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -215,18 +297,34 @@ class CaptureSiteMediaTests(unittest.TestCase):
 
             def kill(self) -> None:
                 self.killed = True
+                self.returncode = 1
 
         with tempfile.TemporaryDirectory() as tmp:
             raw_video = Path(tmp) / "demo.mkv"
+            timeline: list[str] = []
 
             async def fake_drive() -> float:
+                timeline.append("drive")
                 raw_video.write_bytes(b"video")
-                return 2.5
+                await asyncio.sleep(0.05)
+                return media.time.perf_counter()
 
             graceful = FakeProc(time_out_wait=False)
-            with mock.patch.object(media.subprocess, "Popen", return_value=graceful):
+
+            def fake_popen(_cmd, **kwargs):
+                stderr = kwargs.get("stderr")
+                if stderr is not None:
+                    timeline.append("frame_ready")
+                    stderr.write(b"Press [q] to stop\rframe=    1 fps= 30.0")
+                    stderr.flush()
+                return next_proc[0]
+
+            next_proc = [graceful]
+            with mock.patch.object(media.subprocess, "Popen", side_effect=fake_popen):
                 delay_ms = asyncio.run(media._capture_gdigrab_recording(raw_video, (10, 20, 800, 500), fake_drive))
-            self.assertIsInstance(delay_ms, int)
+            self.assertGreaterEqual(delay_ms, 30)
+            self.assertLess(delay_ms, 1000)
+            self.assertEqual(timeline, ["frame_ready", "drive"])
             self.assertEqual(graceful.stdin.writes, [b"q"])
             self.assertTrue(graceful.stdin.flushed)
             self.assertTrue(graceful.stdin.closed)
@@ -234,11 +332,29 @@ class CaptureSiteMediaTests(unittest.TestCase):
             self.assertEqual(graceful.wait_calls, [15])
 
             hung = FakeProc(time_out_wait=True)
-            with mock.patch.object(media.subprocess, "Popen", return_value=hung):
+            next_proc[0] = hung
+            with (
+                mock.patch.object(media.subprocess, "Popen", side_effect=fake_popen),
+                self.assertRaisesRegex(media.MediaCaptureError, "ffmpeg gdigrab exited 1"),
+            ):
                 asyncio.run(media._capture_gdigrab_recording(raw_video, (10, 20, 800, 500), fake_drive))
             self.assertEqual(hung.stdin.writes, [b"q"])
             self.assertTrue(hung.killed)
             self.assertEqual(hung.wait_calls, [15, 5])
+
+            unready = FakeProc(time_out_wait=False)
+            with (
+                mock.patch.object(media.subprocess, "Popen", return_value=unready),
+                self.assertRaisesRegex(media.MediaCaptureError, "did not capture first frame"),
+            ):
+                asyncio.run(
+                    media._capture_gdigrab_recording(
+                        raw_video,
+                        (10, 20, 800, 500),
+                        fake_drive,
+                        capture_ready_timeout_s=0.05,
+                    )
+                )
 
     def test_run_falls_back_to_desktop_editor_on_notepad_attempt_error(self):
         with tempfile.TemporaryDirectory() as tmp:
