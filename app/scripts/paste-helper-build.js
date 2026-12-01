@@ -61,8 +61,14 @@ function replaceExe(tempOutput, outputPath) {
   const staleOutput = resolve(outputDir, `paste-helper.stale-${process.pid}-${Date.now()}.exe`);
   try {
     renameSync(outputPath, staleOutput);
+  } catch (error) {
+    throw new Error(`Cannot replace running paste helper at ${outputPath}; stop Eve and retry (${error?.code ?? error?.message})`);
+  }
+  try {
     renameSync(tempOutput, outputPath);
   } catch (error) {
+    // Put the previous helper back so dev never ends up without one.
+    renameSync(staleOutput, outputPath);
     throw new Error(`Cannot replace running paste helper at ${outputPath}; stop Eve and retry (${error?.code ?? error?.message})`);
   }
 }
