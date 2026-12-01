@@ -198,27 +198,22 @@ microphone acceptance.
 
 ### Installer presentation and visual capture
 
-The one-click installer keeps electron-builder's `nsis-web` templates. Two
-documented hooks change only how it looks:
+The one-click installer keeps electron-builder's `nsis-web` templates.
+`nsisWeb.include` loads `app/build/installer.nsh`, which restyles the INSTFILES page:
+warm background, mascot hero, title, subtitle, flat progress bar, native status line,
+footer, no caption icon. NSIS keeps the system Cancel disabled during the install, so the
+page hides it; inetc shows its own working Cancel during the download. The file explains
+how it hides SpiderBanner's banner. The uninstaller build skips it.
 
-- `nsisWeb.installerHeaderIcon` points at `app/build/installerHeaderIcon.ico`.
-- `nsisWeb.include` loads `app/build/installer.nsh`. It restyles the INSTFILES
-  page: warm background, mascot hero, title, subtitle, a flat progress bar, the
-  native status line, a footer and the system Cancel button, with no caption
-  icon. The file explains how it keeps SpiderBanner's own progress bar hidden.
-  The uninstaller build skips the whole file.
+`app/build/` is electron-builder's build-resources folder, and files with default names
+there (`installer.nsh`, `installerHeaderIcon.ico`, `installerSidebar.bmp`, `license.*`,
+and others) take effect even when `package.json` does not name them. Add files there only
+deliberately. Art provenance is in `app/resources/eve-cactus-provenance.md`.
 
-The art and its provenance are in `app/build/` and
-`app/resources/eve-cactus-provenance.md`. `app/tests/installer-packaging.test.ts`
-pins the identity fields and the template hooks the include relies on.
-
-`.github/workflows/installer-visual.yml` builds the unsigned installer on a
-GitHub-hosted runner and serves its payload from a throttled localhost server.
-It then photographs the window at start, during the download and during the
-install, at the runner's scale and, when the runner allows it, at 150%. It ends
-with a silent uninstall. It runs on dispatch and on pull requests that touch the
-installer art or the capture scripts. It needs no secrets and uploads only an
-artifact. Never run the installer on a personal machine to review the design.
+`.github/workflows/installer-visual.yml` runs on demand. It builds the unsigned installer
+on a GitHub-hosted runner, serves the payload slowly from localhost, saves a screenshot
+every few seconds while installing, then uninstalls silently. It needs no secrets and
+uploads only an artifact. Never run the installer on a personal machine to review it.
 
 ### Hosted retained-candidate History acceptance
 

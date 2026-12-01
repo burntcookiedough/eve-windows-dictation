@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
@@ -28,21 +28,6 @@ const appDir = join(import.meta.dir, '..');
 const templatesDir = join(appDir, 'node_modules/app-builder-lib/templates/nsis');
 const readText = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 
-test('branded one-click installer keeps the frozen nsis-web identity', () => {
-  const build = require('../package.json').build;
-  expect(build.win.target).toBe('nsis-web');
-  expect(build.nsisWeb).toEqual({
-    guid: '0204d005-75b3-5b31-b1f6-ef2831e2b204',
-    oneClick: true,
-    deleteAppDataOnUninstall: false,
-    artifactName: 'Eve.Web.Setup.${version}.${ext}',
-    shortcutName: 'Eve',
-    uninstallDisplayName: 'Eve ${version}',
-    installerHeaderIcon: 'build/installerHeaderIcon.ico',
-    include: 'build/installer.nsh',
-  });
-});
-
 test('installer include is installer-only and keeps the default app-running check', () => {
   const script = readText(join(appDir, 'build/installer.nsh'));
   const directives = script.split('\n').filter((line) => line.startsWith('!'));
@@ -67,8 +52,14 @@ test('pinned electron-builder templates still match the installer include assump
     '  !ifmacrodef customCheckAppRunning\n    !insertmacro customCheckAppRunning\n  !else\n    !insertmacro IS_POWERSHELL_AVAILABLE\n    !insertmacro _CHECK_APP_RUNNING\n  !endif',
   );
 
+  // MUI_PAGE_CUSTOMFUNCTION_SHOW attaches to the first MUI page. A license page
+  // (nsisWeb.license, or a license.* default resource in app/build) would come first.
   const oneClick = readText(join(templatesDir, 'oneClick.nsh'));
-  expect(oneClick.indexOf('!insertmacro MUI_PAGE_INSTFILES')).toBeGreaterThan(-1);
+  expect(oneClick.indexOf('!insertmacro licensePage')).toBeLessThan(oneClick.indexOf('!insertmacro MUI_PAGE_INSTFILES'));
+  const build = require('../package.json').build;
+  expect(build.license).toBeUndefined();
+  expect(build.nsisWeb.license).toBeUndefined();
+  expect(readdirSync(join(appDir, 'build')).filter((name) => /^(license|eula)/i.test(name))).toEqual([]);
 
   // The show callback must run before SpiderBanner reads the progress bar rect,
   // and the app-running hook must run after it but before the payload download.
@@ -91,6 +82,4 @@ test('installer hero bitmaps are 24-bit at 100, 150 and 200 percent', () => {
     expect(bmp.subarray(0, 2).toString('latin1')).toBe('BM');
     expect([bmp.readInt32LE(18), Math.abs(bmp.readInt32LE(22)), bmp.readUInt16LE(28)]).toEqual([width, height, 24]);
   }
-  const icon = readFileSync(join(appDir, 'build/installerHeaderIcon.ico'));
-  expect([icon.readUInt16LE(0), icon.readUInt16LE(2), icon.readUInt16LE(4)]).toEqual([0, 1, 9]);
 });

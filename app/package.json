@@ -126,7 +126,6 @@
       "artifactName": "Eve.Web.Setup.${version}.${ext}",
       "shortcutName": "Eve",
       "uninstallDisplayName": "Eve ${version}",
-      "installerHeaderIcon": "build/installerHeaderIcon.ico",
       "include": "build/installer.nsh"
     },
     "publish": [

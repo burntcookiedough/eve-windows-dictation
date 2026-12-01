@@ -48,22 +48,18 @@ name/mark-similarity and legal review remains deferred.
 ## Installer mascot art
 
 - Created: 2026-12-01 (Asia/Calcutta)
-- Location: `../build/`, the electron-builder build-resources directory. Nothing in
-  it ships inside the app; only the installer stub embeds these files.
-- Source: `../build/art-src/eve-mascot.svg`, the same vector geometry as the Home
-  mascot in `src/renderer/app/components/Cactus.svelte`. Ink `#2B2725`,
-  background `#F6F2EC`, ground `#E6DCCF`.
-- Generator: `../build/art-src/make.py` renders the SVG in headless Chrome at 1x,
-  1.5x and 2x and converts the result with Pillow. Run it with an output folder
-  outside the repository, then copy the files below into `../build/`.
+- Location: `../build/`, the electron-builder build-resources folder. Only the installer
+  stub embeds these files.
+- Source: `../build/art-src/eve-mascot.svg`, the same geometry as the Home mascot in
+  `src/renderer/app/components/Cactus.svelte`. Ink `#2B2725`, background `#F6F2EC`,
+  ground `#E6DCCF`.
+- Generator: `python ../build/art-src/make.py <scratch folder>` renders the SVG in
+  headless Chrome at 1x, 1.5x and 2x and writes 24-bit BMPs with Pillow. Copy them into
+  `../build/`.
 - Privacy: synthetic vector art; no personal data or user content.
 
 | File | Size | Use |
 | --- | --- | --- |
-| `installerHeaderIcon.ico` | 16–256 px, 9 entries | `nsisWeb.installerHeaderIcon` (SpiderBanner icon slot) |
-| `installerHero-100.bmp` | 240 x 300, 24-bit | `installer.nsh` hero at 96 DPI |
-| `installerHero-150.bmp` | 360 x 450, 24-bit | `installer.nsh` hero at 97–144 DPI |
-| `installerHero-200.bmp` | 480 x 600, 24-bit | `installer.nsh` hero above 144 DPI |
-
-The ICO keeps the plain silhouette below 32 px, adds the face from 32 px and the
-sparks from 48 px.
+| `installerHero-100.bmp` | 240 x 300 | `installer.nsh` hero at 96 DPI |
+| `installerHero-150.bmp` | 360 x 450 | `installer.nsh` hero at 97-144 DPI |
+| `installerHero-200.bmp` | 480 x 600 | `installer.nsh` hero above 144 DPI |

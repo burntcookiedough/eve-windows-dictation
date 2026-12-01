@@ -16,8 +16,8 @@
 ;   customCheckAppRunning, the first hook after SpiderBanner, hides the banner
 ;   dialog, restores the branded window and the native bar, and then runs the
 ;   template's own app-running check.
-; - inetc draws its download status block at the page's top-left corner, which
-;   is the progress area below the subtitle.
+; - During the download inetc writes the status line and draws its own block
+;   (a thin bar and the only working Cancel) inside the progress area.
 ;
 ; The uninstaller build (BUILD_UNINSTALLER) skips this whole file.
 
@@ -146,9 +146,11 @@ Function eveInstFilesShow
   StrCpy $eveWinH $R1
   System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i R2, i R3, i R0, i R1, i 0x14)'
 
-  ; Drop the stock MUI chrome: header strip, header icon, lines, branding,
-  ; Back and Next. Cancel (2) stays.
+  ; Drop the stock MUI chrome: header strip, header icon, lines, branding and
+  ; the buttons. NSIS keeps Cancel (2) disabled for the whole install; inetc
+  ; shows its own working Cancel during the download.
   !insertmacro EVE_HIDE $HWNDPARENT 1
+  !insertmacro EVE_HIDE $HWNDPARENT 2
   !insertmacro EVE_HIDE $HWNDPARENT 3
   !insertmacro EVE_HIDE $HWNDPARENT 1018
   !insertmacro EVE_HIDE $HWNDPARENT 1028
@@ -240,12 +242,9 @@ Function eveInstFilesShow
   !insertmacro EVE_PLACE $evePage 1006 0 30 ${EVE_COL_W} 23
   SendMessage $0 ${WM_SETFONT} $R1 0
   SetCtlColors $0 ${EVE_INK} ${EVE_BG}
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:Getting things ready…"
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
   !insertmacro EVE_LABEL $evePage "This may take a minute." 0 53 ${EVE_COL_W} 27 $R2 ${EVE_SOFT} ${EVE_SS_TEXT_VCENTER}
 
-  ; System Cancel, bottom right, in the body font, until the banner is gone.
-  !insertmacro EVE_PLACE $HWNDPARENT 2 600 392 88 30
-  SendMessage $0 ${WM_SETFONT} $R2 0
 
   System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0585)'
 FunctionEnd
@@ -253,7 +252,7 @@ FunctionEnd
 ; Runs right after SpiderBanner::Show on the install thread. Hides SpiderBanner's
 ; banner dialog and puts the branded page back.
 Function eveShowProgressBar
-  ${If} $evePage != ""
+  ${If} $evePage <> 0
     Push $0
     Push $1
     ; Every #32770 child except the INSTFILES page belongs to SpiderBanner.
@@ -269,14 +268,8 @@ Function eveShowProgressBar
     ${Loop}
     System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i $eveWinX, i $eveWinY, i $eveWinW, i $eveWinH, i 0x14)'
     ShowWindow $evePage ${SW_SHOW}
-    ; NSIS keeps the system Cancel disabled for the whole install. inetc shows
-    ; the working Cancel during the download, so the disabled copy goes.
-    GetDlgItem $0 $HWNDPARENT 2
-    ShowWindow $0 ${SW_HIDE}
     GetDlgItem $0 $evePage 1004
     System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i $eveBarW, i $eveBarH, i 0x54)'
-    GetDlgItem $0 $evePage 1006
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
     System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0585)'
     Pop $1
     Pop $0
