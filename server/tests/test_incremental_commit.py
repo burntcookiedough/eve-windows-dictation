@@ -368,7 +368,7 @@ async def test_stop_waits_for_inflight_seal_and_decodes_only_the_remaining_tail(
 
     monkeypatch.setenv("MURMUR_PERF_TRACE", "1")
     assert is_perf_trace_enabled()
-    audio, expected = _speech([5, 6, 4, 7, 5, 6], trailing_s=0.6)
+    audio, expected = _speech([5, 6, 4, 7, 5, 6, 5, 6], trailing_s=0.6)
     context = _context()
     processor = processor_module.TranscriptionProcessor(context)
     try:
@@ -545,7 +545,7 @@ async def test_reuse_requires_speech_after_the_committed_end(monkeypatch, overla
 
 
 async def test_commit_retry_out_of_vram_is_a_failed_commit(monkeypatch) -> None:
-    audio, _ = _speech([5, 6, 4, 7, 5, 6], trailing_s=0.6)
+    audio, _ = _speech([5, 6, 4, 7, 5, 6, 5, 6], trailing_s=0.6)
     session = _scripted(monkeypatch, [
         TranscribeResult("w0 maybe", 0.2, 3.0),  # suspicious first pass
         VramExhaustedError(last_result=None),  # its retry runs out of VRAM
@@ -622,7 +622,7 @@ async def test_stop_during_inflight_partial_waits_for_one_bounded_job(engine) ->
 
 
 async def test_failed_commit_is_never_committed_and_final_recovers_the_audio(engine) -> None:
-    audio, expected = _speech([5, 6, 4, 7, 5, 6])
+    audio, expected = _speech([5, 6, 4, 7, 5, 6, 5, 4])
     context = _context()
     processor = processor_module.TranscriptionProcessor(context)
     try:
@@ -658,7 +658,7 @@ async def test_failed_commit_is_never_committed_and_final_recovers_the_audio(eng
 
 
 async def test_tail_failure_reports_committed_plus_recovered_text_as_incomplete(engine) -> None:
-    audio, expected = _speech([5, 6, 4, 7, 5, 6, 5])
+    audio, expected = _speech([5, 6, 4, 7, 5, 6, 5, 4])
     tail = _more_speech(3)
     context = _context()
     processor = processor_module.TranscriptionProcessor(context)
@@ -681,7 +681,7 @@ async def test_tail_failure_reports_committed_plus_recovered_text_as_incomplete(
 
 
 async def test_cancelled_commit_changes_nothing_and_lease_waits_for_native_work(monkeypatch, engine) -> None:
-    audio, _ = _speech([5, 6, 4, 7, 5, 6], trailing_s=0.6)
+    audio, _ = _speech([5, 6, 4, 7, 5, 6, 5, 6], trailing_s=0.6)
     context = _context()
     closed = threading.Event()
     runtime = SimpleNamespace(
@@ -757,7 +757,7 @@ async def test_disabled_setting_keeps_legacy_whole_buffer_final(engine) -> None:
 
 
 async def test_hotwords_reach_commit_partial_and_final_decodes(engine) -> None:
-    audio, _ = _speech([5, 6, 4, 7, 5, 6])
+    audio, _ = _speech([5, 6, 4, 7, 5, 6, 5, 4])
     context = _context(hotwords="Eve, Murmur", lab=True)
     processor = processor_module.TranscriptionProcessor(context)
     try:
@@ -766,6 +766,51 @@ async def test_hotwords_reach_commit_partial_and_final_decodes(engine) -> None:
         await processor.transcribe_final()
         assert processor._committed.texts
         assert {call[2] for call in engine.calls} == {"Eve, Murmur"}
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_quick_dictation_under_twenty_seconds_never_seals_before_stop(engine) -> None:
+    audio, expected = _speech([5, 6, 4, 7, 5], trailing_s=0.6)  # ~15.1 s with 0.8 s pauses
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        partials = await _record(processor, context, audio)
+        assert partials == []
+        assert processor._plan_seal(context.audio_buffer.sample_count) is None
+        assert processor._committed.texts == []
+        assert engine.calls == []
+
+        result = await processor.transcribe_final()
+
+        assert len(engine.calls) == 1
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_long_dictation_keeps_subsequent_seals_at_seal_after_fraction(engine) -> None:
+    audio, expected = _speech([5, 6, 4, 7, 5, 6, 5, 4, 6, 5, 7, 4], trailing_s=0.6)  # ~40 s
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        committed_at: list[int] = []
+        step = int(0.5 * RATE)
+        for sequence, offset in enumerate(range(0, len(audio), step)):
+            _append(context, sequence, audio[offset: offset + step])
+            before = len(processor._committed.texts)
+            await processor.transcribe_partial()
+            if len(processor._committed.texts) > before:
+                committed_at.append(processor._committed.end_sample)
+
+        assert len(committed_at) >= 2
+        assert committed_at[0] > 19 * RATE
+        # After the initial Quick guard commits, subsequent seals still trigger near 10 s.
+        assert committed_at[1] - committed_at[0] < 15 * RATE
+        result = await processor.transcribe_final()
+        assert result.text == expected
     finally:
         processor.close()
         context.audio_buffer.close()

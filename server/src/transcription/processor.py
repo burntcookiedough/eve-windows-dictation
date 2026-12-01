@@ -30,6 +30,9 @@ MAX_LONG_DICTATION_CHUNK_S: Final[float] = 60.0
 MIN_LONG_DICTATION_CHUNK_S: Final[float] = 1.0
 # Look for a pause to seal once this fraction of a long chunk is uncommitted.
 SEAL_AFTER_FRACTION: Final[float] = 0.4
+# Wait past typical Quick dictations before the first commit so short
+# utterances decode once at stop without stalling on a mid-recording seal.
+INITIAL_SEAL_AFTER_FRACTION: Final[float] = 0.8
 
 _LONG_CHUNK_OPTIONS: Final = TranscribeOptions(
     condition_on_previous_text=False,
@@ -226,13 +229,18 @@ class TranscriptionProcessor:
 
     def _plan_seal(self, total: int) -> tuple[AudioChunk, int] | None:
         chunk_s = self._long_dictation_chunk_s
+        seal_fraction = (
+            INITIAL_SEAL_AFTER_FRACTION
+            if self._committed.end_sample == 0
+            else SEAL_AFTER_FRACTION
+        )
         return plan_seal(
             self._context.audio_buffer,
             self._context.speech_activity,
             committed_end=self._committed.end_sample,
             overlap_samples=self._committed.overlap_samples,
             total_samples=total,
-            seal_after_s=SEAL_AFTER_FRACTION * chunk_s,
+            seal_after_s=seal_fraction * chunk_s,
             chunk_s=chunk_s,
             overlap_s=self._long_dictation_overlap_s,
         )
