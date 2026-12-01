@@ -19,9 +19,9 @@ from scripts.validation_harness import normalize_text
 CONFIGS = ("far-quiet", "far-moderate", "close-moderate", "close-quiet", "gpu-close-quiet")
 IMMEDIATE_STOP_WINDOW_MS = 400
 CANDIDATE = {
-    "release_tag": "v0.9.0-beta.1",
-    "commit": "9fd6bf0f9fdef32b9217fc5825f669da62f709dd",
-    "manifest_sha256": "8044025a18378e2d5e1990b184a358066d971e7d41780f39683c9b90209bd9c7",
+    "release_tag": "v0.9.0-beta.2",
+    "commit": "c7436adebeb46ce45d003f767cc57e2fd581e62f",
+    "manifest_sha256": "7d5c59b3b78f093963ca1ce55a9d248b7a907ca36bd2bd777ca321001d10c8c5",
 }
 ORIGINAL_RETAINED_CANDIDATE = {
     "run_id": "45784796424",
