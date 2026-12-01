@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -316,10 +317,12 @@ def test_release_workflow_maps_inputs_and_preserves_release_boundaries() -> None
     assert workflow.count("Release tag commit does not match ExpectedCommit.") == 2
     assert "expected_release_id:" in workflow
     assert workflow.count("$env:EXPECTED_RELEASE_ID -notmatch '^[1-9][0-9]*$'") == 2
-    assert workflow.count('gh api "repos/${{ github.repository }}/releases/$env:EXPECTED_RELEASE_ID"') == 2
+    assert workflow.count('gh api "repos/${{ github.repository }}/releases/$env:EXPECTED_RELEASE_ID"') == 3
     assert workflow.count("[string]$release.id -ne $env:EXPECTED_RELEASE_ID") == 2
     assert workflow.count("$release.tag_name -ne $env:TAG") == 2
     assert workflow.count("$release.target_commitish -ne $env:EXPECTED_COMMIT") == 2
+    duplicate_tag_query = 'gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" --jq \'.[] | {id: .id, tag_name: .tag_name}\''
+    assert verify_draft.count(duplicate_tag_query) == 1
     prerelease_check = (
         "[bool]$release.prerelease -ne ($env:PUBLISH_PRERELEASE -eq 'true')"
     )
@@ -347,18 +350,26 @@ def test_release_workflow_maps_inputs_and_preserves_release_boundaries() -> None
     )
     assert "PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}" in promote_step
     assert promote_step.count(prerelease_check) == 1
+    assert promote_step.count(duplicate_tag_query) == 1
     assert "$ErrorActionPreference = 'Stop'" in promote_step
     assert verifier in promote_step
     assert "gh release view" not in workflow
     assert "gh release download" not in workflow
+    assert "gh release edit" not in workflow
     assert "EXPECTED_MANIFEST_SHA256" in workflow
     assert "-AllowUnsigned:($env:ALLOW_UNSIGNED -eq 'true')" in workflow
     publish_step = workflow.split(
         "- name: Publish the existing verified draft only", 1
     )[1]
-    assert "gh release edit $env:TAG" in publish_step
-    assert "--draft=false --prerelease --latest=false" in publish_step
-    assert "--draft=false --prerelease=false --latest" in publish_step
+    assert "EXPECTED_COMMIT: ${{ inputs.expected_commit }}" in publish_step
+    assert "EXPECTED_RELEASE_ID: ${{ inputs.expected_release_id }}" in publish_step
+    assert "PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}" in publish_step
+    assert 'gh api -X PATCH "repos/${{ github.repository }}/releases/$env:EXPECTED_RELEASE_ID"' in publish_step
+    assert "-F draft=false -F prerelease=true -f make_latest=false" in publish_step
+    assert "-F draft=false -F prerelease=false -f make_latest=true" in publish_step
+    assert "$published.draft -ne $false" in publish_step
+    assert "$published.tag_name -ne $env:TAG" in publish_step
+    assert "$verifiedDigest -ne $asset.digest" in publish_step
     assert "gh release upload" not in workflow
     assert "gh release create" not in workflow
 
@@ -431,3 +442,264 @@ def test_release_artifacts_rejects_adversarial_package_fields(
     result = _verify_release_fixture(tmp_path, manifest_sha256)
     assert result.returncode != 0
     assert expected_error in result.stdout + result.stderr
+
+
+def _extract_release_step_script(step_name: str) -> str:
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    step_block = workflow.split(f"- name: {step_name}\n", 1)[1]
+    run_block = step_block.split("        run: |\n", 1)[1]
+    lines: list[str] = []
+    for line in run_block.splitlines():
+        if line and not line.startswith("          "):
+            break
+        lines.append(line[10:] if line.startswith("          ") else "")
+    return "\n".join(lines).replace(
+        "${{ github.repository }}", "burntcookiedough/eve-windows-dictation"
+    )
+
+
+def _release_assets_payload(directory: Path) -> list[dict[str, object]]:
+    assets: list[dict[str, object]] = []
+    for index, path in enumerate(sorted(directory.iterdir()), start=1):
+        asset_id = 1000 + index
+        assets.append(
+            {
+                "id": asset_id,
+                "name": path.name,
+                "size": path.stat().st_size,
+                "state": "uploaded",
+                "digest": f"sha256:{_digest(path, 'sha256')}",
+                "url": f"https://api.github.com/repos/burntcookiedough/eve-windows-dictation/releases/assets/{asset_id}",
+            }
+        )
+    return assets
+
+
+def _run_release_step_with_gh_stub(
+    tmp_path: Path,
+    *,
+    workdir: Path,
+    script: str,
+    env_vars: dict[str, str],
+    gh_responses: dict[str, object],
+    fixture_dir: Path | None = None,
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "PowerShell 7 is required for release-control tests."
+    responses_file = tmp_path / "gh-responses.json"
+    responses_file.write_text(json.dumps(gh_responses), encoding="utf-8")
+    calls_file = tmp_path / "gh-calls.log"
+    calls_file.write_text("", encoding="utf-8")
+    step_file = tmp_path / "step.ps1"
+    step_file.write_text(script, encoding="utf-8")
+    harness_file = tmp_path / "harness.ps1"
+    fixture_dir_literal = str(fixture_dir or workdir).replace("'", "''")
+    harness_file.write_text(
+        "\n".join(
+            [
+                "$ErrorActionPreference = 'Stop'",
+                f"$global:ghTestResponses = Get-Content -LiteralPath '{str(responses_file).replace(chr(39), chr(39)*2)}' -Raw | ConvertFrom-Json",
+                f"$global:ghTestCallsFile = '{str(calls_file).replace(chr(39), chr(39)*2)}'",
+                f"$global:ghTestFixtureDir = '{fixture_dir_literal}'",
+                "function global:gh {",
+                "  $joined = ($args | ForEach-Object { [string]$_ }) -join ' '",
+                "  Add-Content -LiteralPath $global:ghTestCallsFile -Value $joined",
+                "  if ($args -contains '-X' -and $args -contains 'PATCH') {",
+                "    $global:LASTEXITCODE = 0",
+                "    return ($global:ghTestResponses.patch | ConvertTo-Json -Depth 10 -Compress)",
+                "  }",
+                "  if ($args -contains '--paginate') {",
+                "    $global:LASTEXITCODE = 0",
+                "    foreach ($entry in @($global:ghTestResponses.list)) {",
+                "      $entry | ConvertTo-Json -Depth 5 -Compress",
+                "    }",
+                "    return",
+                "  }",
+                "  $endpoint = [string]$args[-1]",
+                "  if ($endpoint -like '*/git/ref/tags/*') {",
+                "    $global:LASTEXITCODE = 0",
+                "    return ($global:ghTestResponses.tag_ref | ConvertTo-Json -Depth 10 -Compress)",
+                "  }",
+                "  $global:LASTEXITCODE = 0",
+                "  return ($global:ghTestResponses.release_get | ConvertTo-Json -Depth 10 -Compress)",
+                "}",
+                "function global:curl.exe {",
+                "  $outIdx = [Array]::IndexOf($args, '--output')",
+                "  if ($outIdx -lt 0 -or ($outIdx + 1) -ge $args.Count) { throw 'Missing --output in curl stub' }",
+                "  $dest = [string]$args[$outIdx + 1]",
+                "  $name = Split-Path -Leaf $dest",
+                "  Copy-Item -LiteralPath (Join-Path $global:ghTestFixtureDir $name) -Destination $dest -Force",
+                "  $global:LASTEXITCODE = 0",
+                "}",
+                f"& '{str(step_file).replace(chr(39), chr(39)*2)}'",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "GH_TOKEN": "stub-token",
+        **env_vars,
+    }
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(harness_file)],
+        cwd=workdir,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    calls = [line for line in calls_file.read_text(encoding="utf-8").splitlines() if line]
+    return result, calls
+
+
+@pytest.mark.parametrize(
+    ("publish_prerelease", "expected_flags"),
+    [
+        ("true", "-F draft=false -F prerelease=true -f make_latest=false"),
+        ("false", "-F draft=false -F prerelease=false -f make_latest=true"),
+    ],
+)
+def test_release_workflow_publish_step_updates_by_id_and_verifies(
+    tmp_path: Path, publish_prerelease: str, expected_flags: str
+) -> None:
+    workdir = tmp_path / "work"
+    release_assets = workdir / "release-assets"
+    release_assets.mkdir(parents=True)
+    _write_release_fixture(release_assets, _latest_yml())
+    assets_payload = _release_assets_payload(release_assets)
+
+    published_release = {
+        "id": 464500468,
+        "draft": False,
+        "prerelease": publish_prerelease == "true",
+        "tag_name": "v1.2.3",
+        "target_commitish": RELEASE_COMMIT,
+        "assets": assets_payload,
+    }
+    script = _extract_release_step_script("Publish the existing verified draft only")
+    result, calls = _run_release_step_with_gh_stub(
+        tmp_path,
+        workdir=workdir,
+        script=script,
+        env_vars={
+            "TAG": "v1.2.3",
+            "EXPECTED_COMMIT": RELEASE_COMMIT,
+            "EXPECTED_RELEASE_ID": "464500468",
+            "PUBLISH_PRERELEASE": publish_prerelease,
+        },
+        gh_responses={"patch": published_release, "release_get": published_release},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [
+        f"api -X PATCH repos/burntcookiedough/eve-windows-dictation/releases/464500468 {expected_flags}",
+        "api repos/burntcookiedough/eve-windows-dictation/releases/464500468",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mutate_published", "expected_error"),
+    [
+        (lambda r: {**r, "draft": True}, "Published release identity, draft state, prerelease flag, tag, or target mismatch."),
+        (lambda r: {**r, "tag_name": "v1.2.4"}, "Published release identity, draft state, prerelease flag, tag, or target mismatch."),
+        (
+            lambda r: {
+                **r,
+                "assets": [
+                    {**r["assets"][0], "digest": "sha256:" + ("0" * 64)},
+                    *r["assets"][1:],
+                ],
+            },
+            "Published asset digest or size mismatch",
+        ),
+    ],
+)
+def test_release_workflow_publish_step_fails_on_post_publish_mismatch(
+    tmp_path: Path, mutate_published, expected_error: str
+) -> None:
+    workdir = tmp_path / "work"
+    release_assets = workdir / "release-assets"
+    release_assets.mkdir(parents=True)
+    _write_release_fixture(release_assets, _latest_yml())
+    assets_payload = _release_assets_payload(release_assets)
+
+    base_published = {
+        "id": 464500468,
+        "draft": False,
+        "prerelease": True,
+        "tag_name": "v1.2.3",
+        "target_commitish": RELEASE_COMMIT,
+        "assets": assets_payload,
+    }
+    script = _extract_release_step_script("Publish the existing verified draft only")
+    result, _ = _run_release_step_with_gh_stub(
+        tmp_path,
+        workdir=workdir,
+        script=script,
+        env_vars={
+            "TAG": "v1.2.3",
+            "EXPECTED_COMMIT": RELEASE_COMMIT,
+            "EXPECTED_RELEASE_ID": "464500468",
+            "PUBLISH_PRERELEASE": "true",
+        },
+        gh_responses={
+            "patch": base_published,
+            "release_get": mutate_published(base_published),
+        },
+    )
+
+    assert result.returncode != 0
+    assert expected_error in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("other_releases", "should_pass"),
+    [
+        ([{"id": 464500468, "tag_name": "v1.2.3"}, {"id": 462766057, "tag_name": "v1.2.2"}], True),
+        ([{"id": 464500468, "tag_name": "v1.2.3"}, {"id": 464495873, "tag_name": "v1.2.3"}], False),
+    ],
+)
+def test_release_workflow_verification_rejects_other_release_sharing_tag(
+    tmp_path: Path, other_releases: list[dict[str, object]], should_pass: bool
+) -> None:
+    fixture_dir = tmp_path / "fixture"
+    fixture_dir.mkdir()
+    _write_release_fixture(fixture_dir, _latest_yml())
+    assets_payload = _release_assets_payload(fixture_dir)
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    script = _extract_release_step_script("Download existing draft assets only")
+    result, _ = _run_release_step_with_gh_stub(
+        tmp_path,
+        workdir=workdir,
+        script=script,
+        fixture_dir=fixture_dir,
+        env_vars={
+            "TAG": "v1.2.3",
+            "EXPECTED_COMMIT": RELEASE_COMMIT,
+            "EXPECTED_RELEASE_ID": "464500468",
+            "PUBLISH_PRERELEASE": "false",
+        },
+        gh_responses={
+            "tag_ref": {"object": {"type": "commit", "sha": RELEASE_COMMIT}},
+            "release_get": {
+                "id": 464500468,
+                "draft": True,
+                "prerelease": False,
+                "tag_name": "v1.2.3",
+                "target_commitish": RELEASE_COMMIT,
+                "assets": assets_payload,
+            },
+            "list": other_releases,
+        },
+    )
+
+    if should_pass:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert "Another release (464495873) already shares tag v1.2.3." in (
+            result.stdout + result.stderr
+        )

@@ -250,9 +250,12 @@ def test_release_workflow_verifies_existing_draft_without_rebuilding() -> None:
     assert "'Accept: application/octet-stream'" in contents
     assert "gh release download" not in contents
     assert "draft=false" in contents
+    assert "EXPECTED_RELEASE_ID: ${{ inputs.expected_release_id }}" in publish_step
     assert "PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}" in publish_step
-    assert "--draft=false --prerelease --latest=false" in publish_step
-    assert "--draft=false --prerelease=false --latest" in publish_step
+    assert 'gh api -X PATCH "repos/${{ github.repository }}/releases/$env:EXPECTED_RELEASE_ID"' in publish_step
+    assert "-F draft=false -F prerelease=true -f make_latest=false" in publish_step
+    assert "-F draft=false -F prerelease=false -f make_latest=true" in publish_step
+    assert "gh release edit" not in contents
     allow_block = contents.split("allow_unsigned:", 1)[1].split("accepted_name_risk:", 1)[0]
     name_block = contents.split("accepted_name_risk:", 1)[1].split("permissions:", 1)[0]
     assert "default: false" in allow_block

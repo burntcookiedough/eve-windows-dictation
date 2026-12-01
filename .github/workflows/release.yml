@@ -108,6 +108,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Draft release ID could not be fetched.' }
           $release = $releaseJson | ConvertFrom-Json
           if ([string]$release.id -ne $env:EXPECTED_RELEASE_ID -or -not $release.draft -or [bool]$release.prerelease -ne ($env:PUBLISH_PRERELEASE -eq 'true') -or $release.tag_name -ne $env:TAG -or $release.target_commitish -ne $env:EXPECTED_COMMIT) { throw 'An exact-ID, exact-target draft release with matching prerelease intent is required.' }
+          $allReleasesLines = @(gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" --jq '.[] | {id: .id, tag_name: .tag_name}')
+          if ($LASTEXITCODE -ne 0) { throw 'Repository releases could not be listed.' }
+          foreach ($line in $allReleasesLines) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $other = $line | ConvertFrom-Json
+            if ($other.tag_name -eq $env:TAG -and [string]$other.id -ne $env:EXPECTED_RELEASE_ID) { throw "Another release ($($other.id)) already shares tag $env:TAG." }
+          }
           $version = $env:TAG.Substring(1)
           $expectedNames = @(
             "Eve.Web.Setup.$version.exe",
@@ -199,6 +206,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Draft release ID could not be re-fetched after approval.' }
           $release = $releaseJson | ConvertFrom-Json
           if ([string]$release.id -ne $env:EXPECTED_RELEASE_ID -or -not $release.draft -or [bool]$release.prerelease -ne ($env:PUBLISH_PRERELEASE -eq 'true') -or $release.tag_name -ne $env:TAG -or $release.target_commitish -ne $env:EXPECTED_COMMIT) { throw 'Draft ID, target, prerelease intent, or state changed after verification.' }
+          $allReleasesLines = @(gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" --jq '.[] | {id: .id, tag_name: .tag_name}')
+          if ($LASTEXITCODE -ne 0) { throw 'Repository releases could not be listed after approval.' }
+          foreach ($line in $allReleasesLines) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $other = $line | ConvertFrom-Json
+            if ($other.tag_name -eq $env:TAG -and [string]$other.id -ne $env:EXPECTED_RELEASE_ID) { throw "Another release ($($other.id)) already shares tag $env:TAG." }
+          }
           $version = $env:TAG.Substring(1)
           $expectedNames = @(
             "Eve.Web.Setup.$version.exe",
@@ -230,12 +244,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          EXPECTED_RELEASE_ID: ${{ inputs.expected_release_id }}
           PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:PUBLISH_PRERELEASE -eq 'true') {
-            gh release edit $env:TAG --repo '${{ github.repository }}' --draft=false --prerelease --latest=false
+            $null = gh api -X PATCH "repos/${{ github.repository }}/releases/$env:EXPECTED_RELEASE_ID" -F draft=false -F prerelease=true -f make_latest=false
           } else {
-            gh release edit $env:TAG --repo '${{ github.repository }}' --draft=false --prerelease=false --latest
+            $null = gh api -X PATCH "repos/${{ github.repository }}/releases/$env:EXPECTED_RELEASE_ID" -F draft=false -F prerelease=false -f make_latest=true
           }
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
+          $publishedJson = gh api "repos/${{ github.repository }}/releases/$env:EXPECTED_RELEASE_ID"
+          if ($LASTEXITCODE -ne 0) { throw 'Published release ID could not be re-fetched.' }
+          $published = $publishedJson | ConvertFrom-Json
+          if ([string]$published.id -ne $env:EXPECTED_RELEASE_ID -or $published.draft -ne $false -or [bool]$published.prerelease -ne ($env:PUBLISH_PRERELEASE -eq 'true') -or $published.tag_name -ne $env:TAG -or $published.target_commitish -ne $env:EXPECTED_COMMIT) { throw 'Published release identity, draft state, prerelease flag, tag, or target mismatch.' }
+          $version = $env:TAG.Substring(1)
+          $expectedNames = @(
+            "Eve.Web.Setup.$version.exe",
+            "murmur-$version-x64.nsis.7z",
+            'latest.yml',
+            "eve-$env:TAG-artifact-manifest.json",
+            'SHA256SUMS.txt',
+            'SHA512SUMS.txt',
+            'THIRD_PARTY_NOTICES.txt'
+          )
+          $publishedAssets = @($published.assets)
+          if ($publishedAssets.Count -ne $expectedNames.Count -or (@($publishedAssets.name | Sort-Object) -join "`n") -ne (@($expectedNames | Sort-Object) -join "`n")) { throw 'Published release asset allowlist mismatch.' }
+          foreach ($asset in $publishedAssets) {
+            if ([string]$asset.id -notmatch '^[1-9][0-9]*$' -or [int64]$asset.size -le 0 -or $asset.state -ne 'uploaded' -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$' -or $asset.url -ne "https://api.github.com/repos/${{ github.repository }}/releases/assets/$($asset.id)") { throw "Malformed published asset metadata for $($asset.name)." }
+            $verifiedPath = Join-Path release-assets $asset.name
+            if (-not (Test-Path -LiteralPath $verifiedPath)) { throw "Verified asset missing on disk for $($asset.name)." }
+            $verifiedFile = Get-Item -LiteralPath $verifiedPath
+            $verifiedDigest = "sha256:$((Get-FileHash -LiteralPath $verifiedFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
+            if ($verifiedFile.Length -ne [int64]$asset.size -or $verifiedDigest -ne $asset.digest) { throw "Published asset digest or size mismatch for $($asset.name)." }
+          }
