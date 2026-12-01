@@ -376,13 +376,19 @@ select:focus-visible,
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity .16s, visibility 0s linear .16s;
+  /* Kept-alive pages stop style, layout, paint and animations once faded out;
+     their rendering state is cached, so showing them again is cheap. */
+  content-visibility: hidden;
+  /* allow-discrete stays inside the shorthand: the CSS optimizer may move a
+     separate transition-behavior before the shorthand, which then resets it. */
+  transition: opacity .16s, visibility 0s linear .16s, content-visibility 0s linear .16s allow-discrete;
 }
 
 .app-page-layer--active {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
+  content-visibility: visible;
   transition: opacity .3s;
 }
 
@@ -919,7 +925,8 @@ select:focus-visible,
 }
 
 .app-page-layer--active .home-activity-cell {
-  animation: home-cell .6s var(--ease) both;
+  /* backwards, not both: a finished reveal must release its compositor layer. */
+  animation: home-cell .6s var(--ease) backwards;
 }
 
 .app-page-layer--active .home-activity-cell:nth-child(7n + 1) { animation-delay: 200ms; }
@@ -979,7 +986,7 @@ select:focus-visible,
 }
 
 .app-page-layer--active [data-r] {
-  animation: page-rise .75s var(--ease) both;
+  animation: page-rise .75s var(--ease) backwards;
   animation-delay: calc(var(--r, 0) * 55ms + 40ms);
 }
 

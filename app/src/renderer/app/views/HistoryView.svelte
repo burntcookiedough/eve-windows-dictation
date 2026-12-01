@@ -20,6 +20,7 @@
   } from '$shared/history-retention';
   import EveDropdown from '../components/EveDropdown.svelte';
   import PrimaryPage from '../components/PrimaryPage.svelte';
+  import { localeDate, localeDateTime, localeNumber, localeTime } from '../locale-format';
   import {
     SESSION_FILTERS,
     buildHistoryFilters,
@@ -215,10 +216,10 @@
   }
 
   function formatClock(timestamp: number): string {
-    return new Date(timestamp).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    return localeTime(timestamp, 'en-GB', { hour: '2-digit', minute: '2-digit' });
   }
 
-  function formatFullDate(timestamp: number): string { return new Date(timestamp).toLocaleString(); }
+  function formatFullDate(timestamp: number): string { return localeDateTime(timestamp); }
   function countWords(text: string): number { return text.trim().split(/\s+/).filter(Boolean).length; }
   function calcWordsPerMinute(text: string, audioDurationSec: number): number {
     return audioDurationSec > 0 ? countWords(text) / (audioDurationSec / 60) : 0;
@@ -226,7 +227,7 @@
   function calcPerformanceRatio(audioDurationSec: number, processingTimeMs: number): number {
     return processingTimeMs > 0 ? audioDurationSec / (processingTimeMs / 1000) : 0;
   }
-  function formatInteger(value: number): string { return Math.max(0, Math.round(Number.isFinite(value) ? value : 0)).toLocaleString(); }
+  function formatInteger(value: number): string { return localeNumber(Math.max(0, Math.round(Number.isFinite(value) ? value : 0))); }
   function formatDuration(seconds: number): string {
     const value = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
     return value < 60 ? `${value.toFixed(1)}s` : `${Math.floor(value / 60)}m ${Math.round(value % 60)}s`;
@@ -611,7 +612,7 @@
     const difference = Math.round((today.getTime() - itemDay.getTime()) / 86400000);
     if (difference === 0) return 'Today';
     if (difference === 1) return 'Yesterday';
-    return item.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+    return localeDate(item, 'en-US', { weekday: 'long', month: 'short', day: 'numeric' });
   }
 
   function highlightSegments(text: string, query: string): Array<{ text: string; match: boolean }> {
