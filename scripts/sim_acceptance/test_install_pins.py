@@ -44,6 +44,25 @@ class InstallerPinTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), NEW_PINS)
 
+    def test_accepts_published_release_pins_for_legacy_and_checksums_releases(self):
+        for pins in (
+            {"ReleaseTag": "v0.9.0-beta.3", "Commit": "ab" * 20, "ManifestSha256": "cd" * 32},
+            {"ReleaseTag": "v0.9.0-beta.4", "Commit": "ab" * 20, "ChecksumsSha256": "ef" * 32},
+        ):
+            with self.subTest(pins=pins):
+                result = self.bind(pins)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), pins)
+
+    def test_rejects_mixing_published_manifest_and_checksums_pins(self):
+        result = self.bind({
+            "ReleaseTag": "v0.9.0-beta.4",
+            "Commit": "ab" * 20,
+            "ManifestSha256": "cd" * 32,
+            "ChecksumsSha256": "ef" * 32,
+        })
+        self.assertEqual(result.returncode, 2, result.stderr)
+
     def test_rejects_empty_or_malformed_ids(self):
         for field, value in (("RunId", ""), ("RunId", "0"), ("RunId", "123\n"),
                              ("ArtifactId", "0123"), ("ArtifactId", "123.0")):

@@ -179,13 +179,11 @@ try {
 
 $setupExe = Join-Path $InstallerDir "Eve.Web.Setup.$ExpectedVersion.exe"
 $payload7z = Join-Path $InstallerDir "murmur-$ExpectedVersion-x64.nsis.7z"
-$latestYml = Join-Path $InstallerDir "latest.yml"
 
 Write-Step "Checking installer artifact set"
 Assert-Path $setupExe "Installer"
 Assert-Path $payload7z "NSIS web payload"
-Assert-Path $latestYml "latest.yml"
-Assert-Contains -Value (Get-Content -LiteralPath $latestYml -Raw) -Expected $ExpectedVersion -Description "latest.yml"
+Assert-NoPath (Join-Path $InstallerDir "latest.yml") "Unexpected latest.yml"
 Write-Step "Checking NSIS web payload archive compression methods"
 Assert-SevenZipArchiveMethods -ArchivePath $payload7z -SevenZipPath $SevenZipPath -AppDir (Join-Path $repoRoot "app") | Out-Null
 
@@ -196,6 +194,7 @@ $pythonExe = Join-Path $serverRoot ".runtime\python.exe"
 $sitePackages = Join-Path $serverRoot ".venv\Lib\site-packages"
 Assert-Path $appExe "Installed Eve.exe"
 Assert-Path $pythonExe "Bundled Python"
+Assert-Path (Join-Path $InstallDir "resources\legal\THIRD_PARTY_NOTICES.txt") "Bundled third-party notices"
 if ($ManifestPath) {
     Write-Step "Verifying installed files against payload manifest at $ManifestPath"
     Assert-InstalledPayload -InstallDir $InstallDir -ManifestPath $ManifestPath | Out-Null

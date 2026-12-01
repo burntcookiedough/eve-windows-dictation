@@ -121,3 +121,46 @@ throw 'Tampered manifest was accepted'
              "SIM_TEST_RELEASE_COMMIT": COMMIT, "SIM_TEST_RELEASE_DIGEST": DIGEST},
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell release verification runs on Windows")
+def test_published_three_asset_candidate_rejects_bad_checksums_before_extracting(tmp_path):
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$script:RepoRoot = $PWD.Path
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $script:RepoRoot 'scripts/sim_acceptance/install.ps1'), [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'Installer harness failed to parse' }
+$download = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Initialize-PublishedSimCandidate'
+}, $true)
+if (-not $download) { throw 'Published release verification is missing' }
+Invoke-Expression $download.Extent.Text
+
+function gh {
+    $directory = $args[$args.IndexOf('--dir') + 1]
+    foreach ($asset in @('Eve.Web.Setup.0.9.0-beta.4.exe', 'murmur-0.9.0-beta.4-x64.nsis.7z', 'SHA256SUMS.txt')) {
+        Set-Content -LiteralPath (Join-Path $directory $asset) -Value 'synthetic tampered release'
+    }
+    $global:LASTEXITCODE = 0
+}
+function Resolve-SevenZip { throw 'Reached archive extraction before checksum verification' }
+$root = $env:SIM_VERIFICATION_FIXTURE
+try {
+    Initialize-PublishedSimCandidate (Join-Path $root 'bundle') $root 'example/repo' 'v0.9.0-beta.4' ('a' * 40) '' ('b' * 64)
+} catch {
+    if ($_.Exception.Message -cne 'SHA256SUMS.txt SHA-256 mismatch.') { throw }
+    exit 0
+}
+throw 'Tampered 3-asset release was accepted'
+"""
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", script],
+        cwd=ROOT, capture_output=True, text=True, timeout=20,
+        env={**os.environ, "SIM_VERIFICATION_FIXTURE": str(tmp_path)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

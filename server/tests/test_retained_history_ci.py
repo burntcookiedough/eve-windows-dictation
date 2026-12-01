@@ -223,7 +223,7 @@ def test_retained_download_binds_run_archive_and_staged_files(tmp_path, defect, 
     payload_name = 'qa/candidate-payload-manifest.json'
     files = {name: b'fictional' for name in (
         f'Eve.Web.Setup.{version}.exe', f'murmur-{version}-x64.nsis.7z', manifest_name,
-        'latest.yml', 'THIRD_PARTY_NOTICES.txt', 'SHA256SUMS.txt', 'SHA512SUMS.txt', payload_name,
+        'SHA256SUMS.txt', payload_name,
     )}
     manifest_hash = hashlib.sha256(files[manifest_name]).hexdigest()
     files['qa/candidate-provenance.json'] = json.dumps({
@@ -296,7 +296,7 @@ if ($binding.RunId -ne '{run_id}' -or $binding.ArtifactId -ne '{artifact_id}' -o
 }}
 Assert-RetainedCandidateStaging -RetainedDir $retained -CandidateArtifactDir $staged -Candidate $binding -Stage
 Assert-RetainedCandidateStaging -RetainedDir $retained -CandidateArtifactDir $staged -Candidate $binding
-Set-Content -LiteralPath (Join-Path $staged 'latest.yml') 'changed'
+Set-Content -LiteralPath (Join-Path $staged 'Eve.Web.Setup.{version}.exe') 'changed'
 try {{
     Assert-RetainedCandidateStaging -RetainedDir $retained -CandidateArtifactDir $staged -Candidate $binding
     throw 'Staged file mutation was accepted'

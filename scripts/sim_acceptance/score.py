@@ -408,11 +408,15 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
                         if "release_tag" in expected_candidate
                         else f"retained run {expected_candidate['run_id']}, artifact {expected_candidate['artifact_id']}")
     title = f"Eve {expected_candidate['release_tag'][1:]}" if "release_tag" in expected_candidate else "Eve candidate"
+    digest_label = (
+        f"SHA256SUMS.txt SHA-256 `{expected_candidate['sha256sums_sha256']}`"
+        if "sha256sums_sha256" in expected_candidate
+        else f"Manifest SHA-256 `{expected_candidate['manifest_sha256']}`"
+    )
     out = [
         f"# {title} simulated acceptance", "",
         f"**{statuses['PASS']} pass · {statuses['FAIL']} fail · {statuses['OPEN']} open**", "",
-        (f"Candidate commit `{expected_candidate['commit']}`, {candidate_source}. "
-         f"Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
+        f"Candidate commit `{expected_candidate['commit']}`, {candidate_source}. {digest_label}.",
         "",
         "| Config or gate | Metric | Frozen limit | Observed | Result |",
         "|---|---|---|---|---|",
@@ -455,13 +459,23 @@ def main():
     candidate_options = parser.add_mutually_exclusive_group()
     add_candidate_argument(candidate_options)
     candidate_options.add_argument("--published-candidate", nargs=3, metavar=("TAG", "COMMIT", "MANIFEST_SHA256"),
-                                   help=f"Expected pins for a verified published release (default: {CANDIDATE['release_tag']})")
+                                   help=f"Expected pins for a verified legacy published release (default: {CANDIDATE['release_tag']})")
+    candidate_options.add_argument("--published-release", nargs=3, metavar=("TAG", "COMMIT", "SHA256SUMS_SHA256"),
+                                   help="Expected pins for a 3-asset published release anchored on SHA256SUMS.txt")
     parser.add_argument("--lifecycle-run")
     parser.add_argument("--history-run")
     parser.add_argument("--history-evidence", type=Path, help="Original retained History artifact ZIP")
     parser.add_argument("--history-metadata", type=Path, help="GitHub API metadata for the ZIP")
     args = parser.parse_args()
-    if args.published_candidate:
+    if args.published_release:
+        tag, commit, checksums_sha256 = args.published_release
+        if not (re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag)
+                and re.fullmatch(r"[0-9a-fA-F]{40}", commit)
+                and re.fullmatch(r"[0-9a-fA-F]{64}", checksums_sha256)):
+            parser.error("--published-release requires a release tag, a 40-hex commit and a 64-hex SHA256SUMS.txt digest")
+        expected_candidate = {"release_tag": tag, "commit": commit.lower(),
+                              "sha256sums_sha256": checksums_sha256.lower()}
+    elif args.published_candidate:
         tag, commit, manifest_sha256 = args.published_candidate
         if not (re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag)
                 and re.fullmatch(r"[0-9a-fA-F]{40}", commit)

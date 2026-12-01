@@ -11,8 +11,8 @@ on:
         description: Exact 40-character release commit
         required: true
         type: string
-      expected_manifest_sha256:
-        description: SHA-256 of the uploaded manifest
+      expected_sha256sums_sha256:
+        description: SHA-256 of the uploaded SHA256SUMS.txt
         required: true
         type: string
       expected_release_id:
@@ -119,11 +119,7 @@ jobs:
           $expectedNames = @(
             "Eve.Web.Setup.$version.exe",
             "murmur-$version-x64.nsis.7z",
-            'latest.yml',
-            "eve-$env:TAG-artifact-manifest.json",
-            'SHA256SUMS.txt',
-            'SHA512SUMS.txt',
-            'THIRD_PARTY_NOTICES.txt'
+            'SHA256SUMS.txt'
           )
           $assets = @($release.assets)
           if ($assets.Count -ne $expectedNames.Count -or (@($assets.name | Sort-Object) -join "`n") -ne (@($expectedNames | Sort-Object) -join "`n")) { throw 'Draft release asset allowlist mismatch.' }
@@ -140,17 +136,17 @@ jobs:
             $downloadDigest = "sha256:$((Get-FileHash -LiteralPath $download.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
             if ($download.Length -ne [int64]$asset.size -or $downloadDigest -ne $asset.digest) { throw "Downloaded asset metadata mismatch for $($asset.name)." }
           }
-      - name: Verify draft manifest and artifacts
+      - name: Verify draft checksums and artifacts
         shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
           EXPECTED_COMMIT: ${{ inputs.expected_commit }}
           EXPECTED_RELEASE_ID: ${{ inputs.expected_release_id }}
-          EXPECTED_MANIFEST_SHA256: ${{ inputs.expected_manifest_sha256 }}
+          EXPECTED_SHA256SUMS_SHA256: ${{ inputs.expected_sha256sums_sha256 }}
           ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
         run: |
           $ErrorActionPreference = 'Stop'
-          & .\scripts\release-artifacts.ps1 -Mode Verify -ArtifactDir release-assets -ExpectedTag $env:TAG -ExpectedCommit $env:EXPECTED_COMMIT -ExpectedManifestSha256 $env:EXPECTED_MANIFEST_SHA256 -AllowUnsigned:($env:ALLOW_UNSIGNED -eq 'true')
+          & .\scripts\release-artifacts.ps1 -Mode VerifyRelease -ArtifactDir release-assets -ExpectedTag $env:TAG -ExpectedChecksumsSha256 $env:EXPECTED_SHA256SUMS_SHA256 -AllowUnsigned:($env:ALLOW_UNSIGNED -eq 'true')
 
   promote:
     name: Reverify and publish the verified draft
@@ -179,12 +175,12 @@ jobs:
           TAG: ${{ inputs.tag }}
           EXPECTED_COMMIT: ${{ inputs.expected_commit }}
           EXPECTED_RELEASE_ID: ${{ inputs.expected_release_id }}
-          EXPECTED_MANIFEST_SHA256: ${{ inputs.expected_manifest_sha256 }}
+          EXPECTED_SHA256SUMS_SHA256: ${{ inputs.expected_sha256sums_sha256 }}
           ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
           PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or $env:EXPECTED_COMMIT -notmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_RELEASE_ID -notmatch '^[1-9][0-9]*$' -or $env:EXPECTED_MANIFEST_SHA256 -notmatch '^[0-9a-fA-F]{64}$' -or $env:ALLOW_UNSIGNED -notin @('true', 'false') -or $env:PUBLISH_PRERELEASE -notin @('true', 'false')) { throw 'Malformed release inputs.' }
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or $env:EXPECTED_COMMIT -notmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_RELEASE_ID -notmatch '^[1-9][0-9]*$' -or $env:EXPECTED_SHA256SUMS_SHA256 -notmatch '^[0-9a-fA-F]{64}$' -or $env:ALLOW_UNSIGNED -notin @('true', 'false') -or $env:PUBLISH_PRERELEASE -notin @('true', 'false')) { throw 'Malformed release inputs.' }
           function Resolve-ReleaseTagCommit {
             $refJson = gh api "repos/${{ github.repository }}/git/ref/tags/$env:TAG"
             if ($LASTEXITCODE -ne 0) { throw 'Exact release tag does not exist.' }
@@ -217,11 +213,7 @@ jobs:
           $expectedNames = @(
             "Eve.Web.Setup.$version.exe",
             "murmur-$version-x64.nsis.7z",
-            'latest.yml',
-            "eve-$env:TAG-artifact-manifest.json",
-            'SHA256SUMS.txt',
-            'SHA512SUMS.txt',
-            'THIRD_PARTY_NOTICES.txt'
+            'SHA256SUMS.txt'
           )
           $assets = @($release.assets)
           if ($assets.Count -ne $expectedNames.Count -or (@($assets.name | Sort-Object) -join "`n") -ne (@($expectedNames | Sort-Object) -join "`n")) { throw 'Draft release asset allowlist changed after verification.' }
@@ -238,7 +230,7 @@ jobs:
             $downloadDigest = "sha256:$((Get-FileHash -LiteralPath $download.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
             if ($download.Length -ne [int64]$asset.size -or $downloadDigest -ne $asset.digest) { throw "Downloaded asset metadata mismatch for $($asset.name)." }
           }
-          & .\scripts\release-artifacts.ps1 -Mode Verify -ArtifactDir release-assets -ExpectedTag $env:TAG -ExpectedCommit $env:EXPECTED_COMMIT -ExpectedManifestSha256 $env:EXPECTED_MANIFEST_SHA256 -AllowUnsigned:($env:ALLOW_UNSIGNED -eq 'true')
+          & .\scripts\release-artifacts.ps1 -Mode VerifyRelease -ArtifactDir release-assets -ExpectedTag $env:TAG -ExpectedChecksumsSha256 $env:EXPECTED_SHA256SUMS_SHA256 -AllowUnsigned:($env:ALLOW_UNSIGNED -eq 'true')
       - name: Publish the existing verified draft only
         shell: pwsh
         env:
@@ -263,11 +255,7 @@ jobs:
           $expectedNames = @(
             "Eve.Web.Setup.$version.exe",
             "murmur-$version-x64.nsis.7z",
-            'latest.yml',
-            "eve-$env:TAG-artifact-manifest.json",
-            'SHA256SUMS.txt',
-            'SHA512SUMS.txt',
-            'THIRD_PARTY_NOTICES.txt'
+            'SHA256SUMS.txt'
           )
           $publishedAssets = @($published.assets)
           if ($publishedAssets.Count -ne $expectedNames.Count -or (@($publishedAssets.name | Sort-Object) -join "`n") -ne (@($expectedNames | Sort-Object) -join "`n")) { throw 'Published release asset allowlist mismatch.' }

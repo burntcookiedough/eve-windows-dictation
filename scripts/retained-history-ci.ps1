@@ -224,7 +224,7 @@ function Save-RetainedHistoryArtifact {
 
     $names = @(
         "Eve.Web.Setup.$version.exe", "murmur-$version-x64.nsis.7z", "eve-$CandidateTag-artifact-manifest.json",
-        'latest.yml', 'THIRD_PARTY_NOTICES.txt', 'SHA256SUMS.txt', 'SHA512SUMS.txt',
+        'SHA256SUMS.txt',
         'qa/candidate-payload-manifest.json', 'qa/candidate-provenance.json', 'qa/candidate-phase-status.json'
     )
     $zipPath = Join-Path $TargetDir 'candidate-artifact.zip'
@@ -333,18 +333,19 @@ function Assert-RetainedCandidateStaging {
         }
     }
 
-    $releaseScript = Join-Path $script:RepoRoot 'scripts/release-artifacts.ps1'
-    $global:LASTEXITCODE = 0
-    & $releaseScript -Mode Verify -ArtifactDir $retainedFull -ExpectedTag "v$($Candidate.CandidateVersion)" -ExpectedCommit $Candidate.CandidateCommit -ExpectedManifestSha256 $Candidate.ManifestSha256 -AllowUnsigned
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Retained candidate release verification failed; refusing to stage artifacts.'
+    if (-not ($Candidate.Contains('Source') -and $Candidate['Source'] -eq 'published')) {
+        $releaseScript = Join-Path $script:RepoRoot 'scripts/release-artifacts.ps1'
+        $global:LASTEXITCODE = 0
+        & $releaseScript -Mode Verify -ArtifactDir $retainedFull -ExpectedTag "v$($Candidate.CandidateVersion)" -ExpectedCommit $Candidate.CandidateCommit -ExpectedManifestSha256 $Candidate.ManifestSha256 -AllowUnsigned
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Retained candidate release verification failed; refusing to stage artifacts.'
+        }
     }
 
     $stagedItems = @(
         @("Eve.Web.Setup.$($Candidate.CandidateVersion).exe", "Eve.Web.Setup.$($Candidate.CandidateVersion).exe"),
         @("murmur-$($Candidate.CandidateVersion)-x64.nsis.7z", "murmur-$($Candidate.CandidateVersion)-x64.nsis.7z"),
-        @('qa/candidate-payload-manifest.json', 'candidate-payload-manifest.json'),
-        @('latest.yml', 'latest.yml')
+        @('qa/candidate-payload-manifest.json', 'candidate-payload-manifest.json')
     )
 
     foreach ($pair in $stagedItems) {

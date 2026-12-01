@@ -52,6 +52,23 @@ class AcceptanceScoreTests(unittest.TestCase):
                     score.main()
                 self.assertEqual(caught.exception.code, 2)
 
+    def test_cli_scores_three_asset_published_release_against_checksums_pin(self):
+        candidate = {"release_tag": "v0.9.0-beta.4", "commit": "ab" * 20, "sha256sums_sha256": "ef" * 32}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            evidence, report = root / "evidence.json", root / "report.md"
+            evidence.write_text(json.dumps({"candidate": candidate, "config": "close-quiet"}), encoding="utf-8")
+            args = ["score.py", "--output", str(report), "--published-release", *candidate.values(), str(evidence)]
+            with patch("sys.argv", args):
+                self.assertEqual(score.main(), 2)
+            markdown = report.read_text(encoding="utf-8")
+            self.assertIn("published release `v0.9.0-beta.4`", markdown)
+            self.assertIn(f"SHA256SUMS.txt SHA-256 `{'ef' * 32}`", markdown)
+            with patch("sys.argv", [*args, "--lifecycle-run", "123"]):
+                with self.assertRaises(SystemExit) as caught:
+                    score.main()
+                self.assertEqual(caught.exception.code, 2)
+
     def test_cli_scores_the_new_candidate_across_the_full_hosted_matrix(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

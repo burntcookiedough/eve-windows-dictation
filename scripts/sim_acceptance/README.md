@@ -128,9 +128,11 @@ Clear `MURMUR_GPU_RUNTIME_DIR` and `MURMUR_GPU_PACK_ID` in that shell.
 
 Use `score.py --output <report.md> <cpu/gpu evidence files>` to
 render the frozen gate table for published `v0.9.0-beta.3` evidence. Use
-`--published-candidate <tag> <commit> <manifest-sha256>` to score a different
-published release. For a retained candidate, pass the same four pins you
-supplied to the hosted dispatch. Every evidence file must match the full tuple.
+`--published-candidate <tag> <commit> <manifest-sha256>` to score a legacy
+7-asset published release, or `--published-release <tag> <commit> <sha256sums-sha256>`
+for a 3-asset published release. For a retained candidate, pass the same four
+pins you supplied to the hosted dispatch. Every evidence file must match the
+full tuple.
 
 ```powershell
 python scripts/sim_acceptance/score.py --output acceptance.md `
