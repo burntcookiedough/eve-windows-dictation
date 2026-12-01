@@ -1,6 +1,6 @@
 # Eve lean runtime release plan
 
-> **Release controls and gate specification.** This document defines packaging controls, verification gates, and footprint accounting for the lean runtime architecture (CPU base + optional NVIDIA GPU pack), referenced by [building](../development/building.md). The measurements below record the initial 2026-09-25 evaluation. See the [beta.2 release plan](eve-beta2-release-plan.md) for the most recent candidate procedure and approvals.
+> **Release controls and gate specification.** This document defines packaging controls, verification gates, and footprint accounting for the lean runtime architecture (CPU base + optional NVIDIA GPU pack), referenced by [building](../development/building.md). The measurements below record the initial 2026-09-25 evaluation. See the [beta.3 candidate plan](eve-beta3-release-plan.md) for the current candidate procedure and approvals.
 
 Status: packaging controls and historical candidate measurements. This plan governs the CPU default and optional NVIDIA runtime. It does not authorize a tag, upload, publication, or mutation of historical release assets.
 

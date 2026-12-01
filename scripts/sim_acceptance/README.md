@@ -11,9 +11,9 @@ four-job matrix. Same-repository pull requests targeting trunk run the smoke
 when this workflow or its harness changes. Apply the sim-full label once the
 smoke passes to run the full matrix. Keep the lane off the required checks.
 
-Pull request runs download the published `v0.9.0-beta.1` assets. They verify
-commit `9fd6bf0f9fdef32b9217fc5825f669da62f709dd`, manifest SHA-256
-`8044025a18378e2d5e1990b184a358066d971e7d41780f39683c9b90209bd9c7`, and
+Pull request runs download the published `v0.9.0-beta.2` assets. They verify
+commit `c7436adebeb46ce45d003f767cc57e2fd581e62f`, manifest SHA-256
+`7d5c59b3b78f093963ca1ce55a9d248b7a907ca36bd2bd777ca321001d10c8c5`, and
 each release asset before installation. The verified payload archive supplies
 the manifest used to check installed files. All candidates must report settled
 paste readiness and insert on the first attempt in both smoke and full runs.
@@ -27,9 +27,9 @@ on `trunk` from Windows PowerShell.
 ```powershell
 @{
   candidate_run_id = '<successful lifecycle run ID>'
-  artifact_id = '<ID of eve-v0.9.0-beta.2-unsigned-candidate-qa-RUN_ID>'
+  artifact_id = '<ID of eve-v0.9.0-beta.3-unsigned-candidate-qa-RUN_ID>'
   candidate_commit = '<40-character commit SHA from the lifecycle run>'
-  manifest_sha256 = '<SHA-256 of eve-v0.9.0-beta.2-artifact-manifest.json>'
+  manifest_sha256 = '<SHA-256 of eve-v0.9.0-beta.3-artifact-manifest.json>'
   smoke_only = $false
 } | ConvertTo-Json -Compress | gh workflow run simulated-acceptance.yml --ref trunk --json
 ```
@@ -126,7 +126,7 @@ Clear `MURMUR_GPU_RUNTIME_DIR` and `MURMUR_GPU_PACK_ID` in that shell.
 ## Offline scoring
 
 Use `score.py --output <report.md> <cpu/gpu evidence files>` to
-render the frozen gate table for published `v0.9.0-beta.1` evidence. Use
+render the frozen gate table for published `v0.9.0-beta.2` evidence. Use
 `--published-candidate <tag> <commit> <manifest-sha256>` to score a different
 published release. For a retained candidate, pass the same four pins you
 supplied to the hosted dispatch. Every evidence file must match the full tuple.
