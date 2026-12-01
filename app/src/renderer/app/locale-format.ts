@@ -4,7 +4,7 @@
 // formatter every time (about 0.3 ms per date in Chromium). Views that format a
 // value per heatmap cell, chart point or history row paid that once per item on
 // every render. These helpers reuse one formatter per locale/options pair and
-// return exactly what the native call would return.
+// return exactly what the native call would return in the current zone.
 
 type Locale = string | undefined;
 
@@ -36,10 +36,8 @@ function withDefaults(options: Intl.DateTimeFormatOptions, required: 'date' | 't
   };
 }
 
-// The UTC offset is part of the key so a system time-zone change while Eve runs
-// gets a fresh formatter in the new zone, as the native calls would.
-function dateFormat(locale: Locale, options: Intl.DateTimeFormatOptions, offset: number): Intl.DateTimeFormat {
-  const key = `${locale ?? ''}\u0000${offset}\u0000${JSON.stringify(options)}`;
+function dateFormat(locale: Locale, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${locale ?? ''}\u0000${JSON.stringify(options)}`;
   let format = dateFormats.get(key);
   if (!format) {
     format = new Intl.DateTimeFormat(locale, options);
@@ -48,10 +46,19 @@ function dateFormat(locale: Locale, options: Intl.DateTimeFormatOptions, offset:
   return format;
 }
 
+// A cached formatter would keep the time zone that was current when it was
+// built. Instead the cached formatters are pinned to UTC and receive the local
+// wall-clock instant: Date#getTimezoneOffset always follows the current system
+// zone, including DST and a zone change while Eve runs, so no zone needs to be
+// part of the cache key. Callers that name a zone, or ask for the zone name,
+// are formatted as given.
 function formatDateValue(value: Date | number, locale: Locale, options: Intl.DateTimeFormatOptions): string {
   const time = typeof value === 'number' ? value : value.getTime();
   if (!Number.isFinite(time)) return 'Invalid Date';
-  return dateFormat(locale, options, new Date(time).getTimezoneOffset()).format(time);
+  if (options.timeZoneName !== undefined) return new Intl.DateTimeFormat(locale, options).format(time);
+  if (options.timeZone !== undefined) return dateFormat(locale, options).format(time);
+  const wallClock = time - new Date(time).getTimezoneOffset() * 60_000;
+  return dateFormat(locale, { ...options, timeZone: 'UTC' }).format(wallClock);
 }
 
 /** Same result as `new Date(value).toLocaleDateString(locale, options)`. */

@@ -8,7 +8,8 @@ const dates = [
 ];
 const locales = [undefined, 'en-US', 'en-GB'];
 // Bun's Intl keeps the first default time zone it sees even when another test
-// file changes process.env.TZ, so the comparisons pin a zone on both sides.
+// file changes process.env.TZ, so these option comparisons pin a zone on both
+// sides; the default-zone path has its own test below.
 const zone = { timeZone: 'Asia/Kolkata' } as const;
 const dateOptions: Intl.DateTimeFormatOptions[] = [
   {},
@@ -37,6 +38,43 @@ describe('cached locale formatting', () => {
       }
     }
     expect(localeDateTime(dates[1]!, undefined, zone)).toBe(dates[1]!.toLocaleString(undefined, zone));
+  });
+
+  test('follows DST boundaries and a time-zone change in the default zone', () => {
+    const original = process.env.TZ;
+    // Each side of the 2026 New York and London DST changes, plus winter and summer.
+    const instants = [
+      Date.UTC(2026, 0, 15, 12), Date.UTC(2026, 6, 15, 12),
+      Date.UTC(2026, 2, 8, 6, 59), Date.UTC(2026, 2, 8, 7, 1),
+      Date.UTC(2026, 2, 29, 0, 59), Date.UTC(2026, 2, 29, 1, 1),
+      Date.UTC(2026, 10, 1, 5, 59), Date.UTC(2026, 10, 1, 6, 1),
+    ];
+    const options: Intl.DateTimeFormatOptions[] = [
+      { month: 'short', day: 'numeric' },
+      { hour: '2-digit', minute: '2-digit' },
+      { weekday: 'long', month: 'short', day: 'numeric' },
+    ];
+    try {
+      // The same cache serves every zone, so a formatter built in one zone
+      // must not leak into the next. London in July and Paris in January share
+      // UTC+1, which an offset-keyed cache would confuse.
+      for (const zone of ['America/New_York', 'Europe/London', 'Europe/Paris', 'Asia/Kolkata', 'Australia/Lord_Howe', 'America/New_York']) {
+        process.env.TZ = zone;
+        for (const instant of instants) {
+          const date = new Date(instant);
+          for (const option of options) {
+            expect(localeDate(instant, 'en-US', option), `${zone} ${date.toISOString()}`).toBe(date.toLocaleDateString('en-US', option));
+            expect(localeTime(instant, 'en-GB', option), `${zone} ${date.toISOString()}`).toBe(date.toLocaleTimeString('en-GB', option));
+          }
+          // Bun's argument-less toLocaleString() keeps its first zone, so the
+          // reference names a locale.
+          expect(localeDateTime(instant, 'en-GB'), `${zone} ${date.toISOString()}`).toBe(date.toLocaleString('en-GB'));
+        }
+      }
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
   });
 
   test('matches the native results for invalid dates instead of throwing', () => {
