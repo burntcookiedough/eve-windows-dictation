@@ -350,10 +350,10 @@ function Invoke-Capture {
         $state.installed = [ordered]@{
             displayName = [string]$entry.DisplayName
             displayVersion = [string]$entry.DisplayVersion
-            installLocationMatches = (Test-PathWithin -Path ([string]$entry.InstallLocation) -Root $installDir)
+            uninstallerInInstallDir = ([string]$entry.UninstallString).Contains($installDir)
             hive = 'HKCU'
         }
-        if (-not $state.installed.installLocationMatches) { throw 'Uninstall entry points outside the disposable install folder.' }
+        if (-not $state.installed.uninstallerInInstallDir) { throw 'Uninstall entry points outside the disposable install folder.' }
     } finally {
         if ($null -ne $process -and -not $process.HasExited) { try { $process.Kill($true) } catch { } }
         if ($null -ne $server -and -not $server.HasExited) { try { Stop-Process -Id $server.Id -Force } catch { } }

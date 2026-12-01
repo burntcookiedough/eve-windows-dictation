@@ -8,11 +8,14 @@
 ; How the page is built:
 ; - MUI_PAGE_CUSTOMFUNCTION_SHOW restyles the first MUI page, which is the
 ;   one-click INSTFILES page, before the install section starts.
-; - The template then calls `SpiderBanner::Show /MODERN`. That plugin hides the
-;   native progress bar and paints its own blue bar at the native bar's rect.
-;   The show callback parks the native bar at zero size, so SpiderBanner's bar is
-;   zero-sized too. customCheckAppRunning, the first hook after SpiderBanner,
-;   restores the native bar and then runs the template's own app-running check.
+; - The template then calls `SpiderBanner::Show /MODERN`. That plugin shrinks
+;   the window to electron-builder's compact banner, lays its own dialog (icon,
+;   "Installing, please wait...", a green bar) over the page, hides the native
+;   progress bar and paints a blue bar at that bar's rect. The show callback
+;   parks the native bar at zero size, so the painted bar is zero-sized too.
+;   customCheckAppRunning, the first hook after SpiderBanner, hides the banner
+;   dialog, restores the branded window and the native bar, and then runs the
+;   template's own app-running check.
 ; - inetc draws its download status block at the page's top-left corner, which
 ;   is the progress area below the subtitle.
 ;
@@ -53,6 +56,10 @@ Var eveBarX
 Var eveBarY
 Var eveBarW
 Var eveBarH
+Var eveWinX
+Var eveWinY
+Var eveWinW
+Var eveWinH
 
 !macro EVE_SCALE OUT VALUE
   IntOp ${OUT} ${VALUE} * $eveDpi
@@ -132,6 +139,10 @@ Function eveInstFilesShow
   ${If} $R3 < 0
     StrCpy $R3 0
   ${EndIf}
+  StrCpy $eveWinX $R2
+  StrCpy $eveWinY $R3
+  StrCpy $eveWinW $R0
+  StrCpy $eveWinH $R1
   System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i R2, i R3, i R0, i R1, i 0x14)'
 
   ; Drop the stock MUI chrome: header strip, header icon, lines, branding,
@@ -234,15 +245,31 @@ Function eveInstFilesShow
   System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0585)'
 FunctionEnd
 
-; Runs right after SpiderBanner::Show on the install thread. Shows the native bar
-; again, then runs electron-builder's default check unchanged.
+; Runs right after SpiderBanner::Show on the install thread. Hides SpiderBanner's
+; banner dialog and puts the branded page back.
 Function eveShowProgressBar
   ${If} $evePage != ""
     Push $0
+    Push $1
+    ; Every #32770 child except the INSTFILES page belongs to SpiderBanner.
+    StrCpy $1 0
+    ${Do}
+      FindWindow $1 "#32770" "" $HWNDPARENT $1
+      ${If} $1 = 0
+        ${ExitDo}
+      ${EndIf}
+      ${If} $1 != $evePage
+        ShowWindow $1 ${SW_HIDE}
+      ${EndIf}
+    ${Loop}
+    System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i $eveWinX, i $eveWinY, i $eveWinW, i $eveWinH, i 0x14)'
+    ShowWindow $evePage ${SW_SHOW}
     GetDlgItem $0 $evePage 1004
     System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i $eveBarW, i $eveBarH, i 0x54)'
     GetDlgItem $0 $evePage 1006
     SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
+    System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0585)'
+    Pop $1
     Pop $0
   ${EndIf}
 FunctionEnd
