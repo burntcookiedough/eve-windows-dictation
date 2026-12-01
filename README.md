@@ -29,7 +29,7 @@
 <br>
 
 <p align="center">
-  <img src="site/assets/screens/eve-hero.png" alt="Eve's Insights, Home, and History windows" width="100%">
+  <img src="site/assets/screens/eve-hero.png" alt="Three Eve windows in light theme with demo data: Insights, Home, and History" width="100%">
 </p>
 
 <br>
@@ -72,11 +72,11 @@ into a small timer pill while you talk, and disappears when the text is pasted.
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="site/assets/screens/eve-history.png" alt="History">
+      <img src="site/assets/screens/eve-history.png" alt="Eve History window in light theme with demo data: five dictations from today, search, all, quick, and long filters, and keep forever, export, and select actions">
       <p><strong>History</strong><br>Your saved dictations, searchable and filterable by quick or long, date, length, and confidence. Copy, delete, or export to JSON or CSV.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="site/assets/screens/eve-settings.png" alt="Settings">
+      <img src="site/assets/screens/eve-settings.png" alt="Eve Settings window in light theme: hold or toggle shortcuts, microphone, text options with final period on, delivery set to paste and keep my clipboard, four Vocabulary terms, the Small speech model, and optional GPU support">
       <p><strong>Settings</strong><br>Hotkeys, microphone, text options, delivery, Vocabulary, and speech model.</p>
     </td>
   </tr>
@@ -167,6 +167,5 @@ Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.
 
 Released under the [MIT License](LICENSE).
 
-<p align="center"><sub>The screenshots use demo data, not real dictations. They are from an earlier build:
-Settings still shows an output style menu, History still shows an "edited" filter, and the pill image
-still shows a word count when done.</sub></p>
+<p align="center"><sub>The screenshots use demo data, not real dictations. The pill image is from an
+earlier build: it still shows a word count when done.</sub></p>

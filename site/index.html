@@ -228,6 +228,17 @@
       </div>
     </section>
 
+    <!-- the same flow, recorded from the current source into Windows Notepad -->
+    <section class="demo" id="demo" aria-labelledby="demo-title">
+      <h3 id="demo-title" class="label-mono">one recorded dictation</h3>
+      <video class="demo-video" controls muted playsinline preload="none" width="808" height="506" poster="assets/demo/eve-demo-poster.webp" aria-labelledby="demo-title" aria-describedby="demo-transcript demo-setup">
+        <source src="assets/demo/eve-demo.mp4" type="video/mp4">
+        <a href="assets/demo/eve-demo.mp4">Download the demo video (MP4, 116 KB).</a>
+      </video>
+      <p id="demo-transcript"><b>transcript</b> Windows Notepad is open and empty. A hotkey press starts Quick Dictation, and Eve’s small pill appears near the bottom of the screen with a running timer. A computer voice says, “Eve turns your voice into text on your own computer.” After the sentence, the pill shrinks to a dot. A second press stops recording, and the pill shows “Transcribing”. The sentence then appears in Notepad all at once, and only once. The pill shows “Paste sent” and disappears.</p>
+      <p id="demo-setup"><b>how it was recorded</b> A build of the current source ran on a GitHub-hosted Windows machine, using the <code>small</code> model on the CPU. For this clip, Quick Dictation used <kbd>f9</kbd> in toggle mode, and the final period option was off. By default, you hold <kbd>ctrl</kbd><kbd>win</kbd>. The voice is Windows text-to-speech, sent to Eve in place of a microphone. Its sound was added to the video afterwards. Key presses are not shown. One recording is not a speed or accuracy claim.</p>
+    </section>
+
     <!-- every state the pill can show, frozen side by side -->
     <section class="states" aria-labelledby="states-title">
       <h3 id="states-title" class="label-mono">every state, one small pill</h3>
@@ -290,19 +301,17 @@
           </figure>
           <figure class="win" data-win="c">
             <picture>
-              <source srcset="assets/screens/eve-history-light.webp" type="image/webp" media="(prefers-color-scheme: light)">
               <source srcset="assets/screens/eve-history.webp" type="image/webp">
-              <img src="assets/screens/eve-history.png" alt="Eve History window: a searchable list of past dictations with filters and export (demo data)" width="720" height="1080" loading="lazy" decoding="async">
+              <img src="assets/screens/eve-history.png" alt="Eve History window in light theme with demo data: five dictations from today, search, all, quick, and long filters, and keep forever, export, and select actions" width="720" height="1080" loading="lazy" decoding="async">
             </picture>
-            <figcaption><b>history</b> search, filter, and export to JSON or CSV. Screenshot from an earlier build.</figcaption>
+            <figcaption><b>history</b> search, filter, and export to JSON or CSV.</figcaption>
           </figure>
           <figure class="win" data-win="d">
             <picture>
-              <source srcset="assets/screens/eve-settings-light.webp" type="image/webp" media="(prefers-color-scheme: light)">
               <source srcset="assets/screens/eve-settings.webp" type="image/webp">
-              <img src="assets/screens/eve-settings.png" alt="Eve Settings window from an earlier build: hotkeys, microphone, output settings, Vocabulary, and speech model" width="720" height="1080" loading="lazy" decoding="async">
+              <img src="assets/screens/eve-settings.png" alt="Eve Settings window in light theme: hold or toggle shortcuts, microphone, text options with final period on, delivery set to paste and keep my clipboard, four Vocabulary terms, the Small speech model, and optional GPU support" width="720" height="1080" loading="lazy" decoding="async">
             </picture>
-            <figcaption><b>settings</b> hotkeys, delivery, Vocabulary, and model. Screenshot from an earlier build.</figcaption>
+            <figcaption><b>settings</b> hotkeys, text options, delivery, and model.</figcaption>
           </figure>
         </div>
       </div>
