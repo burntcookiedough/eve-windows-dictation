@@ -379,8 +379,9 @@ select:focus-visible,
   /* Kept-alive pages stop style, layout, paint and animations once faded out;
      their rendering state is cached, so showing them again is cheap. */
   content-visibility: hidden;
-  transition: opacity .16s, visibility 0s linear .16s, content-visibility 0s linear .16s;
-  transition-behavior: allow-discrete;
+  /* allow-discrete stays inside the shorthand: the CSS optimizer may move a
+     separate transition-behavior before the shorthand, which then resets it. */
+  transition: opacity .16s, visibility 0s linear .16s, content-visibility 0s linear .16s allow-discrete;
 }
 
 .app-page-layer--active {
