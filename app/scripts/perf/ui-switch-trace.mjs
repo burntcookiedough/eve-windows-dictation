@@ -11,6 +11,8 @@
 //   node scripts/perf/ui-switch-trace.mjs [--cpu 4] [--entries 600] [--rounds 3]
 //     [--chrome <path>] [--json out.json] [--deep-history] [--no-build]
 //     [--no-frame-sampling] [--idle-only] [--inject-css <css>] [--trace-out t.json] [--profile-out p.cpuprofile]
+// Exits 1 when a runtime behaviour check fails: scroll kept, fade-out before
+// content-visibility hides the page, reveal animations released, Home grid stable.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -177,7 +179,31 @@ try {
 
   const traceEvents = await stopTracing(cdp);
 
-  // Kept-alive pages must keep their scroll position across a switch.
+  const failures = await verifyBehavior(cdp);
+  if (traceOut) writeFileSync(resolve(traceOut), JSON.stringify({ traceEvents }));
+  attachThreadBusy(switches, traceEvents);
+  cdp.close();
+
+  const result = { chrome: chromePath, gpuRenderer, cpuRate, entries, deepHistory, rounds, switches, summary: summarize(switches) };
+  printReport(result);
+  if (jsonOut) writeFileSync(resolve(jsonOut), JSON.stringify(result, null, 2));
+  if (failures.length) {
+    console.error(['behaviour checks failed:', ...failures.map((failure) => `- ${failure}`)].join('\n'));
+    process.exitCode = 1;
+  }
+} finally {
+  await cleanup();
+}
+
+// Runtime checks on the built renderer; any failure makes the run exit 1.
+async function verifyBehavior(cdp) {
+  const failures = [];
+  const check = (ok, label, detail) => {
+    console.log(`check ${ok ? 'OK  ' : 'FAIL'} ${label}: ${detail}`);
+    if (!ok) failures.push(`${label}: ${detail}`);
+  };
+
+  // 1. Kept-alive pages keep their scroll position across a switch.
   await clickView(cdp, 'history');
   await delay(800);
   const scrollBefore = await evaluate(cdp, `(() => { const el = document.querySelector('[data-scroll-owner="history"]'); el.scrollTop = 600; return el.scrollTop; })()`);
@@ -186,16 +212,48 @@ try {
   await clickView(cdp, 'history');
   await delay(100);
   const scrollAfter = await evaluate(cdp, `document.querySelector('[data-scroll-owner="history"]').scrollTop`);
-  console.log(`history scroll kept across switch: ${scrollBefore} -> ${scrollAfter} ${scrollBefore === scrollAfter ? 'OK' : 'CHANGED'}`);
-  if (traceOut) writeFileSync(resolve(traceOut), JSON.stringify({ traceEvents }));
-  attachThreadBusy(switches, traceEvents);
-  cdp.close();
+  check(scrollBefore === scrollAfter, 'history scroll kept', `${scrollBefore} -> ${scrollAfter}`);
 
-  const result = { chrome: chromePath, gpuRenderer, cpuRate, entries, deepHistory, rounds, switches, summary: summarize(switches) };
-  printReport(result);
-  if (jsonOut) writeFileSync(resolve(jsonOut), JSON.stringify(result, null, 2));
-} finally {
-  await cleanup();
+  // 2. The outgoing page fades out before it stops rendering.
+  await clickView(cdp, 'home');
+  await delay(1200);
+  await evaluate(cdp, `(() => {
+    const layer = document.querySelector('[data-primary-page="home"]').closest('.app-page-layer');
+    const samples = window.__eveFade = [];
+    const start = performance.now();
+    const sample = () => {
+      const style = getComputedStyle(layer);
+      samples.push({ t: performance.now() - start, opacity: Number(style.opacity), cv: style.contentVisibility });
+      if (performance.now() - start < 500) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  })()`);
+  await clickView(cdp, 'insights');
+  await delay(700);
+  const fade = await evaluate(cdp, 'window.__eveFade');
+  const midFade = fade.filter((entry) => entry.opacity > 0.05 && entry.opacity < 0.95);
+  const last = fade.at(-1);
+  check(midFade.length > 0 && midFade.every((entry) => entry.cv === 'visible') && last?.cv === 'hidden',
+    'fade-out before content-visibility hidden',
+    `${midFade.length} mid-fade frames, content-visibility during fade: ${[...new Set(midFade.map((entry) => entry.cv))].join('/') || 'none'}, final ${last?.cv}`);
+
+  // 3. Finished reveal animations leave no animations (and layers) behind.
+  await delay(2500);
+  const lingering = await evaluate(cdp, `[...document.querySelectorAll('.heat-grid i, [data-primary-page="insights"] [data-r]')].filter((el) => el.getAnimations().length > 0).length`);
+  check(lingering === 0, 'reveal animations released on Insights', `${lingering} elements still animating`);
+
+  // 4. The Home activity grid does not rebuild on the per-second clock.
+  await clickView(cdp, 'home');
+  await delay(1500);
+  const mutations = await evaluate(cdp, `new Promise((resolve) => {
+    let count = 0;
+    const grid = document.querySelector('.home-activity-grid');
+    const observer = new MutationObserver((records) => { count += records.length; });
+    observer.observe(grid, { subtree: true, childList: true, attributes: true, characterData: true });
+    setTimeout(() => { observer.disconnect(); resolve(count); }, 2500);
+  })`);
+  check(mutations === 0, 'home activity grid stable across clock ticks', `${mutations} mutations in 2.5 s`);
+  return failures;
 }
 
 function observerSource() {
@@ -357,9 +415,10 @@ function summarize(switches) {
     const inputs = items.map((item) => item.inputToPaintMs).filter((value) => value !== null && value !== undefined);
     const sampled = items.filter((item) => item.droppedFrames !== null);
     out[name] = {
-      // Clicks under the 16 ms Event Timing threshold have no sample.
+      // A click without an Event Timing entry is reported as missing; it is
+      // usually under the 16 ms threshold, but no bound is asserted.
       inputSamples: inputs.length,
-      inputsUnder16Ms: name === 'idle' ? null : items.length - inputs.length,
+      inputsMissing: name === 'idle' ? null : items.length - inputs.length,
       inputToPaintP50: inputs.length ? percentile(inputs, 0.5) : null,
       inputToPaintMax: inputs.length ? Math.max(...inputs) : null,
       droppedFrames: sampled.length ? sampled.reduce((sum, item) => sum + item.droppedFrames, 0) : null,
@@ -389,9 +448,9 @@ function printReport(result) {
     console.log([
       String(item.round).padEnd(5),
       item.view.padEnd(9),
-      String(item.inputToPaintMs ?? (item.round === 'idle' ? '-' : '<16')).padStart(11),
+      String(item.inputToPaintMs ?? '-').padStart(11),
       String(item.droppedFrames ?? '-').padStart(8),
-      String(round(item.worstFrameMs ?? 0)).padStart(10),
+      String(item.worstFrameMs === null || item.worstFrameMs === undefined ? '-' : round(item.worstFrameMs)).padStart(10),
       `${item.longFrames}(${round(item.longFrameTotalMs)})`.padStart(14),
       String(round(item.scriptMs)).padStart(6),
       String(round(item.styleMs)).padStart(5),
@@ -416,6 +475,8 @@ async function connect(wsUrl) {
   const failPending = (reason) => {
     for (const { rejectCall } of pending.values()) rejectCall(reason);
     pending.clear();
+    for (const list of waiters.values()) for (const { rejectEvent } of list) rejectEvent(reason);
+    waiters.clear();
   };
   socket.addEventListener('close', () => failPending(new Error('CDP connection closed')));
   socket.addEventListener('error', () => failPending(new Error('CDP connection error')));
@@ -427,7 +488,7 @@ async function connect(wsUrl) {
       if (message.error) rejectCall(new Error(`${message.error.message} (${message.error.code})`));
       else resolveCall(message.result);
     } else if (message.method && waiters.has(message.method)) {
-      for (const waiter of waiters.get(message.method)) waiter(message.params);
+      for (const { resolveEvent } of waiters.get(message.method)) resolveEvent(message.params);
       waiters.delete(message.method);
     }
   });
@@ -440,9 +501,10 @@ async function connect(wsUrl) {
       return result;
     },
     once(method) {
-      return new Promise((resolveEvent) => {
+      if (socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error(`CDP connection is not open (${method})`));
+      return new Promise((resolveEvent, rejectEvent) => {
         if (!waiters.has(method)) waiters.set(method, []);
-        waiters.get(method).push(resolveEvent);
+        waiters.get(method).push({ resolveEvent, rejectEvent });
       });
     },
     close() { socket.close(); },
