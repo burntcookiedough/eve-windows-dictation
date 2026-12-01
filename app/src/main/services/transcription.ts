@@ -365,7 +365,6 @@ export class TranscriptionService {
 
   private sendConnectionState(status: ConnectionStatePayload['status'], error?: string): void {
     const payload: ConnectionStatePayload = { status, error };
-    this.broadcastToOverlay(IPC_CHANNELS.STATE_CONNECTION, payload);
     this.onConnectionStateCallback?.(payload);
   }
 

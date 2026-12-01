@@ -30,7 +30,6 @@ import type {
   ConnectionStatePayload,
   TranscriptionPayload,
   RecordingDebugState,
-  RecordingStatusPayload,
   DictationSessionMode,
   AudioCaptureErrorPayload,
 } from '../shared/types.js';
@@ -61,7 +60,6 @@ let currentRecordingState: RecordingStatePayload = { state: 'idle', isRecording:
 let currentConnectionState: ConnectionStatePayload = { status: 'disconnected' };
 let latestTranscription: TranscriptionPayload | null = null;
 let recordingPerfTraceId: string | undefined;
-let latestStatus: RecordingStatusPayload | null = null;
 let recordingTerminalOverride: 'error' | null = null;
 let overlaySessionGeneration = 0;
 let overlayExitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -185,11 +183,6 @@ function updateTranscription(payload: TranscriptionPayload): void {
   broadcastRecordingState(IPC_CHANNELS.STATE_TRANSCRIPTION, payload);
 }
 
-function updateStatus(payload: RecordingStatusPayload): void {
-  latestStatus = payload;
-  broadcastRecordingState(IPC_CHANNELS.STATE_STATUS, payload);
-}
-
 function getRecordingDebugState(): RecordingDebugState {
   return {
     recording: currentRecordingState,
@@ -260,7 +253,6 @@ async function startRecording(
   recordingSessionMode = sessionMode;
   const { hotwordsEnabled, hotwordsCsl } = getSettings();
   latestTranscription = null;
-  latestStatus = null;
   updateConnectionState({ status: 'connecting' });
   // A restart can arrive before the last session's dismissal reached idle
   overlayWindow.webContents.send(IPC_CHANNELS.STATE_RECORDING, { state: 'idle', isRecording: false, mode: sessionMode });
@@ -314,11 +306,6 @@ async function startRecording(
   service.onTranscription((payload) => {
     if (transcriptionService !== service) return;
     updateTranscription(payload);
-  });
-
-  service.onStatus((payload) => {
-    if (transcriptionService !== service) return;
-    updateStatus(payload);
   });
 
   // Set up transcription callbacks
@@ -400,7 +387,6 @@ async function startRecording(
     transcriptionService = null;
     // The Lab can explicitly copy the last final transcript after a failed delivery.
     if (terminalState !== 'error') latestTranscription = null;
-    latestStatus = null;
     recordingSource = null;
     recordingSessionMode = 'quick';
     recordingTerminalOverride = null;
@@ -570,26 +556,6 @@ function setupMainWindowHandlers() {
   const isMainWindowSender = (senderId: number) =>
     !!mainWindow && !mainWindow.isDestroyed() && senderId === mainWindow.webContents.id;
 
-  ipcMain.on(IPC_CHANNELS.MAIN_WINDOW_CLOSE, (event) => {
-    if (!isMainWindowSender(event.sender.id)) return;
-    mainWindow?.hide();
-  });
-
-  ipcMain.on(IPC_CHANNELS.MAIN_WINDOW_MINIMIZE, (event) => {
-    if (!isMainWindowSender(event.sender.id)) return;
-    mainWindow?.minimize();
-  });
-
-  ipcMain.on(IPC_CHANNELS.MAIN_WINDOW_MAXIMIZE, (event) => {
-    if (!isMainWindowSender(event.sender.id)) return;
-    if (!mainWindow?.isMaximizable()) return;
-    if (mainWindow?.isMaximized()) {
-      mainWindow.unmaximize();
-    } else {
-      mainWindow?.maximize();
-    }
-  });
-
   ipcMain.handle(IPC_CHANNELS.RECORDING_GET_STATE, (event) => {
     if (!isMainWindowSender(event.sender.id)) throw new Error('Unauthorized IPC sender');
     return getRecordingDebugState();
@@ -610,19 +576,6 @@ function setupMainWindowHandlers() {
   ipcMain.handle(IPC_CHANNELS.RECORDING_STOP, async (event) => {
     if (!isMainWindowSender(event.sender.id)) throw new Error('Unauthorized IPC sender');
     await stopRecording();
-    return getRecordingDebugState();
-  });
-
-  ipcMain.handle(IPC_CHANNELS.RECORDING_TOGGLE, async (event) => {
-    if (!isMainWindowSender(event.sender.id)) throw new Error('Unauthorized IPC sender');
-    if (isStopping) {
-      throw new Error('Recording is stopping, please wait a moment');
-    }
-    if (isRecording) {
-      await stopRecording();
-    } else {
-      await startRecording('lab');
-    }
     return getRecordingDebugState();
   });
 }

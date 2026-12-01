@@ -32,19 +32,6 @@ import type { ReleaseUpdateNotice } from '../../shared/release-update.js';
 
 // Define the API exposed to the main window renderer
 const murmurMainAPI = {
-  // Window controls
-  closeWindow: () => {
-    ipcRenderer.send(IPC_CHANNELS.MAIN_WINDOW_CLOSE);
-  },
-
-  minimizeWindow: () => {
-    ipcRenderer.send(IPC_CHANNELS.MAIN_WINDOW_MINIMIZE);
-  },
-
-  maximizeWindow: () => {
-    ipcRenderer.send(IPC_CHANNELS.MAIN_WINDOW_MAXIMIZE);
-  },
-
   // Settings
   getAppVersion: (): Promise<string> => {
     return ipcRenderer.invoke(IPC_CHANNELS.GET_APP_VERSION);
@@ -144,10 +131,6 @@ const murmurMainAPI = {
     return ipcRenderer.invoke(IPC_CHANNELS.INSIGHTS_GET, range);
   },
 
-  rebuildInsights: (): Promise<void> => {
-    return ipcRenderer.invoke(IPC_CHANNELS.INSIGHTS_REBUILD);
-  },
-
   onNewHistoryEntry: (callback: (entry: HistoryEntryWithGroup) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, entry: HistoryEntryWithGroup) => {
       callback(entry);
@@ -176,10 +159,6 @@ const murmurMainAPI = {
 
   stopRecording: (): Promise<RecordingDebugState> => {
     return ipcRenderer.invoke(IPC_CHANNELS.RECORDING_STOP);
-  },
-
-  toggleRecording: (): Promise<RecordingDebugState> => {
-    return ipcRenderer.invoke(IPC_CHANNELS.RECORDING_TOGGLE);
   },
 
   onRecordingState: (callback: (payload: RecordingStatePayload) => void) => {
@@ -273,12 +252,6 @@ const murmurMainAPI = {
     };
     ipcRenderer.on(IPC_CHANNELS.SERVER_LOG, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SERVER_LOG, handler);
-  },
-
-  removeServerListeners: (): void => {
-    ipcRenderer.removeAllListeners(IPC_CHANNELS.SERVER_STATE_CHANGE);
-    ipcRenderer.removeAllListeners(IPC_CHANNELS.SERVER_LOG);
-    ipcRenderer.removeAllListeners(IPC_CHANNELS.GPU_PACK_STATE_CHANGE);
   },
 
   // Server settings (REST API proxy)

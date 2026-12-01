@@ -32,9 +32,6 @@ import type { ReleaseUpdateNotice } from '$shared/release-update';
 declare global {
   interface Window {
     murmurMain: {
-      closeWindow: () => void;
-      minimizeWindow: () => void;
-      maximizeWindow: () => void;
       getAppVersion: () => Promise<string>;
       getSettings: () => Promise<Settings>;
       onSettingsChanged: (callback: (settings: Settings) => void) => () => void;
@@ -56,14 +53,12 @@ declare global {
       onHistoryRetentionPruned: (callback: (result: HistoryRetentionPruneResult) => void) => () => void;
       onHistoryRetentionStatus: (callback: (status: HistoryRetentionStatus) => void) => () => void;
       getInsights: (range: InsightsRange) => Promise<InsightsResponse | null>;
-      rebuildInsights: () => Promise<void>;
       onNewHistoryEntry: (callback: (entry: HistoryEntryWithGroup) => void) => () => void;
       copyToClipboard: (text: string) => Promise<void>;
       copyDiagnostics: () => Promise<void>;
       getRecordingDebugState: () => Promise<RecordingDebugState>;
       startRecording: () => Promise<RecordingDebugState>;
       stopRecording: () => Promise<RecordingDebugState>;
-      toggleRecording: () => Promise<RecordingDebugState>;
       onRecordingState: (callback: (payload: RecordingStatePayload) => void) => () => void;
       onConnectionState: (callback: (payload: ConnectionStatePayload) => void) => () => void;
       onTranscription: (callback: (payload: TranscriptionPayload) => void) => () => void;
@@ -80,7 +75,6 @@ declare global {
       onGpuPackStateChange: (callback: (state: GpuPackState) => void) => () => void;
       onServerStateChange: (callback: (state: ServerStatePayload) => void) => () => void;
       onServerLog: (callback: (entry: ServerLogEntry) => void) => () => void;
-      removeServerListeners: () => void;
       getServerSettings: () => Promise<ServerSettingsResponse>;
       updateServerSettings: (patch: Record<string, unknown>) => Promise<ServerSettingsResponse>;
       getEngineStatus: () => Promise<EngineStatus>;

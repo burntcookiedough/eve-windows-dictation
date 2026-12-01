@@ -119,9 +119,6 @@ export function setupIpcHandlers(
   }
 
   // Handle clipboard copy requests
-  ipcMain.on(IPC_CHANNELS.COMMAND_COPY_TO_CLIPBOARD, (_event, text: string) => {
-    void copyToClipboard(text).catch(() => {});
-  });
   ipcMain.handle(IPC_CHANNELS.COMMAND_COPY_TO_CLIPBOARD, async (_event, text: unknown) => {
     if (typeof text !== 'string') throw new TypeError('Clipboard text must be a string.');
     if ((await copyToClipboard(text)).kind === 'failed') throw new Error('Could not write to clipboard.');
@@ -339,13 +336,6 @@ export function setupIpcHandlers(
       return null;
     }
     return historyServiceRef.getInsights(range);
-  });
-
-  ipcMain.handle(IPC_CHANNELS.INSIGHTS_REBUILD, () => {
-    if (!historyServiceRef) {
-      return;
-    }
-    historyServiceRef.rebuildInsights();
   });
 
   // Handle hotkey capture
