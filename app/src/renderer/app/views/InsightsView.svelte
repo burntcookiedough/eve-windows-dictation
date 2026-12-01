@@ -675,7 +675,7 @@
   .heat-months { display: grid; grid-template-columns: repeat(53, minmax(0, 1fr)); gap: 3px; height: 14px; overflow: hidden; color: var(--fg3); font: 9px var(--font-mono, "Geist Mono", ui-monospace, monospace); }
   .heat-months span { white-space: nowrap; }
   .heat-grid { display: grid; grid-template-columns: repeat(53, minmax(0, 1fr)); grid-template-rows: repeat(7, auto); grid-auto-flow: column; gap: 3px; }
-  .heat-grid i { aspect-ratio: 1; min-width: 0; border-radius: 1.5px; background: var(--fg); opacity: var(--cell-opacity); animation: cell-in .6s var(--ease) both; animation-delay: calc((var(--column, 0) * 10ms) + (var(--row, 0) * 4ms)); }
+  .heat-grid i { aspect-ratio: 1; min-width: 0; border-radius: 1.5px; background: var(--fg); opacity: var(--cell-opacity); animation: cell-in .6s var(--ease) backwards; animation-delay: calc((var(--column, 0) * 10ms) + (var(--row, 0) * 4ms)); }
   .heat-grid i.future { visibility: hidden; }
   @keyframes cell-in { from { opacity: 0; transform: scale(.3); } to { opacity: var(--cell-opacity); transform: none; } }
   .legend { display: flex; justify-content: flex-end; align-items: center; gap: 3px; margin-top: 12px; color: var(--fg3); font: 9px var(--font-mono, "Geist Mono", ui-monospace, monospace); }
