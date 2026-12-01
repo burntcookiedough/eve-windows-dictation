@@ -27,8 +27,9 @@ if (pkg.name !== 'murmur' || !pkg.build || pkg.build.win.target !== 'nsis-web') 
   console.error('Run this from the Eve app directory.');
   process.exit(2);
 }
-const { NsisTarget } = appRequire('app-builder-lib/out/targets/nsis/NsisTarget');
+// electron-builder first: loading NsisTarget on its own trips a circular import.
 const builder = appRequire('electron-builder');
+const { NsisTarget } = appRequire('app-builder-lib/out/targets/nsis/NsisTarget');
 
 writeFileSync(definesOut, '');
 const executeMakensis = NsisTarget.prototype.executeMakensis;

@@ -44,3 +44,21 @@ The ICO entries are 16, 20, 24, 32, 40, 48, 64, 128, and 256 pixels. Run
 
 This is an originality record, not a formal trademark opinion. A pre-release
 name/mark-similarity and legal review remains deferred.
+
+## Installer mascot art (`app/build/`)
+
+- Created: 2026-12-01 for the one-click installer page (installer options A1 and A3).
+- Source master: `app/build/eve-mascot.svg`. It uses the same geometry as the Home
+  mascot in `app/src/renderer/app/components/Cactus.svelte` (PR #276): ink `#2B2725`,
+  paper `#F6F2EC`, ground `#E6DCCF`. It was drawn by hand as SVG; no image model
+  was used.
+- Derivatives were rendered from that SVG with headless Chrome and Pillow by a
+  one-off generator script kept outside the repository:
+  - `installerHeaderIcon.ico`: 16, 20, 24, 32, 40, 48, 64, 128 and 256 px. Below
+    32 px it is the plain silhouette; the face starts at 32 px and the sparks at 48 px.
+  - `installerHero-100.bmp`, `installerHero-150.bmp`, `installerHero-200.bmp`:
+    240 x 300, 360 x 450 and 480 x 600, 24-bit, on the paper colour. The installer
+    page picks one by system DPI.
+- These files are only installer resources. electron-builder excludes `build/`
+  from the packaged app.
+- Privacy: synthetic asset; no personal data or user content.
