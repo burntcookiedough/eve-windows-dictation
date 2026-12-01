@@ -125,7 +125,7 @@ jobs:
         shell: pwsh
         run: python -m unittest scripts/sim_acceptance/test_capture_site_media.py
 
-      - name: Capture demo video and light-theme screenshots
+      - name: Capture demo video, overlay pill, and light/dark screenshots
         shell: pwsh
         env:
           MEDIA_ROOT: ${{ steps.stage.outputs.root }}

@@ -11,10 +11,11 @@ import subprocess
 import tempfile
 import unittest
 import wave
+from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from scripts.sim_acceptance import capture_site_media as media
 from scripts.sim_acceptance.score import trial_record
@@ -200,17 +201,22 @@ class CaptureSiteMediaTests(unittest.TestCase):
         self.assertFalse(media.verify_single_insertion(f"{expected} {expected}", expected))
         self.assertFalse(media.verify_single_insertion(expected, None))
 
-    def test_build_screenshot_settings_sets_light_theme_and_default_hotkeys(self):
-        settings = media.build_screenshot_settings({"hotkey": {"keycode": 0x43}})
-        self.assertEqual(settings["appearance"], "light")
-        self.assertFalse(settings["checkForUpdates"])
-        self.assertTrue(settings["appendPeriod"])
-        self.assertTrue(settings["holdToTalk"])
-        self.assertEqual(settings["hotkey"], media.DEFAULT_QUICK_HOTKEY)
-        self.assertEqual(settings["longHotkey"], media.DEFAULT_LONG_HOTKEY)
-        self.assertEqual(settings["delivery"], "paste_keep_clipboard")
+    def test_build_screenshot_settings_sets_theme_and_default_hotkeys(self):
+        light = media.build_screenshot_settings({"hotkey": {"keycode": 0x43}})
+        self.assertEqual(light["appearance"], "light")
+        self.assertFalse(light["checkForUpdates"])
+        self.assertTrue(light["appendPeriod"])
+        self.assertTrue(light["holdToTalk"])
+        self.assertEqual(light["hotkey"], media.DEFAULT_QUICK_HOTKEY)
+        self.assertEqual(light["longHotkey"], media.DEFAULT_LONG_HOTKEY)
+        self.assertEqual(light["delivery"], "paste_keep_clipboard")
 
-    def test_compose_hero_image_outputs_2400x1370_png(self):
+        dark = media.build_screenshot_settings(appearance="dark")
+        self.assertEqual(dark["appearance"], "dark")
+        with self.assertRaises(ValueError):
+            media.build_screenshot_settings(appearance="sepia")
+
+    def test_compose_hero_image_outputs_2400x1370_png_for_light_and_dark(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             inputs = []
@@ -223,8 +229,16 @@ class CaptureSiteMediaTests(unittest.TestCase):
             with Image.open(hero) as img:
                 self.assertEqual(img.size, (2400, 1370))
                 self.assertEqual(img.format, "PNG")
+                self.assertEqual(img.getpixel((0, 0)), (235, 235, 232))
 
-    def test_write_demo_transcript_creates_one_paragraph_with_observed_text(self):
+            dark_hero = root / "eve-hero-dark.png"
+            media.compose_hero_image(inputs[0], inputs[1], inputs[2], dark_hero, theme="dark")
+            with Image.open(dark_hero) as img:
+                self.assertEqual(img.size, (2400, 1370))
+                self.assertEqual(img.format, "PNG")
+                self.assertEqual(img.getpixel((0, 0)), (10, 10, 10))
+
+    def test_write_demo_transcript_only_mentions_visible_open_pill_states(self):
         with tempfile.TemporaryDirectory() as tmp:
             txt = Path(tmp) / "eve-demo.txt"
             media.write_demo_transcript(txt, "Spoken sample.", "Observed sample.", "Windows Notepad")
@@ -232,6 +246,97 @@ class CaptureSiteMediaTests(unittest.TestCase):
             self.assertNotIn("\n", content)
             self.assertIn("Windows Notepad", content)
             self.assertIn("Observed sample.", content)
+            self.assertIn("Paste sent", content)
+            self.assertIn("Transcribing", content)
+            self.assertNotIn("Starting", content)
+            self.assertNotIn("word count", content.lower())
+
+            states = [
+                {"phase": "starting", "label": "Starting", "open": "true", "atMs": 1000.0},
+                {"phase": "live", "label": "0:00", "open": "true", "atMs": 1020.0},
+                {"phase": "live", "label": "0:04", "open": "true", "atMs": 5020.0},
+                {"phase": "live", "label": "0:05", "open": "false", "atMs": 5500.0},
+                {"phase": "working", "label": "Transcribing", "open": "true", "atMs": 6000.0},
+                {"phase": "done", "label": "Paste sent", "open": "true", "atMs": 7400.0},
+                {"phase": "idle", "label": "Paste sent", "open": "false", "atMs": 8300.0},
+            ]
+            media.write_demo_transcript(txt, "Spoken sample.", "Observed sample.", "Windows Notepad", pill_states=states)
+            observed = txt.read_text(encoding="utf-8").strip()
+            self.assertNotIn("Starting", observed)
+            self.assertNotIn("0:05", observed)
+            self.assertIn("Transcribing", observed)
+            self.assertIn("Paste sent", observed)
+
+            sub_frame_working = [
+                {"phase": "live", "label": "0:00", "open": "true", "atMs": 1000.0},
+                {"phase": "working", "label": "Transcribing", "open": "true", "atMs": 2000.0},
+                {"phase": "done", "label": "Paste sent", "open": "true", "atMs": 2040.0},
+                {"phase": "idle", "label": "Paste sent", "open": "false", "atMs": 2940.0},
+            ]
+            media.write_demo_transcript(txt, "Spoken sample.", "Observed sample.", "Windows Notepad", pill_states=sub_frame_working)
+            without_working = txt.read_text(encoding="utf-8").strip()
+            self.assertNotIn("Transcribing", without_working)
+            self.assertIn("Paste sent", without_working)
+
+    def test_crop_overlay_pill_crops_tightly_and_rejects_opaque_or_empty_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            canvas = Image.new("RGBA", (1280, 224), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(canvas)
+            draw.rounded_rectangle((420, 52, 860, 172), radius=60, fill=(12, 12, 14, 178))
+            buf = BytesIO()
+            canvas.save(buf, format="PNG")
+
+            out_png = root / "eve-overlay.png"
+            size = media.crop_overlay_pill(buf.getvalue(), out_png, padding=16)
+            self.assertEqual(size[0] % 2, 0)
+            self.assertEqual(size[1] % 2, 0)
+            self.assertLess(size[0], 1280)
+            with Image.open(out_png) as cropped:
+                self.assertEqual(cropped.mode, "RGBA")
+                self.assertEqual(cropped.getpixel((0, 0))[3], 0)
+
+            opaque = Image.new("RGBA", (1280, 224), (255, 255, 255, 255))
+            opaque_buf = BytesIO()
+            opaque.save(opaque_buf, format="PNG")
+            with self.assertRaisesRegex(media.MediaCaptureError, "not transparent"):
+                media.crop_overlay_pill(opaque_buf.getvalue(), out_png)
+
+            empty = Image.new("RGBA", (1280, 224), (0, 0, 0, 0))
+            empty_buf = BytesIO()
+            empty.save(empty_buf, format="PNG")
+            with self.assertRaisesRegex(media.MediaCaptureError, "completely transparent"):
+                media.crop_overlay_pill(empty_buf.getvalue(), out_png)
+
+    def test_verify_home_streak_text_requires_singular_one_day(self):
+        media.verify_home_streak_text({"num": "1", "unit": "day", "bodyText": "Streak 1 day"})
+        with self.assertRaisesRegex(media.MediaCaptureError, "Expected Home Streak"):
+            media.verify_home_streak_text({"num": "1", "unit": "days", "bodyText": "Streak 1 days"})
+        with self.assertRaisesRegex(media.MediaCaptureError, "1 days"):
+            media.verify_home_streak_text({"num": "1", "unit": "day", "bodyText": "Streak 1 days"})
+        with self.assertRaisesRegex(media.MediaCaptureError, "missing or still loading"):
+            media.verify_home_streak_text(None)
+
+    def test_set_app_appearance_prefers_settings_ui_toggle_and_falls_back_to_ipc(self):
+        class FakeMain:
+            def __init__(self, click_result: bool) -> None:
+                self.click_result = click_result
+                self.expressions: list[str] = []
+
+            async def eval(self, expr: str):
+                self.expressions.append(expr)
+                if "querySelectorAll" in expr:
+                    return self.click_result
+                return None
+
+        ui_main = FakeMain(click_result=True)
+        asyncio.run(media.set_app_appearance(ui_main, "dark"))
+        self.assertEqual(len(ui_main.expressions), 1)
+
+        ipc_main = FakeMain(click_result=False)
+        asyncio.run(media.set_app_appearance(ipc_main, "dark"))
+        self.assertEqual(len(ipc_main.expressions), 2)
+        self.assertIn("updateSetting('appearance', \"dark\")", ipc_main.expressions[1])
 
     def test_build_postprocess_command_uses_single_filter_complex_without_vf(self):
         cmd = media.build_postprocess_command(Path("raw.mkv"), Path("tts.wav"), -50, Path("out.mp4"))
@@ -380,6 +485,10 @@ class CaptureSiteMediaTests(unittest.TestCase):
                 calls.append("fallback")
                 return dict(fallback_result)
 
+            async def fake_overlay(*_args, **_kwargs):
+                calls.append("overlay")
+                return {"file": "eve-overlay.png", "size": [480, 160], "bytes": 1234, "label": "Paste sent"}
+
             async def fake_seed(_root, _install, clips):
                 calls.append(f"seed:{len(clips)}")
                 return [c["text"] for c in clips]
@@ -397,17 +506,19 @@ class CaptureSiteMediaTests(unittest.TestCase):
                 mock.patch.object(media, "reset_eve_profile", side_effect=fake_reset),
                 mock.patch.object(media, "record_demo_with_notepad", side_effect=fake_notepad),
                 mock.patch.object(media, "record_demo_with_fallback_editor", side_effect=fake_fallback),
+                mock.patch.object(media, "capture_overlay_pill", side_effect=fake_overlay),
                 mock.patch.object(media, "seed_history", side_effect=fake_seed),
                 mock.patch.object(media, "capture_screenshots", side_effect=fake_screenshots),
             ):
                 asyncio.run(media.run(args))
 
-            self.assertEqual(calls, ["reset", "notepad", "fallback", "reset", "seed:5", "screenshots"])
+            self.assertEqual(calls, ["reset", "notepad", "fallback", "reset", "overlay", "reset", "seed:5", "screenshots"])
             manifest = json.loads((out_dir / "capture-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["demo"]["target"], "desktop-editor")
             self.assertEqual(manifest["demo"]["notepad_fallback_reason"], "notepad-insertion-mismatch")
             self.assertEqual(manifest["demo"]["notepad_diagnostics"], diag)
             self.assertEqual(manifest["seeded_count"], 5)
+            self.assertEqual(manifest["screenshots"]["overlay"]["file"], "eve-overlay.png")
 
 
 if __name__ == "__main__":
