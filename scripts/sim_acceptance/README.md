@@ -42,9 +42,10 @@ media processing enabled. The noise mix SNR applies at the WAV input.
 The desktop fixture observes two delivered F9 or F10 key-downs and actual
 text editing in the same editor and monotonic clock. The second key is the
 stop. The fixture observes the clipboard after the paste restore window.
-Scored trials enable paste and restoration with auto-copy disabled, because
-the candidate retains the dictated text on the clipboard when auto-copy is
-enabled. An isolated native Ctrl+V control checks the runner/editor path.
+Scored trials enable `paste_keep_clipboard` (and set `autoPaste: true`,
+`restoreClipboardAfterPaste: true`, `autoCopy: false` for the pinned `v0.9.0-beta.2`
+smoke build), because the candidate retains the dictated text on the clipboard when
+copy-on-paste is enabled. An isolated native Ctrl+V control checks the runner/editor path.
 Evidence retains counts, timings, hashes and scores. Performance marks use
 Eve's main clock for stop-to-final and for paste helper diagnostics. The
 completed trace's allowlisted `paste_pre_dispatch_reason` is retained when the
