@@ -82,6 +82,49 @@ describe('cached locale formatting', () => {
     expect(localeDate(invalid, 'en-US', { month: 'short' })).toBe(invalid.toLocaleDateString('en-US', { month: 'short' }));
     expect(localeDateTime(Number.NaN)).toBe(invalid.toLocaleString());
     expect(localeTime(invalid)).toBe(invalid.toLocaleTimeString());
+    // Finite but outside the ECMAScript Date range.
+    for (const time of [8.64e15 + 1, -8.64e15 - 1]) {
+      expect(localeDate(time, 'en-US', { month: 'short' })).toBe(new Date(time).toLocaleDateString('en-US', { month: 'short' }));
+      expect(localeDateTime(time)).toBe('Invalid Date');
+    }
+  });
+
+  test('matches uncached Intl formatters across DST boundaries and options', () => {
+    const zones = ['America/New_York', 'Europe/London', 'Asia/Kolkata', 'Australia/Lord_Howe'];
+    const instants = [Date.UTC(2026, 2, 8, 6, 59), Date.UTC(2026, 2, 8, 7, 1), Date.UTC(2026, 9, 25, 0, 59), Date.UTC(2026, 9, 25, 1, 1)];
+    const options: Intl.DateTimeFormatOptions[] = [
+      { month: 'short', day: 'numeric' },
+      { weekday: 'long', month: 'short', day: 'numeric' },
+      { hour: '2-digit', minute: '2-digit' },
+      { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' },
+    ];
+    for (const timeZone of zones) {
+      for (const instant of instants) {
+        for (const option of options) {
+          const zoned = { ...option, timeZone };
+          // toLocaleDateString adds date fields to time-only options, so raw Intl
+          // is only the reference when a date field is present.
+          if (option.month) expect(localeDate(instant, 'en-US', zoned)).toBe(new Intl.DateTimeFormat('en-US', zoned).format(instant));
+          expect(localeDateTime(instant, 'en-GB', zoned)).toBe(new Intl.DateTimeFormat('en-GB', zoned).format(instant));
+        }
+      }
+    }
+  });
+
+  test('keeps zone names requested through timeZoneName or timeStyle', () => {
+    const original = process.env.TZ;
+    const instant = Date.UTC(2026, 6, 15, 12);
+    try {
+      process.env.TZ = 'America/New_York';
+      for (const option of [{ timeStyle: 'long' }, { timeStyle: 'full' }, { hour: 'numeric', timeZoneName: 'short' }] as Intl.DateTimeFormatOptions[]) {
+        expect(localeTime(instant, 'en-US', option)).toBe(new Date(instant).toLocaleTimeString('en-US', option));
+        expect(localeDateTime(instant, 'en-US', option)).toBe(new Date(instant).toLocaleString('en-US', option));
+        expect(localeTime(instant, 'en-US', option)).not.toContain('UTC');
+      }
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
   });
 
   test('matches the native Number toLocaleString results', () => {
@@ -90,6 +133,48 @@ describe('cached locale formatting', () => {
         expect(localeNumber(value, locale)).toBe(value.toLocaleString(locale));
         expect(localeNumber(value, locale, { maximumFractionDigits: 1 })).toBe(value.toLocaleString(locale, { maximumFractionDigits: 1 }));
       }
+    }
+  });
+
+  test('reuses one formatter per locale and options', () => {
+    const realDate = Intl.DateTimeFormat;
+    const realNumber = Intl.NumberFormat;
+    let dateBuilds = 0;
+    let numberBuilds = 0;
+    Intl.DateTimeFormat = new Proxy(realDate, { construct(target, args) { dateBuilds += 1; return Reflect.construct(target, args); } });
+    Intl.NumberFormat = new Proxy(realNumber, { construct(target, args) { numberBuilds += 1; return Reflect.construct(target, args); } });
+    try {
+      // Options no other test uses, so the first call must build and the rest reuse.
+      const start = Date.UTC(2026, 0, 1);
+      for (let day = 0; day < 365; day += 1) localeDate(start + day * 86_400_000, 'fr-FR', { month: 'long', day: '2-digit' });
+      for (let value = 0; value < 365; value += 1) localeNumber(value * 1.5, 'de-DE', { minimumFractionDigits: 3 });
+      expect(dateBuilds).toBe(1);
+      expect(numberBuilds).toBe(1);
+    } finally {
+      Intl.DateTimeFormat = realDate;
+      Intl.NumberFormat = realNumber;
+    }
+  });
+
+  test('builds a new default-locale formatter when the runtime locale changes', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const realNumber = Intl.NumberFormat;
+    let language = 'en-US';
+    let builds = 0;
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { get language() { return language; } } });
+    Intl.NumberFormat = new Proxy(realNumber, { construct(target, args) { builds += 1; return Reflect.construct(target, args); } });
+    try {
+      const options = { maximumSignificantDigits: 7 };
+      localeNumber(1234.5, undefined, options);
+      localeNumber(99, undefined, options);
+      expect(builds).toBe(1);
+      language = 'de-DE';
+      localeNumber(1234.5, undefined, options);
+      expect(builds).toBe(2);
+    } finally {
+      Intl.NumberFormat = realNumber;
+      if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor);
+      else delete (globalThis as { navigator?: unknown }).navigator;
     }
   });
 });

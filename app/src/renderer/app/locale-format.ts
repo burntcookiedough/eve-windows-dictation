@@ -36,8 +36,22 @@ function withDefaults(options: Intl.DateTimeFormatOptions, required: 'date' | 't
   };
 }
 
+// ECMAScript's Date range; the native methods return 'Invalid Date' outside it.
+const MAX_TIME = 8.64e15;
+
+type DateMethod = 'toLocaleDateString' | 'toLocaleTimeString' | 'toLocaleString';
+
+// An undefined locale means the runtime default, which follows the renderer
+// locale (Chromium derives the 12/24-hour cycle from it). The key includes the
+// current navigator.language so a runtime locale change never reuses a
+// formatter built for the old one.
+function localeKey(locale: Locale): string {
+  if (locale !== undefined) return `=${locale}`;
+  return `default:${typeof navigator === 'undefined' ? '' : navigator.language ?? ''}`;
+}
+
 function dateFormat(locale: Locale, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${locale ?? ''}\u0000${JSON.stringify(options)}`;
+  const key = `${localeKey(locale)}\u0000${JSON.stringify(options)}`;
   let format = dateFormats.get(key);
   if (!format) {
     format = new Intl.DateTimeFormat(locale, options);
@@ -46,39 +60,51 @@ function dateFormat(locale: Locale, options: Intl.DateTimeFormatOptions): Intl.D
   return format;
 }
 
+function showsZoneName(options: Intl.DateTimeFormatOptions): boolean {
+  return options.timeZoneName !== undefined || options.timeStyle === 'long' || options.timeStyle === 'full';
+}
+
 // A cached formatter would keep the time zone that was current when it was
 // built. Instead the cached formatters are pinned to UTC and receive the local
 // wall-clock instant: Date#getTimezoneOffset always follows the current system
 // zone, including DST and a zone change while Eve runs, so no zone needs to be
-// part of the cache key. Callers that name a zone, or ask for the zone name,
-// are formatted as given.
-function formatDateValue(value: Date | number, locale: Locale, options: Intl.DateTimeFormatOptions): string {
+// part of the cache key. Output that names the zone (timeZoneName, or
+// timeStyle long/full) cannot be pinned to UTC, so it goes to the native
+// method; callers that name a zone are formatted in it.
+function formatDateValue(
+  value: Date | number,
+  locale: Locale,
+  rawOptions: Intl.DateTimeFormatOptions,
+  method: DateMethod,
+  options: Intl.DateTimeFormatOptions,
+): string {
   const time = typeof value === 'number' ? value : value.getTime();
-  if (!Number.isFinite(time)) return 'Invalid Date';
-  if (options.timeZoneName !== undefined) return new Intl.DateTimeFormat(locale, options).format(time);
+  if (!Number.isFinite(time) || Math.abs(time) > MAX_TIME) return 'Invalid Date';
+  if (showsZoneName(options)) return new Date(time)[method](locale, rawOptions);
   if (options.timeZone !== undefined) return dateFormat(locale, options).format(time);
   const wallClock = time - new Date(time).getTimezoneOffset() * 60_000;
+  if (Math.abs(wallClock) > MAX_TIME) return new Date(time)[method](locale, rawOptions);
   return dateFormat(locale, { ...options, timeZone: 'UTC' }).format(wallClock);
 }
 
 /** Same result as `new Date(value).toLocaleDateString(locale, options)`. */
 export function localeDate(value: Date | number, locale?: Locale, options: Intl.DateTimeFormatOptions = {}): string {
-  return formatDateValue(value, locale, withDefaults(options, 'date', 'date'));
+  return formatDateValue(value, locale, options, 'toLocaleDateString', withDefaults(options, 'date', 'date'));
 }
 
 /** Same result as `new Date(value).toLocaleTimeString(locale, options)`. */
 export function localeTime(value: Date | number, locale?: Locale, options: Intl.DateTimeFormatOptions = {}): string {
-  return formatDateValue(value, locale, withDefaults(options, 'time', 'time'));
+  return formatDateValue(value, locale, options, 'toLocaleTimeString', withDefaults(options, 'time', 'time'));
 }
 
 /** Same result as `new Date(value).toLocaleString(locale, options)`. */
 export function localeDateTime(value: Date | number, locale?: Locale, options: Intl.DateTimeFormatOptions = {}): string {
-  return formatDateValue(value, locale, withDefaults(options, 'any', 'all'));
+  return formatDateValue(value, locale, options, 'toLocaleString', withDefaults(options, 'any', 'all'));
 }
 
 /** Same result as `value.toLocaleString(locale, options)` for a number. */
 export function localeNumber(value: number, locale?: Locale, options: Intl.NumberFormatOptions = {}): string {
-  const key = `${locale ?? ''}\u0000${JSON.stringify(options)}`;
+  const key = `${localeKey(locale)}\u0000${JSON.stringify(options)}`;
   let format = numberFormats.get(key);
   if (!format) {
     format = new Intl.NumberFormat(locale, options);
