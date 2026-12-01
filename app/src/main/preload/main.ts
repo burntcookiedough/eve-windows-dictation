@@ -313,9 +313,3 @@ contextBridge.exposeInMainWorld('murmurMain', murmurMainAPI);
 
 // TypeScript declaration for the exposed API
 export type MurmurMainAPI = typeof murmurMainAPI;
-
-declare global {
-  interface Window {
-    murmurMain: typeof murmurMainAPI;
-  }
-}

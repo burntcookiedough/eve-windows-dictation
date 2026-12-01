@@ -244,9 +244,10 @@ describe('Home and shared server status', () => {
   });
 
   test('uses individual preload unsubscriptions so the settings view cannot remove root state listeners', () => {
+    expect(preload).toContain('onServerStateChange: (callback: (state: ServerStatePayload) => void): (() => void) =>');
     expect(preload).toContain('return () => ipcRenderer.removeListener(IPC_CHANNELS.SERVER_STATE_CHANGE, handler);');
     expect(preload).toContain('return () => ipcRenderer.removeListener(IPC_CHANNELS.SERVER_LOG, handler);');
-    expect(declarations).toContain('onServerStateChange: (callback: (state: ServerStatePayload) => void) => () => void;');
+    expect(declarations).toContain('murmurMain: MurmurMainAPI;');
     expect(serverView).toContain('removeLogListener = window.murmurMain.onServerLog');
     expect(serverView).toContain('removeLogListener?.();');
     expect(serverView).not.toContain('removeServerListeners();');
