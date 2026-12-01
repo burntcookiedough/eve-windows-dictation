@@ -701,6 +701,14 @@ kbd {
 .keys { grid-column: 1; align-self: end; display: flex; flex-wrap: wrap; gap: 36px; margin-top: 18px; }
 .keys dt { font: 400 10px/1.6 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--fg3); margin-bottom: 8px; }
 
+/* Recorded demo: a plain block between the pill story and the states gallery. */
+
+.demo { padding: 12vh var(--gutter) 0; }
+.demo h3 { margin-bottom: 20px; }
+.demo-video { display: block; width: 100%; max-width: 808px; height: auto; aspect-ratio: 808 / 506; border: 1px solid var(--line); }
+.demo p { max-width: 808px; margin-top: 16px; color: var(--fg2); font-size: 13px; }
+.demo p b { display: block; font: 400 10px/1.8 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--fg); }
+
 /* States gallery */
 
 .states { padding: 12vh var(--gutter) 4vh; }

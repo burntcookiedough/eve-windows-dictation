@@ -4,7 +4,7 @@
 
 This file is assembled from the repository documents below, with HTML and images removed, links made absolute, and the README's version note replaced by a link to the latest release. The feature-status document is retired; it is included to say so, and it points to the roadmap and documentation index. Short version: https://burntcookiedough.github.io/eve-windows-dictation/llms.txt
 
-Model note, from https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/docs/architecture/eve-cpu-first-run-decision.md: large-v3-turbo is the catalog's recommended model. New CPU-only profiles start on small for a faster first download. Turbo runs fastest with the optional GPU pack. Existing profiles keep their saved model.
+Model note, from https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/docs/architecture/eve-cpu-first-run-decision.md: large-v3-turbo is the catalog's recommended model. A new profile starts on small, even if a GPU pack is already installed; turbo is an explicit choice. Existing profiles keep their saved model.
 
 ---
 
@@ -32,24 +32,36 @@ into a small timer pill while you talk, and disappears when the text is pasted.
 
 - **Home**: Today's words, speaking pace, your streak, and the last thing you said, all in one place.
 - **Insights**: Words over time, time saved compared with typing, and a year of activity. Calculated locally from your History.
-- **History**: Every dictation, searchable and filterable by quick, long, or edited. Copy, delete, or export to JSON or CSV.
-- **Settings**: Hotkeys, microphone, output style, vocabulary, and speech model. Changes save as you go.
+- **History**: Your saved dictations, searchable and filterable by quick or long, date, length, and confidence. Copy, delete, or export to JSON or CSV.
+- **Settings**: Hotkeys, microphone, text options, delivery, Vocabulary, and speech model.
 
 ### What it does
 
-- **Two ways to talk.** Use Ctrl+Win for quick notes and
-  Ctrl+Shift+Win for long dictation. Hold to talk, or switch to toggle.
+- **Two ways to talk.** Use Ctrl+Win for quick notes: hold to talk, or switch
+  to toggle. For long dictation, press Ctrl+Shift+Win to start and
+  again to stop. By default it also stops after 15 seconds without speech.
 - **Long dictation that stays light.** Long recordings are spooled to a temporary file
   and transcribed in chunks, so memory use stays flat. The audio is deleted when the session ends.
-- **Text goes where you need it.** Eve copies the text, pastes it into the active window,
-  and can then restore your previous clipboard.
-- **Output styles.** Paste exactly what you said with Raw Dictation, or let Clean Prompt,
-  Codex Prompt, Message Rewrite, or Command Mode tidy it up with local, rule-based cleanup first.
-- **Your vocabulary.** Hotwords help Eve spell names, acronyms, and product terms correctly.
-- **Pick your model.** Choose `large-v3-turbo` (recommended, about 1.5 GB), `large-v3` for
-  maximum accuracy, or `small` for lighter hardware. The current model keeps working while a new one downloads.
-- **CPU by default, GPU if you want it.** Eve works out of the box on the CPU. An optional
-  NVIDIA CUDA pack, downloaded separately and verified by hash, speeds up transcription on supported GPUs.
+- **Text goes where you need it.** By default, Eve pastes into the window you started in. It then
+  restores your previous clipboard when it can do so safely. In Delivery, you can instead leave the
+  text on the clipboard, only copy it, or only save it to History.
+- **Raw text.** Eve does not rewrite the words from the speech model. It adds a final period by
+  default, and you can turn that off. Two options are off by default: a trailing space, and spoken
+  line breaks, which turn "new line" and "new paragraph" into breaks.
+- **Vocabulary.** Add names, acronyms, and product terms, then turn Vocabulary on. Eve gives them to
+  the speech model as hints. Hints do not guarantee spelling, and long lists can reduce recognition quality.
+- **First-run model.** A new install starts with `small` (about 0.5 GB) and runs on the CPU. If you
+  upgrade, Eve keeps your model.
+- **Pick your model.** `large-v3-turbo` (about 1.5 GB) is the recommended multilingual choice, and
+  `large-v3` (about 2.9 GB) is for maximum accuracy. `medium`, `small`, and `tiny` are also listed.
+  The current model keeps working while a new one downloads.
+- **Optional NVIDIA GPU.** An NVIDIA CUDA pack can speed up transcription. It is a separate download
+  from Settings (about 495 MB, about 771 MB installed), verified by hash. After installing it, restart
+  the speech server. To use `large-v3-turbo`, select it. In the project's CPU tests, that model was
+  slow for short dictation.
+- **GPU limits.** Only NVIDIA GPUs are accelerated. With AMD or Intel graphics, Eve uses the CPU.
+  The pack needs a supported driver (Eve flags versions older than 525.0) and enough GPU memory. It has not been
+  shown to work on every NVIDIA machine.
 
 ### Install
 
@@ -57,17 +69,21 @@ into a small timer pill while you talk, and disappears when the text is pasted.
    [GitHub Releases](https://github.com/burntcookiedough/eve-windows-dictation/releases).
 2. Run it. This is a small `nsis-web` installer that downloads the app during setup, so you need
    an internet connection. It is **unsigned**, so Windows SmartScreen may ask you to confirm.
-3. Open Eve and hold Ctrl+Win. The speech model downloads from Hugging Face the first time you use it.
+3. Open Eve. On first launch it downloads the speech model from Hugging Face. When it is ready,
+   hold Ctrl+Win and speak.
 
 Checksums (`SHA256SUMS.txt`, `SHA512SUMS.txt`) are published with each release.
 
 ### Privacy
 
 - Speech recognition runs in a local service on your machine. Audio and transcripts are never uploaded.
-- History and Insights live in a local SQLite database. Long-dictation audio is temporary
-  and is never written to History or logs.
-- The network is used only to download the installer payload, model weights on first use,
-  and the optional GPU pack if you install it.
+- History and Insights live in a local SQLite database. History is kept forever unless you choose
+  to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never
+  written to History or logs.
+- The network is used only to check for new Eve releases on launch, at most once a day, via an
+  anonymous GitHub Releases request (notify-only, toggleable in Settings), to download the
+  installer payload, model weights (on first launch, and again when you pick a model that is not
+  cached yet), and the optional GPU pack if you install it.
 - Copied diagnostics exclude logs, file paths, History, and transcript text.
 
 Full details are in [PRIVACY.md](https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/PRIVACY.md).
@@ -119,15 +135,16 @@ The default packaged configuration performs speech recognition on the user's mac
 Network access is still required in these cases:
 
 - the NSIS web installer downloads the application payload from GitHub Releases;
-- an engine downloads its model files from Hugging Face on first use;
+- an engine downloads its model files from Hugging Face on first launch, and again when you pick a model that is not cached yet;
 - a user explicitly installs optional NVIDIA GPU support from Eve's versioned GitHub Release assets;
+- on launch (at most once per day, unless disabled under Settings → App → Advanced), Eve makes a single anonymous `GET` request with a generic `User-Agent` and no identifiers or telemetry to the GitHub Releases API for `burntcookiedough/eve-windows-dictation` to check if a newer release exists (GitHub sees your IP address and that Eve is running; notify-only, never downloads or installs updates automatically);
 - a developer runs a separately started localhost speech service during development.
 
-Packaged Eve keeps speech processing on its bundled local service. The optional GPU download sends no audio or transcripts. Eve does not expose a configurable external-server endpoint.
+Packaged Eve keeps speech processing on its bundled local service. The release check and optional GPU download send no audio, transcripts, identifiers, or telemetry. Eve does not expose a configurable external-server endpoint.
 
 ### Local data
 
-Current Eve builds use a separate Electron profile, normally `%APPDATA%\Eve` on Windows. It contains app settings, persisted server settings (`server-settings.json`), and the SQLite transcription History/Insights database (`history.db`). Model files use the relevant Hugging Face cache location. Optional GPU support files normally live under `%LOCALAPPDATA%\Eve\gpu-packs`, separately from the profile's speech data.
+Current Eve builds use a separate Electron profile, normally `%APPDATA%\Eve` on Windows. It contains app settings, persisted server settings (`server-settings.json`), and the SQLite transcription History/Insights database (`history.db`). History is kept forever by default unless you opt into a 90-day, 30-day, or 7-day retention window, which runs automatic cleanup at most once every 20 hours and deletes entries older than the selected window (advancing up to 48 hours per automatic pass and pausing for re-confirmation after 3 consecutive catch-up runs or if its checkpoint is missing, with SQLite `secure_delete` enabled and WAL checkpointing on retention cleanup) and updates derived Insights rollups to match. For a single sequence of consecutive catch-up passes after a large clock jump or offline gap, pausing after 3 runs bounds deletion to at most 6 days of the oldest retained entries before asking for confirmation (smaller drifts under 48 hours per pass are not bounded by this pause). Model files use the relevant Hugging Face cache location. Optional GPU support files normally live under `%LOCALAPPDATA%\Eve\gpu-packs`, separately from the profile's speech data.
 
 The historical Murmur v0.6.3 release uses its own profile, normally `%APPDATA%\murmur`. Eve does not import that profile's History, settings, hotwords, browser storage, credentials, or external-server configuration. Naming changes do not authorize moving or deleting legacy data. Shared third-party model caches may be reused without reading Murmur userData.
 

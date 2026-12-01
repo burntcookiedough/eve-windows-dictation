@@ -7,7 +7,7 @@ The default packaged configuration performs speech recognition on the user's mac
 Network access is still required in these cases:
 
 - the NSIS web installer downloads the application payload from GitHub Releases;
-- an engine downloads its model files from Hugging Face on first use;
+- an engine downloads its model files from Hugging Face on first launch, and again when you pick a model that is not cached yet;
 - a user explicitly installs optional NVIDIA GPU support from Eve's versioned GitHub Release assets;
 - on launch (at most once per day, unless disabled under Settings → App → Advanced), Eve makes a single anonymous `GET` request with a generic `User-Agent` and no identifiers or telemetry to the GitHub Releases API for `burntcookiedough/eve-windows-dictation` to check if a newer release exists (GitHub sees your IP address and that Eve is running; notify-only, never downloads or installs updates automatically);
 - a developer runs a separately started localhost speech service during development.

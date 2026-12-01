@@ -60,17 +60,17 @@
       {
         "@type": "Question",
         "name": "Does Eve process speech locally?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Yes. In the packaged app, speech recognition runs in a local service on your machine, and audio and transcripts are never uploaded. Eve still needs the network for downloads: the web installer payload, the speech model on first use, and the optional GPU pack if you install it." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. In the packaged app, speech recognition runs in a local service on your machine, and audio and transcripts are never uploaded. Eve uses the network to download the web installer payload, the speech model (on first launch, and again when you pick a model that is not cached yet), and the optional GPU pack if you install it. It also checks GitHub for a new release on launch, at most once a day. You can turn that check off in Settings." }
       },
       {
         "@type": "Question",
         "name": "What data does Eve keep, and where?",
-        "acceptedAnswer": { "@type": "Answer", "text": "There is no account and no telemetry. History and Insights live in a local SQLite database, normally under %APPDATA%\\Eve. Long-dictation audio is temporary and is never written to History or logs. Copied diagnostics exclude logs, file paths, History, and transcript text, but review any report before you share it." }
+        "acceptedAnswer": { "@type": "Answer", "text": "There is no account and no telemetry. History and Insights live in a local SQLite database, normally under %APPDATA%\\Eve. History is kept forever unless you choose to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never written to History or logs. Copied diagnostics exclude logs, file paths, History, and transcript text, but review any report before you share it." }
       },
       {
         "@type": "Question",
         "name": "Do I need an NVIDIA GPU?",
-        "acceptedAnswer": { "@type": "Answer", "text": "No. Eve runs on the CPU. The optional NVIDIA CUDA pack is a separate download of about 495 MB (about 771 MB installed), verified by hash, that you install from Settings. It needs a supported driver and enough GPU memory, and it has not been shown to work on every NVIDIA machine." }
+        "acceptedAnswer": { "@type": "Answer", "text": "No. Eve runs on the CPU, and a new install starts with the small model there. The optional NVIDIA CUDA pack is a separate download of about 495 MB (about 771 MB installed), verified by hash, that you install from Settings. After installing it, restart the speech server; to use large-v3-turbo, select it. Only NVIDIA GPUs are accelerated, not AMD or Intel GPUs. The pack needs a supported driver (Eve flags versions older than 525.0) and enough GPU memory. It has not been shown to work on every NVIDIA machine." }
       },
       {
         "@type": "Question",
@@ -80,12 +80,17 @@
       {
         "@type": "Question",
         "name": "What are the system requirements?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Windows 10 or 11 on x86-64, at least 4 GB of RAM (8 GB or more recommended), and an internet connection for the web installer and the first model download. A September 2026 build candidate measured about 686 MB unpacked; allow more space for speech models and the optional GPU pack. The Microsoft Visual C++ Redistributable is required, and Eve links to the official installer when it is missing." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Windows 10 or 11 on x86-64, at least 4 GB of RAM (8 GB or more recommended), and an internet connection for the web installer and the first model download. For v0.9.0-beta.3, the app download is 212 MB and unpacks to 762 MB, plus a 0.65 MB web installer. Allow more space for speech models and the optional GPU pack. The Microsoft Visual C++ Redistributable is required, and Eve links to the official installer when it is missing." }
       },
       {
         "@type": "Question",
         "name": "Does Eve type into my app while I am still speaking?",
-        "acceptedAnswer": { "@type": "Answer", "text": "No. The small pill shows a timer and status, not a transcript. After you stop, Eve transcribes and pastes the text into the active window once. It can then restore your previous clipboard." }
+        "acceptedAnswer": { "@type": "Answer", "text": "No. The small pill shows a timer and status, not a transcript. After you stop, Eve transcribes the text and, by default, pastes it once into the window you started in. It then restores your previous clipboard when it can do so safely. Delivery in Settings can change this." }
+      },
+      {
+        "@type": "Question",
+        "name": "How is Eve different from Windows voice typing (Win+H)?",
+        "acceptedAnswer": { "@type": "Answer", "text": "We have not tested the two side by side, so this answer describes Eve only. In the packaged app, Eve recognizes speech on your PC. Long dictation: Eve has a hotkey just for it and delivers the whole text once, after you stop. By default, it also stops after 15 seconds without speech. History: Eve saves your dictations on your PC, where you can search and export them. Vocabulary: you can give the speech model names and terms as hints, but hints do not guarantee spelling. Accuracy: we do not claim that Eve is more accurate than Win+H. In simulated tests of the v0.9.0-beta.3 installer, using the small model on the CPU and recorded public speech instead of a live microphone, 73.79–75.73% of names, numbers, and terms matched exactly across four simulated setups. The target was 85%; the release notes explain the misses. This is not a measure of everyday accuracy, so try Eve with your own words." }
       },
       {
         "@type": "Question",
@@ -163,12 +168,12 @@
 
         <div class="hero-foot">
           <div class="hero-copy">
-            <p class="lede">Eve is a free, open-source dictation app for Windows. Hold a hotkey and speak. When you stop, the text is pasted into the active window. Speech recognition runs on your own machine.</p>
+            <p class="lede">Eve is a free, open-source dictation app for Windows. Hold a hotkey and speak. By default, when you stop, the text is pasted into the window you started in. Speech recognition runs on your own machine.</p>
             <div class="actions">
               <a class="button primary" data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">download for windows</a>
               <a class="button" href="https://github.com/burntcookiedough/eve-windows-dictation">view source</a>
             </div>
-            <p class="release-note mono"><span data-version>v0.9.0-beta.2</span><span data-channel> · beta pre-release</span> · <a data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">what’s new</a></p>
+            <p class="release-note mono"><span data-version>v0.9.0-beta.3</span><span data-channel> · beta pre-release</span> · <a data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">what’s new</a></p>
           </div>
           <dl class="hero-meta">
             <div><dt>license</dt><dd>MIT</dd></div>
@@ -209,7 +214,7 @@
               <div class="eve-pill" data-phase="done" data-open="true" data-alert="false">
                 <svg class="check" viewBox="0 0 12 12"><path d="M2 6.4 4.8 9.2 10 3.4" pathLength="1"/></svg>
                 <div class="mercury"><span class="lobe lobe-left"></span><span class="lobe lobe-middle"></span><span class="lobe lobe-right"></span></div>
-                <div class="label-slot"><p class="label"><span class="tag"></span><span class="text">17 words</span></p></div>
+                <div class="label-slot"><p class="label"><span class="tag"></span><span class="text">Paste sent</span></p></div>
               </div>
             </div>
           </div>
@@ -221,6 +226,17 @@
           <div><dt>long</dt><dd><kbd>ctrl</kbd><kbd>shift</kbd><kbd>win</kbd></dd></div>
         </dl>
       </div>
+    </section>
+
+    <!-- the same flow, recorded into Windows Notepad from source just before the beta.3 version bump -->
+    <section class="demo" id="demo" aria-labelledby="demo-title">
+      <h3 id="demo-title" class="label-mono">one recorded dictation</h3>
+      <video class="demo-video" controls muted playsinline preload="none" width="808" height="506" poster="assets/demo/eve-demo-poster.webp" aria-labelledby="demo-title" aria-describedby="demo-transcript demo-setup">
+        <source src="assets/demo/eve-demo.mp4" type="video/mp4">
+        <a href="assets/demo/eve-demo.mp4">Download the demo video (MP4, 121 KB).</a>
+      </video>
+      <p id="demo-transcript"><b>transcript</b> Windows Notepad is open and empty. A hotkey press starts Quick Dictation, and Eve’s small pill appears near the bottom of the screen with a running timer. A computer voice says, “Eve turns your voice into text on your own computer.” After the sentence, the pill shrinks to a dot. A second press stops recording, and the pill shows “Transcribing”. The sentence then appears in Notepad all at once, and only once. The pill shows “Paste sent” and disappears.</p>
+      <p id="demo-setup"><b>how it was recorded</b> A source build from just before v0.9.0-beta.3, with the same app and speech service code apart from version numbers, ran on a GitHub-hosted Windows machine, using the <code>small</code> model on the CPU. For this clip, Quick Dictation used <kbd>f9</kbd> in toggle mode, and the final period option was off. By default, you hold <kbd>ctrl</kbd><kbd>win</kbd>. The voice is Windows text-to-speech, sent to Eve in place of a microphone. Its sound was added to the video afterwards. Key presses are not shown. One recording is not a speed or accuracy claim.</p>
     </section>
 
     <!-- every state the pill can show, frozen side by side -->
@@ -248,8 +264,8 @@
           <p><b>transcribing</b> long sessions show chunk progress.</p>
         </li>
         <li>
-          <div class="pill-box" aria-hidden="true"><div class="pill-wrap"><div class="eve-pill" data-phase="done" data-open="true" data-alert="false"><svg class="check" viewBox="0 0 12 12"><path d="M2 6.4 4.8 9.2 10 3.4" pathLength="1"/></svg><div class="label-slot"><p class="label">17 words</p></div></div></div></div>
-          <p><b>done</b> a word count, then it leaves.</p>
+          <div class="pill-box" aria-hidden="true"><div class="pill-wrap"><div class="eve-pill" data-phase="done" data-open="true" data-alert="false"><svg class="check" viewBox="0 0 12 12"><path d="M2 6.4 4.8 9.2 10 3.4" pathLength="1"/></svg><div class="label-slot"><p class="label">Paste sent</p></div></div></div></div>
+          <p><b>done</b> a short result, such as “Paste sent”, then it leaves.</p>
         </li>
         <li>
           <div class="pill-box" aria-hidden="true"><div class="pill-wrap"><div class="eve-pill" data-phase="error" data-open="true" data-alert="true"><div class="mercury"><span class="lobe lobe-left"></span><span class="lobe lobe-middle"></span><span class="lobe lobe-right"></span></div><div class="label-slot"><p class="label">Mic blocked</p></div></div></div></div>
@@ -287,7 +303,7 @@
             <picture>
               <source srcset="assets/screens/eve-history-light.webp" type="image/webp" media="(prefers-color-scheme: light)">
               <source srcset="assets/screens/eve-history.webp" type="image/webp">
-              <img src="assets/screens/eve-history.png" alt="Eve History window: a searchable list of past dictations with filters and export (demo data)" width="720" height="1080" loading="lazy" decoding="async">
+              <img src="assets/screens/eve-history.png" alt="Eve History window with demo data: five dictations from today, search, all, quick, and long filters, and keep forever, export, and select actions" width="720" height="1080" loading="lazy" decoding="async">
             </picture>
             <figcaption><b>history</b> search, filter, and export to JSON or CSV.</figcaption>
           </figure>
@@ -295,9 +311,9 @@
             <picture>
               <source srcset="assets/screens/eve-settings-light.webp" type="image/webp" media="(prefers-color-scheme: light)">
               <source srcset="assets/screens/eve-settings.webp" type="image/webp">
-              <img src="assets/screens/eve-settings.png" alt="Eve Settings window: hotkeys, microphone, output style, vocabulary, and speech model" width="720" height="1080" loading="lazy" decoding="async">
+              <img src="assets/screens/eve-settings.png" alt="Eve Settings window: hold or toggle shortcuts, microphone, text options with final period on, delivery set to paste and keep my clipboard, four Vocabulary terms, the Small speech model, and optional GPU support" width="720" height="1080" loading="lazy" decoding="async">
             </picture>
-            <figcaption><b>settings</b> hotkeys, microphone, output style, and model.</figcaption>
+            <figcaption><b>settings</b> hotkeys, text options, delivery, and model.</figcaption>
           </figure>
         </div>
       </div>
@@ -332,7 +348,7 @@
             <p class="feat-n">01</p>
             <div class="feat-vis vis-keys" aria-hidden="true"><p><kbd>ctrl</kbd><kbd>win</kbd><span>quick</span></p><p><kbd>ctrl</kbd><kbd>shift</kbd><kbd>win</kbd><span>long</span></p></div>
             <h3>Two ways to talk.</h3>
-            <p>Quick notes or long dictation, each on its own hotkey. Hold to talk, or switch to toggle.</p>
+            <p>Each has its own hotkey. For quick notes, hold to talk or switch to toggle. For long dictation, press to start and again to stop.</p>
           </article>
           <article class="feat">
             <p class="feat-n">02</p>
@@ -342,33 +358,33 @@
           </article>
           <article class="feat">
             <p class="feat-n">03</p>
-            <div class="feat-vis vis-paste" aria-hidden="true"><span>clipboard</span><b>→</b><span>active window</span><b>→</b><span>restored</span></div>
+            <div class="feat-vis vis-paste" aria-hidden="true"><span>clipboard</span><b>→</b><span>your window</span><b>→</b><span>restored</span></div>
             <h3>Pasted where you were.</h3>
-            <p>Eve copies the text, pastes it into the active window, and can then restore your previous clipboard.</p>
+            <p>By default, Eve pastes into the window you started in, then restores your clipboard when it can do so safely. You can also keep the text on the clipboard, only copy it, or only save it to History.</p>
           </article>
           <article class="feat">
             <p class="feat-n">04</p>
-            <div class="feat-vis vis-styles" aria-hidden="true"><span class="on">raw dictation</span><span>clean prompt</span><span>codex prompt</span><span>message rewrite</span><span>command mode</span></div>
-            <h3>Raw, or tidied up.</h3>
-            <p>Paste exactly what you said with Raw Dictation, or let another output style tidy it with local, rule-based cleanup first.</p>
+            <div class="feat-vis vis-styles" aria-hidden="true"><span class="on">raw text</span><span>final period</span><span>line breaks</span><span>trailing space</span></div>
+            <h3>Raw text.</h3>
+            <p>Eve does not rewrite the speech model’s words. A final period is on by default; you can turn it off. You can also add a trailing space, or turn “new line” and “new paragraph” into breaks.</p>
           </article>
           <article class="feat">
             <p class="feat-n">05</p>
             <div class="feat-vis" aria-hidden="true"><span>Kubernetes</span><span>CUDA</span><span>Alex Example</span><span>SQLite</span></div>
-            <h3>Knows your words.</h3>
-            <p>Hotwords help Eve spell names, acronyms, and product terms correctly.</p>
+            <h3>Vocabulary.</h3>
+            <p>Add names, acronyms, and product terms, then turn Vocabulary on. The speech model gets them as hints. Hints do not guarantee spelling.</p>
           </article>
           <article class="feat">
             <p class="feat-n">06</p>
             <div class="feat-vis vis-column" aria-hidden="true"><span class="on">large-v3-turbo</span><span>large-v3</span><span>small</span></div>
             <h3>Faster-Whisper, your pick.</h3>
-            <p><code>large-v3-turbo</code> is recommended (about 1.5 GB), <code>large-v3</code> (about 2.9 GB) is for maximum accuracy, and <code>small</code> (about 0.5 GB) suits lighter hardware. New CPU-only profiles start on <code>small</code> for a faster first download. Turbo runs fastest with the optional GPU pack. The current model keeps working while a new one downloads.</p>
+            <p>A new install starts with <code>small</code> (about 0.5 GB) on the CPU. <code>large-v3-turbo</code> (about 1.5 GB) is the recommended multilingual choice. <code>large-v3</code> (about 2.9 GB) is for maximum accuracy. The current model keeps working while a new one downloads.</p>
           </article>
           <article class="feat">
             <p class="feat-n">07</p>
             <div class="feat-vis vis-column" aria-hidden="true"><span class="on">cpu</span><span>gpu · cuda pack</span></div>
             <h3>CPU first. GPU optional.</h3>
-            <p>Eve works on the CPU. An optional NVIDIA CUDA pack, downloaded separately (about 495 MB) and verified by hash, speeds up transcription on supported GPUs.</p>
+            <p>Eve works on the CPU. An optional NVIDIA CUDA pack, a separate download (about 495 MB) verified by hash, can speed up transcription. AMD and Intel GPUs are not accelerated.</p>
           </article>
         </div>
       </div>
@@ -380,8 +396,8 @@
       <h2 id="privacy-title" class="scrub" data-scrub>Your audio stays on your computer. No account. No telemetry.</h2>
       <dl class="rows">
         <div class="reveal"><dt>recognition</dt><dd>Speech recognition runs in a local service bundled with the app. Audio and transcripts are never uploaded.</dd></div>
-        <div class="reveal"><dt>history</dt><dd>History and Insights live in a local SQLite database. Long-dictation audio is temporary and is never written to History or logs.</dd></div>
-        <div class="reveal"><dt>network</dt><dd>The app uses it for downloads: the installer payload, model weights on first use, and the optional GPU pack if you install it.</dd></div>
+        <div class="reveal"><dt>history</dt><dd>History and Insights live in a local SQLite database. History is kept forever unless you set an age limit. Long-dictation audio is temporary and is never written to History or logs.</dd></div>
+        <div class="reveal"><dt>network</dt><dd>Used to download the installer payload, model weights (on first launch, and again when you pick a model that is not cached yet), and the optional GPU pack if you install it. On launch, at most once a day, Eve also checks GitHub for a new release. You can turn this off.</dd></div>
         <div class="reveal"><dt>diagnostics</dt><dd>No telemetry. Copied diagnostics exclude logs, file paths, History, and transcript text. Review any report before you share it.</dd></div>
       </dl>
       <a class="link" href="https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/PRIVACY.md">read the privacy details →</a>
@@ -402,7 +418,7 @@
         </li>
         <li class="reveal">
           <span class="step-n" aria-hidden="true">3</span>
-          <div><h3>hold &amp; speak</h3><p>Open Eve and hold <kbd>ctrl</kbd><kbd>win</kbd>. The speech model downloads from Hugging Face the first time you use it.</p></div>
+          <div><h3>hold &amp; speak</h3><p>Open Eve. On first launch it downloads the speech model (<code>small</code> on a new install) from Hugging Face. When it is ready, hold <kbd>ctrl</kbd><kbd>win</kbd>.</p></div>
         </li>
       </ol>
 
@@ -410,10 +426,10 @@
       <dl class="rows rows-tight">
         <div><dt>windows</dt><dd>Windows 10 or 11, x86-64.</dd></div>
         <div><dt>memory</dt><dd>4 GB minimum; 8 GB or more recommended.</dd></div>
-        <div><dt>disk</dt><dd>About 686 MB unpacked, measured on a September 2026 build candidate. Allow more for speech models and the optional GPU pack.</dd></div>
+        <div><dt>disk</dt><dd>v0.9.0-beta.3: a 212 MB app download that unpacks to 762 MB, plus a 0.65 MB web installer. Allow more for speech models and the optional GPU pack.</dd></div>
         <div><dt>internet</dt><dd>Needed for the web installer and the first model download.</dd></div>
         <div><dt>runtime</dt><dd>Microsoft Visual C++ Redistributable. Eve links to the official installer when it is missing.</dd></div>
-        <div><dt>gpu</dt><dd>Not required. The optional NVIDIA pack needs a supported driver and enough GPU memory.</dd></div>
+        <div><dt>gpu</dt><dd>Not required. Only NVIDIA GPUs are accelerated. The optional pack needs a supported driver and enough GPU memory, and may not work on every NVIDIA machine.</dd></div>
       </dl>
 
       <p class="release-status"><b>Eve is pre-release software.</b> Expect rough edges and read the <a data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">latest release notes</a> first. Checksums (<code>SHA256SUMS.txt</code>, <code>SHA512SUMS.txt</code>) are published with each release.</p>
@@ -426,15 +442,15 @@
       <div class="faq-list">
         <div class="faq-item">
           <h3>Does Eve process speech locally?</h3>
-          <p>Yes. In the packaged app, speech recognition runs in a local service on your machine, and audio and transcripts are never uploaded. Eve still needs the network for downloads: the web installer payload, the speech model on first use, and the optional GPU pack if you install it.</p>
+          <p>Yes. In the packaged app, speech recognition runs in a local service on your machine, and audio and transcripts are never uploaded. Eve uses the network to download the web installer payload, the speech model (on first launch, and again when you pick a model that is not cached yet), and the optional GPU pack if you install it. It also checks GitHub for a new release on launch, at most once a day. You can turn that check off in Settings.</p>
         </div>
         <div class="faq-item">
           <h3>What data does Eve keep, and where?</h3>
-          <p>There is no account and no telemetry. History and Insights live in a local SQLite database, normally under %APPDATA%\Eve. Long-dictation audio is temporary and is never written to History or logs. Copied diagnostics exclude logs, file paths, History, and transcript text, but review any report before you share it.</p>
+          <p>There is no account and no telemetry. History and Insights live in a local SQLite database, normally under %APPDATA%\Eve. History is kept forever unless you choose to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never written to History or logs. Copied diagnostics exclude logs, file paths, History, and transcript text, but review any report before you share it.</p>
         </div>
         <div class="faq-item">
           <h3>Do I need an NVIDIA GPU?</h3>
-          <p>No. Eve runs on the CPU. The optional NVIDIA CUDA pack is a separate download of about 495 MB (about 771 MB installed), verified by hash, that you install from Settings. It needs a supported driver and enough GPU memory, and it has not been shown to work on every NVIDIA machine.</p>
+          <p>No. Eve runs on the CPU, and a new install starts with the small model there. The optional NVIDIA CUDA pack is a separate download of about 495 MB (about 771 MB installed), verified by hash, that you install from Settings. After installing it, restart the speech server; to use large-v3-turbo, select it. Only NVIDIA GPUs are accelerated, not AMD or Intel GPUs. The pack needs a supported driver (Eve flags versions older than 525.0) and enough GPU memory. It has not been shown to work on every NVIDIA machine.</p>
         </div>
         <div class="faq-item">
           <h3>Why does Windows SmartScreen warn about the installer?</h3>
@@ -442,11 +458,15 @@
         </div>
         <div class="faq-item">
           <h3>What are the system requirements?</h3>
-          <p>Windows 10 or 11 on x86-64, at least 4 GB of RAM (8 GB or more recommended), and an internet connection for the web installer and the first model download. A September 2026 build candidate measured about 686 MB unpacked; allow more space for speech models and the optional GPU pack. The Microsoft Visual C++ Redistributable is required, and Eve links to the official installer when it is missing.</p>
+          <p>Windows 10 or 11 on x86-64, at least 4 GB of RAM (8 GB or more recommended), and an internet connection for the web installer and the first model download. For v0.9.0-beta.3, the app download is 212 MB and unpacks to 762 MB, plus a 0.65 MB web installer. Allow more space for speech models and the optional GPU pack. The Microsoft Visual C++ Redistributable is required, and Eve links to the official installer when it is missing.</p>
         </div>
         <div class="faq-item">
           <h3>Does Eve type into my app while I am still speaking?</h3>
-          <p>No. The small pill shows a timer and status, not a transcript. After you stop, Eve transcribes and pastes the text into the active window once. It can then restore your previous clipboard.</p>
+          <p>No. The small pill shows a timer and status, not a transcript. After you stop, Eve transcribes the text and, by default, pastes it once into the window you started in. It then restores your previous clipboard when it can do so safely. Delivery in Settings can change this.</p>
+        </div>
+        <div class="faq-item">
+          <h3>How is Eve different from Windows voice typing (Win+H)?</h3>
+          <p>We have not tested the two side by side, so this answer describes Eve only. In the packaged app, Eve recognizes speech on your PC. Long dictation: Eve has a hotkey just for it and delivers the whole text once, after you stop. By default, it also stops after 15 seconds without speech. History: Eve saves your dictations on your PC, where you can search and export them. Vocabulary: you can give the speech model names and terms as hints, but hints do not guarantee spelling. Accuracy: we do not claim that Eve is more accurate than Win+H. In simulated tests of the v0.9.0-beta.3 installer, using the small model on the CPU and recorded public speech instead of a live microphone, 73.79–75.73% of names, numbers, and terms matched exactly across four simulated setups. The target was 85%; the release notes explain the misses. This is not a measure of everyday accuracy, so try Eve with your own words.</p>
         </div>
         <div class="faq-item">
           <h3>Is Eve ready for everyday use?</h3>
