@@ -9,9 +9,9 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-TAG = "v0.9.0-beta.2"
-COMMIT = "c7436adebeb46ce45d003f767cc57e2fd581e62f"
-DIGEST = "7d5c59b3b78f093963ca1ce55a9d248b7a907ca36bd2bd777ca321001d10c8c5"
+TAG = "v0.9.0-beta.3"
+COMMIT = "23f123f7a2823e07e409013cdaa2312ec5e8c25b"
+DIGEST = "4acb96288432d01e7d601085e1dbccb8872b932659552e63855b83c73cd6d450"
 
 
 def workflow():
@@ -97,8 +97,8 @@ Invoke-Expression $download.Extent.Text
 
 function gh {
     $directory = $args[$args.IndexOf('--dir') + 1]
-    foreach ($asset in @('Eve.Web.Setup.0.9.0-beta.2.exe', 'murmur-0.9.0-beta.2-x64.nsis.7z',
-        'latest.yml', 'eve-v0.9.0-beta.2-artifact-manifest.json', 'SHA256SUMS.txt',
+    foreach ($asset in @('Eve.Web.Setup.0.9.0-beta.3.exe', 'murmur-0.9.0-beta.3-x64.nsis.7z',
+        'latest.yml', 'eve-v0.9.0-beta.3-artifact-manifest.json', 'SHA256SUMS.txt',
         'SHA512SUMS.txt', 'THIRD_PARTY_NOTICES.txt')) {
         Set-Content -LiteralPath (Join-Path $directory $asset) -Value 'synthetic tampered release'
     }
