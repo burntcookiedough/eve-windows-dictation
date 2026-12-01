@@ -21,9 +21,9 @@ NEW_CANDIDATE = {
 
 class AcceptanceScoreTests(unittest.TestCase):
     def test_cli_defaults_to_the_published_beta_candidate(self):
-        candidate = {"release_tag": "v0.9.0-beta.2",
-                     "commit": "c7436adebeb46ce45d003f767cc57e2fd581e62f",
-                     "manifest_sha256": "7d5c59b3b78f093963ca1ce55a9d248b7a907ca36bd2bd777ca321001d10c8c5"}
+        candidate = {"release_tag": "v0.9.0-beta.3",
+                     "commit": "23f123f7a2823e07e409013cdaa2312ec5e8c25b",
+                     "manifest_sha256": "4acb96288432d01e7d601085e1dbccb8872b932659552e63855b83c73cd6d450"}
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             evidence, report = root / "evidence.json", root / "report.md"
@@ -31,7 +31,7 @@ class AcceptanceScoreTests(unittest.TestCase):
             args = ["score.py", "--output", str(report), str(evidence)]
             with patch("sys.argv", args):
                 self.assertEqual(score.main(), 2)
-            self.assertIn("published release `v0.9.0-beta.2`", report.read_text(encoding="utf-8"))
+            self.assertIn("published release `v0.9.0-beta.3`", report.read_text(encoding="utf-8"))
             with patch("sys.argv", [*args, "--lifecycle-run", "123"]):
                 with self.assertRaises(SystemExit) as caught:
                     score.main()

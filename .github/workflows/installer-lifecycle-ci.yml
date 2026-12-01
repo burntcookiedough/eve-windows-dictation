@@ -1,19 +1,6 @@
 name: Windows Installer Lifecycle Gate
 
 on:
-  pull_request:
-    branches:
-      - trunk
-    paths:
-      - .github/workflows/installer-lifecycle-ci.yml
-      - app/**
-      - server/**
-      - scripts/installer-lifecycle-ci.ps1
-      - scripts/installer-candidate-artifacts.ps1
-      - scripts/prepare-python-runtime.ps1
-      - scripts/generate-third-party-notices.ps1
-      - scripts/version.py
-      - README.md
   workflow_dispatch:
     inputs:
       expected_commit:
@@ -38,7 +25,6 @@ concurrency:
 
 jobs:
   lifecycle:
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/eve-alpha7-candidate')
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
@@ -56,9 +42,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:OS -ne 'Windows_NT') { throw 'This installer gate requires a disposable GitHub-hosted Windows runner.' }
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-            if ($env:GITHUB_HEAD_REF -ne 'codex/eve-alpha7-candidate') { throw 'Only the Eve alpha.7 candidate PR may run this expensive gate.' }
-          } elseif ($env:GITHUB_REF -notin @('refs/heads/codex/eve-alpha7-candidate', 'refs/heads/trunk')) {
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
+            throw "Unexpected event for installer gate: $env:GITHUB_EVENT_NAME"
+          }
+          if ($env:GITHUB_REF -ne 'refs/heads/trunk') {
             throw "Unexpected ref for installer gate: $env:GITHUB_REF"
           }
           $gitHead = (git rev-parse HEAD).Trim()

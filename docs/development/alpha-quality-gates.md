@@ -1,10 +1,11 @@
 # Alpha quality gates and B4 evidence runbook
 
 This is an evidence index for the existing release controls, not authorization or
-another release mechanism. **B4 and alpha acceptance remain pending**: current
-physical-microphone, source-matched candidate, and CPU before/after product samples
-are n=0. Unit tests, skipped lifecycle jobs, historical replay, and one machine
-cannot establish alpha readiness or broad hardware support.
+another release mechanism. The earlier alpha milestone is superseded by the beta
+channel (`v0.9.0-beta.3` published; M1 closed with simulated CPU acceptance), while
+**B4 physical-microphone, real-hardware GPU, and M2 CPU before/after product samples
+remain pending (n=0)**. Unit tests, skipped lifecycle jobs, historical replay, and one
+machine cannot establish broad hardware support or physical-mic readiness.
 
 Use the [shared microphone protocol](microphone-validation-protocol.md),
 [baseline](../architecture/eve-b4-validation-baseline.md), and
@@ -52,7 +53,7 @@ not silently replace existing requirements. Every candidate gate is currently
 | G4 Microphone unavailable/disconnected/recovery | Explicitly selected laptop mic/headset; disabled/unavailable start and supported mid-capture headset unplug are handled visibly without hang/duplicate final. Reconnect then next scripted trial succeeds. Include empty/silence results without hallucinated sensitive output. | Pending. Shared protocol edge trials, each with notice/agreement; record expected handled failures separately from unexpected failures. |
 | G5 Server death/restart | Kill only the verified QA-owned server during Quick and Long, including final processing; app recovers visibly, preserves known final/History semantics, prevents duplicate output; next session succeeds after restart. No leaked lease/spool/process. | Source lifecycle tests pass; candidate pending. A then manual owned-process failure/restart; record state transitions and synthetic outputs, not daily processes. |
 | G6 Model preparation/failure | Separate model download in clean QA cache; interrupt/fail then retry; missing/corrupt/unavailable model and readiness handled without recording before ready. Successful preparation produces next Quick/Long final. Requested choices retained, effective CPU fallback truthful. | Source readiness/model tests pass; candidate pending. A then existing model preparation UI with isolated cache and controlled failure; compare health/runtime fingerprint. |
-| G7 Quick/Long soak and cancellation | Predeclare duration/load/trial allocation. No lost/duplicate finals, hangs, new premature auto-stop, stuck partials or unbounded Long memory. Cancel during acquisition/inference, then next trial succeeds; spool cleaned. | Source Long/cancellation tests pass; candidate pending. Run A then consented shared corpus soak procedure D and sampled resource observations. |
+| G7 Quick/Long soak and cancellation | Predeclare duration/load/trial allocation. No lost/duplicate finals, hangs, new premature auto-stop, stuck Lab/recovery partials or unbounded Long memory. Cancel during acquisition/inference, then next trial succeeds; spool cleaned. | Source Long/cancellation tests pass; candidate pending. Run A then consented shared corpus soak procedure D and sampled resource observations. |
 | G8 CPU quality/latency/resources | Repeatable physical corpus on declared representative CPU hardware; exact-artifact p50/p95, WER/CER or reviewed error assessment, empty/failure rates and sampled CPU/RSS recorded. Accepted numerical bounds frozen before evaluation; no guardrail regression. | Pending, n=0. Shared protocol plus benchmark E. Hardware scopes remain separate; no smaller model/default changes counted as speedup. |
 | G9 Optional GPU integrity/failure/CPU fallback | Existing pinned pack provenance/legal/manifest checks and compatible runtime fingerprint; corrupt/truncated/wrong-version/interrupted pack handled; pack unavailable or NVIDIA failure yields usable CPU without rewriting requested preferences. Quick/Long on clean NVIDIA host if GPU offered. | Pending. Existing lean-plan controls, GPU tests in A, and authorized isolated pack lifecycle. CPU base includes only retained permitted dispatcher, not bulk NVIDIA/Torch closure. Missing GPU machine does not waive an offered component gate. |
 | G10 Physical accuracy and actual insertion | Laptop/headset, quiet/moderate noise, Quick/Long, Indian English/additional speaker, fictional entities and edge coverage. Expected script inserted once in isolated editor; seeded synthetic clipboard restored where configured. Stage sample counts explicit; paste request is insufficient. All attempted trials remain in empty/failure-rate denominators; score empty output as deletions when reference exists. Report unscorable failures separately and scored WER counts explicitly; unavailable is never perfect. | Pending, n=0. Shared cards and per-capture consent; editor procedure in timing rules. One observer must cover both stop/insertion to claim whole latency; otherwise mark unavailable. Numerical bounds require pre-trial acceptance. |
@@ -163,8 +164,8 @@ paste, and are advisory comparison points, not current acceptance thresholds.
 The timing guide predeclares optimization guardrails: p50/p95 increase at most
 max(200 ms, 10% baseline), WER increase at most 1 percentage point, no increased
 empty/unexpected failure rates or additional critical entity errors; CPU relative
-increase at most 10%, RSS increase at most max(10%, 100 MiB); no partial/auto-stop/
-recovery/insertion regression. These are **provisional**, not accepted release
+increase at most 10%, RSS increase at most max(10%, 100 MiB); no Lab/recovery partial, auto-stop,
+recovery, or insertion regression. These are **provisional**, not accepted release
 requirements. Missing resources or actual insertion cannot produce an accepted
 optimization. No measured CPU optimization is currently applied.
 
