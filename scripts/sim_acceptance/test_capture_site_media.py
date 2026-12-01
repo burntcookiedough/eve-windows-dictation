@@ -390,7 +390,7 @@ class CaptureSiteMediaTests(unittest.TestCase):
 
             args = argparse.Namespace(root=root, install=install, out_dir=out_dir)
             with (
-                mock.patch.dict(os.environ, {"RUNNER_TEMP": str(runner_temp), "VERIFIED_VERSION": "0.9.0-beta.2"}),
+                mock.patch.dict(os.environ, {"RUNNER_TEMP": str(runner_temp), "VERIFIED_VERSION": "0.9.0-beta.3"}),
                 mock.patch.object(media, "synthesize_tts_wav", return_value=2.0),
                 mock.patch.object(media, "build_clip_metadata", side_effect=lambda item, wav, dur: {**item, "audio": str(wav), "duration_s": dur}),
                 mock.patch.object(media, "Win32DesktopHelper", return_value=mock.Mock()),

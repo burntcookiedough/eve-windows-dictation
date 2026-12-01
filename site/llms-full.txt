@@ -18,8 +18,6 @@ Quiet, local dictation for Windows. Speech recognition runs on your machine.
 
 Eve is pre-release software. Expect rough edges, and read the [latest release notes](https://github.com/burntcookiedough/eve-windows-dictation/releases) before installing.
 
-This overview describes the current source on `trunk`. The v0.9.0-beta.2 download is older. It still has output styles and starts on Clean Prompt. The line-break option, the single Delivery setting, History retention, and the update check arrived after it.
-
 ### Why Eve
 
 Most dictation tools send your voice to a server. Eve runs
@@ -82,8 +80,8 @@ Checksums (`SHA256SUMS.txt`, `SHA512SUMS.txt`) are published with each release.
 - History and Insights live in a local SQLite database. History is kept forever unless you choose
   to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never
   written to History or logs.
-- The network is used only to check for new Eve releases once a day via an anonymous
-  GitHub Releases request (notify-only, toggleable in Settings), to download the
+- The network is used only to check for new Eve releases on launch, at most once a day, via an
+  anonymous GitHub Releases request (notify-only, toggleable in Settings), to download the
   installer payload, model weights (on first launch, and again when you pick a model that is not
   cached yet), and the optional GPU pack if you install it.
 - Copied diagnostics exclude logs, file paths, History, and transcript text.

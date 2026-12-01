@@ -25,7 +25,7 @@ Each release publishes SHA256SUMS.txt and SHA512SUMS.txt.
 
 - Windows 10 or 11, x86-64.
 - RAM: 4 GB minimum; 8 GB or more recommended.
-- Download and disk, measured for v0.9.0-beta.2: a 212 MB app download that unpacks to 762 MB, plus a 0.65 MB web installer. Allow more for speech models and the optional GPU pack.
+- Download and disk, measured for v0.9.0-beta.3: a 212 MB app download that unpacks to 762 MB, plus a 0.65 MB web installer. Allow more for speech models and the optional GPU pack.
 - Internet for the web installer payload and the first model download.
 - Microsoft Visual C++ Redistributable. Eve links to the official installer when it is missing.
 - No GPU needed.
@@ -47,9 +47,9 @@ Each release publishes SHA256SUMS.txt and SHA512SUMS.txt.
 
 ## Release status
 
-Eve is pre-release software, so expect rough edges. Read the latest release notes to see what has and has not been verified. This file describes the current source. The v0.9.0-beta.2 download is older: it still has output styles and starts on Clean Prompt. The line-break option, the single Delivery setting, History retention, and the update check arrived after it.
+Eve is pre-release software, so expect rough edges. The current published pre-release is [v0.9.0-beta.3](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3). Read its [release notes](https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/docs/releases/eve-v0.9.0-beta.3-release-notes.md) to see what has and has not been verified.
 
-No everyday accuracy or latency figures are claimed. In simulated tests of the v0.9.0-beta.2 installer (small model on CPU, recorded public speech instead of a live microphone), 73.79-75.73% of names, numbers, and terms matched exactly across four setups; the target was 85%. We have not tested Eve side by side with Windows voice typing (Win+H) and do not claim it is more accurate.
+No everyday accuracy or latency figures are claimed. In simulated tests of the v0.9.0-beta.3 installer (small model on CPU, recorded public speech instead of a live microphone), 73.79-75.73% of names, numbers, and terms matched exactly across four setups; the target was 85%. We have not tested Eve side by side with Windows voice typing (Win+H) and do not claim it is more accurate.
 
 ## Links
 

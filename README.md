@@ -11,14 +11,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.2"><img src="https://img.shields.io/badge/v0.9.0-beta.2-orange?style=flat-square&amp;label=v0.9.0%20pre-release" alt="v0.9.0-beta.2 pre-release"></a>
+  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3"><img src="https://img.shields.io/badge/v0.9.0-beta.3-orange?style=flat-square&amp;label=v0.9.0%20pre-release" alt="v0.9.0-beta.3 pre-release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-111111?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/engine-Faster--Whisper-111111?style=flat-square" alt="Faster-Whisper">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.2"><strong>Download</strong></a> ·
+  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3"><strong>Download</strong></a> ·
   <a href="https://burntcookiedough.github.io/eve-windows-dictation/">Website</a> ·
   <a href="#a-quick-tour">Tour</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -35,13 +35,9 @@
 <br>
 
 > [!NOTE]
-> The current published pre-release is **v0.9.0-beta.2**. Read its
-> [release notes](docs/releases/eve-v0.9.0-beta.2-release-notes.md) before installing.
-> The previous pre-release was [v0.9.0-beta.1](docs/releases/eve-v0.9.0-beta.1-release-notes.md).
->
-> This README describes the current source on `trunk`. The beta.2 download is older. It still has
-> output styles and starts on Clean Prompt. The line-break option, the single Delivery setting,
-> History retention, and the update check arrived after it.
+> The current published pre-release is **v0.9.0-beta.3**. Read its
+> [release notes](docs/releases/eve-v0.9.0-beta.3-release-notes.md) before installing.
+> The previous pre-release was [v0.9.0-beta.2](docs/releases/eve-v0.9.0-beta.2-release-notes.md).
 
 ## Why Eve
 
@@ -112,8 +108,8 @@ into a small timer pill while you talk, and disappears when the text is pasted.
 
 ## Install
 
-1. Download [`Eve.Web.Setup.0.9.0-beta.2.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.2/Eve.Web.Setup.0.9.0-beta.2.exe) from the
-   [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.2).
+1. Download [`Eve.Web.Setup.0.9.0-beta.3.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.3/Eve.Web.Setup.0.9.0-beta.3.exe) from the
+   [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3).
 2. Run it. This is a small `nsis-web` installer that downloads the app during setup, so you need
    an internet connection. It is **unsigned**, so Windows SmartScreen may ask you to confirm.
 3. Open Eve. On first launch it downloads the speech model from Hugging Face. When it is ready,
@@ -127,8 +123,8 @@ Checksums (`SHA256SUMS.txt`, `SHA512SUMS.txt`) are published with each release.
 - History and Insights live in a local SQLite database. History is kept forever unless you choose
   to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never
   written to History or logs.
-- The network is used only to check for new Eve releases once a day via an anonymous
-  GitHub Releases request (notify-only, toggleable in Settings), to download the
+- The network is used only to check for new Eve releases on launch, at most once a day, via an
+  anonymous GitHub Releases request (notify-only, toggleable in Settings), to download the
   installer payload, model weights (on first launch, and again when you pick a model that is not
   cached yet), and the optional GPU pack if you install it.
 - Copied diagnostics exclude logs, file paths, History, and transcript text.

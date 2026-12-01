@@ -165,11 +165,11 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v0.9.0-beta.1
+          RELEASE_TAG: v0.9.0-beta.2
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
-          CANDIDATE_COMMIT: ${{ github.event_name == 'pull_request' && '9fd6bf0f9fdef32b9217fc5825f669da62f709dd' || inputs.candidate_commit }}
-          MANIFEST_SHA256: ${{ github.event_name == 'pull_request' && '8044025a18378e2d5e1990b184a358066d971e7d41780f39683c9b90209bd9c7' || inputs.manifest_sha256 }}
+          CANDIDATE_COMMIT: ${{ github.event_name == 'pull_request' && 'c7436adebeb46ce45d003f767cc57e2fd581e62f' || inputs.candidate_commit }}
+          MANIFEST_SHA256: ${{ github.event_name == 'pull_request' && '7d5c59b3b78f093963ca1ce55a9d248b7a907ca36bd2bd777ca321001d10c8c5' || inputs.manifest_sha256 }}
         run: |
           $pins = @{
             Commit = $env:CANDIDATE_COMMIT
