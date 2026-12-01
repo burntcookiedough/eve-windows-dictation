@@ -53,11 +53,17 @@ work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
 - `gh release upload <tag> <files...>` adds assets without `--clobber`, only
   when `gh release view <tag> --json isDraft` reports a draft. Any `gh` error
   blocks the upload.
+- `gh release edit <tag> --notes-file <file>` (or `-F <file>`) replaces only the
+  description of a draft or published release, for example to correct release
+  notes. Any other option, such as `--draft`, `--prerelease`, `--latest`,
+  `--tag`, `--target`, `--title` or `--notes`, blocks the command, as does
+  reading notes from standard input (`-`).
 
 Release commands always target the current checkout: `--repo`, `-R`, and
 `GH_REPO` are blocked, and Git release commands take no `-C`, `--git-dir`, or
 `--work-tree`. They must also run without an earlier directory or branch change,
-or an environment variable assignment, in the same command.
+or an environment variable assignment, in the same command, and not after a Git
+config, remote, or `gh repo set-default` change in the same command.
 Arguments must be literal words: no variables, command substitution, splatting,
 unquoted globs, or `cmd /c` wrappers. Backslashes, backticks, and curly quotes
 are blocked even inside quotes, so write paths with forward slashes. Quote
