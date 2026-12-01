@@ -196,6 +196,25 @@ Actual lifecycle phase outcomes are recorded directly in the phase evidence; syn
 sentinel validation does not establish functional History persistence or physical
 microphone acceptance.
 
+### Installer presentation and visual capture
+
+The one-click installer keeps electron-builder's `nsis-web` templates.
+`nsisWeb.include` loads `app/build/installer.nsh`, which restyles the INSTFILES page:
+warm background, mascot hero, title, subtitle, flat progress bar, native status line,
+footer, no caption icon. NSIS keeps the system Cancel disabled during the install, so the
+page hides it; inetc shows its own working Cancel during the download. The file explains
+how it hides SpiderBanner's banner. The uninstaller build skips it.
+
+`app/build/` is electron-builder's build-resources folder, and files with default names
+there (`installer.nsh`, `installerHeaderIcon.ico`, `installerSidebar.bmp`, `license.*`,
+and others) take effect even when `package.json` does not name them. Add files there only
+deliberately. Art provenance is in `app/resources/eve-cactus-provenance.md`.
+
+`.github/workflows/installer-visual.yml` runs on demand. It builds the unsigned installer
+on a GitHub-hosted runner, serves the payload slowly from localhost, saves a screenshot
+every few seconds while installing, then uninstalls silently. It needs no secrets and
+uploads only an artifact. Never run the installer on a personal machine to review it.
+
 ### Hosted retained-candidate History acceptance
 
 The manual Retained History Acceptance Gate runs on disposable GitHub-hosted

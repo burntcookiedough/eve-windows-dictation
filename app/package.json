@@ -125,7 +125,8 @@
       "deleteAppDataOnUninstall": false,
       "artifactName": "Eve.Web.Setup.${version}.${ext}",
       "shortcutName": "Eve",
-      "uninstallDisplayName": "Eve ${version}"
+      "uninstallDisplayName": "Eve ${version}",
+      "include": "build/installer.nsh"
     },
     "publish": [
       {
