@@ -57,7 +57,7 @@ work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
   description of a draft or published release, for example to correct release
   notes. `gh release edit` selects by tag, so first confirm that exactly one
   release (draft or published) exists for that tag
-  (`gh api repos/burntcookiedough/eve-windows-dictation/releases --paginate --jq '.[] | select(.tag_name=="<tag>") | .id'`);
+  (`gh api "repos/{owner}/{repo}/releases" --paginate --jq '.[] | select(.tag_name=="<tag>") | .id'`);
   if more than one exists, stop and ask the owner to delete the stale draft in
   the GitHub UI. Any other option, such as `--draft`, `--prerelease`, `--latest`,
   `--tag`, `--target`, `--title` or `--notes`, blocks the command, as does
