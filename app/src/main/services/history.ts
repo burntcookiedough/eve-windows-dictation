@@ -420,7 +420,7 @@ export class HistoryService {
       };
     }
 
-    const paused = this.getRetentionMetaNonNegativeInt('retention_paused') === 1;
+    const paused = this.isRetentionPaused();
     if (paused) {
       return {
         retention,
@@ -535,7 +535,7 @@ export class HistoryService {
           };
         }
 
-        if (this.getRetentionMetaNonNegativeInt('retention_paused') === 1) {
+        if (this.isRetentionPaused()) {
           return {
             retention,
             deletedCount: 0,
@@ -811,6 +811,15 @@ export class HistoryService {
     return row && typeof row.value === 'number' && Number.isSafeInteger(row.value) && row.value >= 0
       ? row.value
       : 0;
+  }
+
+  private isRetentionPaused(): boolean {
+    if (!this.db) throw new Error('Database not initialized');
+    const row = this.db.prepare("SELECT value FROM history_retention_meta WHERE key = 'retention_paused'").get() as
+      | { value: unknown }
+      | undefined;
+    if (!row) return false;
+    return !(typeof row.value === 'number' && Number.isSafeInteger(row.value) && row.value === 0);
   }
 
   private setRetentionMetaInt(key: string, value: number): void {

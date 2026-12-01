@@ -1237,4 +1237,58 @@ describe('History retention IPC handlers & confirmation token enforcement', () =
     ).toThrow('History service is unavailable');
     expect(saved).toBe('forever');
   });
+
+  test('treats invalid, fractional, and non-numeric retention_paused metadata as paused (fail closed)', () => {
+    const testNow = new Date(2026, 10, 30, 12, 0, 0, 0).getTime();
+    for (const invalidValue of [0.5, 1.5, 'garbage', 'paused', -1, 2]) {
+      const dbPath = path.join(createTempDir(), `paused-invalid-${String(invalidValue)}.db`);
+      seedPriorSession(dbPath, [
+        transcription('expired-1', testNow - 31 * MS_PER_DAY, 'Expired prior entry'),
+        transcription('recent-1', testNow - MS_PER_DAY, 'Recent entry'),
+      ]);
+
+      const service = new HistoryService(dbPath);
+      service.initialize();
+      let current: HistoryRetention = 'forever';
+      try {
+        const ipc = createHistoryRetentionIpcHandlers({
+          getRetention: () => current,
+          setRetention: (next) => {
+            current = next;
+          },
+          getSettings: () => ({ ...DEFAULT_SETTINGS, historyRetention: current }),
+          getHistoryService: () => service,
+        });
+
+        const enableAt = testNow - 2 * MS_PER_DAY;
+        const initialPreview = ipc.preview('30d', enableAt);
+        ipc.set({ retention: '30d', confirmationToken: initialPreview.confirmationToken }, enableAt);
+
+        const internalDb = (service as unknown as { db: BunBetterSqliteAdapter }).db;
+        internalDb
+          .prepare("INSERT OR REPLACE INTO history_retention_meta (key, value) VALUES ('retention_paused', @value)")
+          .run({ value: invalidValue });
+
+        const status = ipc.status(testNow);
+        expect(status.paused).toBe(true);
+        expect(status.pauseReason).toBe('clock_jump');
+        expect(status.catchingUp).toBe(false);
+
+        const autoRun = service.pruneExpiredEntries('30d', testNow, { automatic: true });
+        expect(autoRun.deletedCount).toBe(0);
+        expect(autoRun.paused).toBe(true);
+        expect(autoRun.pauseReason).toBe('clock_jump');
+        expect(autoRun.skippedReason).toBe('paused_needs_confirmation');
+        expect(service.getEntryIds()).toEqual(['recent-1', 'expired-1']);
+
+        // Confirming resets retention_paused to 0 and resumes normal cleanup.
+        const reviewPreview = ipc.preview('30d', testNow);
+        ipc.set({ retention: '30d', confirmationToken: reviewPreview.confirmationToken }, testNow);
+        expect(ipc.status(testNow).paused).toBe(false);
+        expect(service.getEntryIds()).toEqual(['recent-1']);
+      } finally {
+        service.close();
+      }
+    }
+  });
 });

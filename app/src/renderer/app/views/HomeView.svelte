@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { HistoryEntryWithGroup, InsightsResponse, Settings } from '$shared/types';
+  import { formatDayUnit } from '$shared/insights';
   import PrimaryPage from '../components/PrimaryPage.svelte';
   import Cactus from '../components/Cactus.svelte';
   import { serverStatusState, retryManagedServer, type ServerStatusPhase } from '../server-status';
@@ -316,7 +317,7 @@
         <div class="home-stat-rows">
           <div class="home-stat-row"><span>Spoken</span><b><span>{spokenMinutes ?? '—'}</span><small>min</small></b></div>
           <div class="home-stat-row"><span>Pace</span><b><span>{formatNumber(pace)}</span><small>wpm</small></b></div>
-          <div class="home-stat-row"><span>Streak</span><b><span>{formatNumber(currentStreak)}</span><small>days</small></b></div>
+          <div class="home-stat-row"><span>Streak</span><b><span>{formatNumber(currentStreak)}</span><small>{formatDayUnit(currentStreak)}</small></b></div>
         </div>
         <div class="home-activity">
           <div class="section-label">last 5 weeks</div>

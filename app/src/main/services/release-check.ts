@@ -226,14 +226,11 @@ export function createReleaseUpdateChecker(
           ? null
           : state.cachedNotice,
     });
-    if (!persisted) {
-      if (currentNotice && isVersionSuppressed(currentNotice.version, normalized)) {
-        currentNotice = null;
-      }
-      throw new Error('Failed to persist dismissed release version');
-    }
     if (currentNotice && isVersionSuppressed(currentNotice.version, normalized)) {
       publish(null);
+    }
+    if (!persisted) {
+      throw new Error('Failed to persist dismissed release version');
     }
   };
 

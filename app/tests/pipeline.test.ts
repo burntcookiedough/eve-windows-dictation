@@ -62,6 +62,7 @@ describe('processFinalTranscription', () => {
       snapshotFailure: undefined,
       signal: expect.any(AbortSignal),
       deadlineUnixMs: expect.any(Number),
+      activation: { deadlineUnixMs: expect.any(Number), stopForegroundHandle: null },
       onDispatch: expect.any(Function),
     });
     expect(copyToClipboard).not.toHaveBeenCalled();
@@ -141,6 +142,7 @@ describe('processFinalTranscription', () => {
       snapshotFailure: undefined,
       signal: expect.any(AbortSignal),
       deadlineUnixMs: expect.any(Number),
+      activation: { deadlineUnixMs: expect.any(Number), stopForegroundHandle: null },
       onDispatch: expect.any(Function),
     });
   });

@@ -162,6 +162,11 @@ export function countWords(text: string): number {
   return trimmed.split(/\s+/).filter(Boolean).length;
 }
 
+export function formatDayUnit(count: number | null | undefined): 'day' | 'days' {
+  if (typeof count !== 'number' || !Number.isFinite(count)) return 'days';
+  return Math.round(Math.max(0, count)) === 1 ? 'day' : 'days';
+}
+
 export function calcWordsPerMinute(wordCount: number, audioDurationSec: number): number {
   if (!Number.isFinite(wordCount) || wordCount <= 0 || !Number.isFinite(audioDurationSec) || audioDurationSec <= 0) return 0;
   const result = wordCount / (audioDurationSec / 60);
