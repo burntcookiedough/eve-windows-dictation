@@ -238,7 +238,7 @@ class CaptureSiteMediaTests(unittest.TestCase):
                 self.assertEqual(img.format, "PNG")
                 self.assertEqual(img.getpixel((0, 0)), (10, 10, 10))
 
-    def test_write_demo_transcript_uses_observed_pill_states_and_paste_sent(self):
+    def test_write_demo_transcript_only_mentions_visible_open_pill_states(self):
         with tempfile.TemporaryDirectory() as tmp:
             txt = Path(tmp) / "eve-demo.txt"
             media.write_demo_transcript(txt, "Spoken sample.", "Observed sample.", "Windows Notepad")
@@ -248,27 +248,35 @@ class CaptureSiteMediaTests(unittest.TestCase):
             self.assertIn("Observed sample.", content)
             self.assertIn("Paste sent", content)
             self.assertIn("Transcribing", content)
+            self.assertNotIn("Starting", content)
             self.assertNotIn("word count", content.lower())
 
             states = [
-                {"phase": "starting", "label": "Starting", "open": "true"},
-                {"phase": "live", "label": "0:00", "open": "true"},
-                {"phase": "live", "label": "0:03", "open": "true"},
-                {"phase": "working", "label": "Transcribing", "open": "true"},
-                {"phase": "done", "label": "Paste sent", "open": "true"},
+                {"phase": "starting", "label": "Starting", "open": "true", "atMs": 1000.0},
+                {"phase": "live", "label": "0:00", "open": "true", "atMs": 1020.0},
+                {"phase": "live", "label": "0:04", "open": "true", "atMs": 5020.0},
+                {"phase": "live", "label": "0:05", "open": "false", "atMs": 5500.0},
+                {"phase": "working", "label": "Transcribing", "open": "true", "atMs": 6000.0},
+                {"phase": "done", "label": "Paste sent", "open": "true", "atMs": 7400.0},
+                {"phase": "idle", "label": "Paste sent", "open": "false", "atMs": 8300.0},
             ]
             media.write_demo_transcript(txt, "Spoken sample.", "Observed sample.", "Windows Notepad", pill_states=states)
             observed = txt.read_text(encoding="utf-8").strip()
-            self.assertIn("Starting", observed)
-            self.assertIn("0:00 to 0:03", observed)
+            self.assertNotIn("Starting", observed)
+            self.assertNotIn("0:05", observed)
             self.assertIn("Transcribing", observed)
             self.assertIn("Paste sent", observed)
 
-            no_starting_states = [s for s in states if s["phase"] != "starting"]
-            media.write_demo_transcript(txt, "Spoken sample.", "Observed sample.", "Windows Notepad", pill_states=no_starting_states)
-            without_starting = txt.read_text(encoding="utf-8").strip()
-            self.assertNotIn("Starting", without_starting)
-            self.assertIn("Paste sent", without_starting)
+            sub_frame_working = [
+                {"phase": "live", "label": "0:00", "open": "true", "atMs": 1000.0},
+                {"phase": "working", "label": "Transcribing", "open": "true", "atMs": 2000.0},
+                {"phase": "done", "label": "Paste sent", "open": "true", "atMs": 2040.0},
+                {"phase": "idle", "label": "Paste sent", "open": "false", "atMs": 2940.0},
+            ]
+            media.write_demo_transcript(txt, "Spoken sample.", "Observed sample.", "Windows Notepad", pill_states=sub_frame_working)
+            without_working = txt.read_text(encoding="utf-8").strip()
+            self.assertNotIn("Transcribing", without_working)
+            self.assertIn("Paste sent", without_working)
 
     def test_crop_overlay_pill_crops_tightly_and_rejects_opaque_or_empty_images(self):
         with tempfile.TemporaryDirectory() as tmp:

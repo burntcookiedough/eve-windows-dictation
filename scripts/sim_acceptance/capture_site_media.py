@@ -225,7 +225,7 @@ OVERLAY_STATE_OBSERVER_JS = """(() => {
     const alert = pill?.dataset.alert || '';
     const last = seen[seen.length - 1];
     if (!last || last.phase !== phase || last.label !== label || last.open !== open) {
-      seen.push({ phase, label, open, alert });
+      seen.push({ phase, label, open, alert, atMs: performance.now() });
     }
   };
   window.evePillStates = seen;
@@ -268,14 +268,22 @@ OVERLAY_DONE_READ_JS = """(() => {
 })()"""
 
 
-def _dedupe_in_order(items: list[str]) -> list[str]:
-    seen: set[str] = set()
-    result: list[str] = []
-    for item in items:
-        if item and item not in seen:
-            seen.add(item)
-            result.append(item)
-    return result
+MIN_VISIBLE_PILL_STATE_MS = 100.0
+
+
+def _visible_pill_states(pill_states: list[dict]) -> list[dict]:
+    """Return only pill states whose label was open long enough to appear in recorded video frames."""
+    visible: list[dict] = []
+    for index, state in enumerate(pill_states):
+        if state.get("open") != "true" or not state.get("label"):
+            continue
+        at_ms = state.get("atMs")
+        if isinstance(at_ms, (int, float)) and index + 1 < len(pill_states):
+            next_at = pill_states[index + 1].get("atMs")
+            if isinstance(next_at, (int, float)) and (next_at - at_ms) < MIN_VISIBLE_PILL_STATE_MS:
+                continue
+        visible.append(state)
+    return visible
 
 
 def write_demo_transcript(
@@ -285,50 +293,35 @@ def write_demo_transcript(
     target_name: str,
     pill_states: list[dict] | None = None,
 ) -> None:
-    """Write a one-paragraph accessible text alternative matching the observed pill states."""
+    """Write a one-paragraph accessible text alternative matching what is visible and heard in the video."""
     if pill_states is None:
-        has_starting = True
-        live_timers: list[str] = []
-        working_label = "Transcribing"
+        working_label: str | None = "Transcribing"
         done_label = "Paste sent"
     else:
-        has_starting = any(
-            s.get("phase") == "starting" and s.get("label") == "Starting" for s in pill_states
-        )
-        live_timers = _dedupe_in_order([
-            str(s["label"]) for s in pill_states
-            if s.get("phase") == "live" and s.get("label")
-        ])
+        visible = _visible_pill_states(pill_states)
         working_labels = [
-            str(s["label"]) for s in pill_states
+            str(s["label"]) for s in visible
             if s.get("phase") == "working" and s.get("label")
         ]
-        working_label = working_labels[-1] if working_labels else "Transcribing"
+        working_label = working_labels[-1] if working_labels else None
         done_labels = [
-            str(s["label"]) for s in pill_states
+            str(s["label"]) for s in visible
             if s.get("phase") == "done" and s.get("label")
         ]
         done_label = done_labels[-1] if done_labels else "Paste sent"
 
-    if len(live_timers) >= 2:
-        timer_phrase = f"a live timer ({live_timers[0]} to {live_timers[-1]})"
-    elif len(live_timers) == 1:
-        timer_phrase = f"a live timer ({live_timers[0]})"
-    else:
-        timer_phrase = "a live timer"
-
-    opening_clause = (
-        f", briefly showing \"Starting\" before switching to {timer_phrase}"
-        if has_starting
-        else f", where it expands with {timer_phrase}"
+    stop_clause = (
+        f"Pressing the hotkey again stops recording, the pill displays \"{working_label}\", "
+        if working_label
+        else "Pressing the hotkey again stops recording, "
     )
 
     paragraph = (
         f"Screen recording of Eve dictating into {target_name}. "
         f"With {target_name} open and focused, pressing the Quick Dictation hotkey opens Eve's "
-        f"translucent pill near the bottom of the screen{opening_clause} and "
+        "translucent pill near the bottom of the screen, where it expands with a live timer and "
         f"voice activity indicator while the phrase \"{spoken_text}\" is spoken. "
-        f"Pressing the hotkey again stops recording, the pill displays \"{working_label}\", "
+        f"{stop_clause}"
         f"and the recognized text (\"{observed_text}\") is pasted once into {target_name} "
         f"while the pill shows a checkmark with \"{done_label}\" before fading out."
     )
