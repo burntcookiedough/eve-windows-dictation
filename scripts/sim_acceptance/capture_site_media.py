@@ -1250,6 +1250,23 @@ def verify_home_streak_text(streak_info: dict | None) -> None:
         raise MediaCaptureError("Home UI unexpectedly contains '1 days'")
 
 
+async def set_app_appearance(main: hosted.Cdp, theme: str) -> None:
+    """Switch Eve's appearance via the Settings UI when mounted, or IPC before Settings mounts."""
+    if theme not in {"light", "dark"}:
+        raise ValueError(f"Unsupported appearance: {theme}")
+    clicked_ui = await main.eval(
+        "(() => {"
+        " const buttons = [...document.querySelectorAll('[aria-label=\"Appearance\"] button')];"
+        f" const target = buttons.find(btn => btn.textContent?.trim() === {json.dumps(theme)});"
+        " if (!target) return false;"
+        " target.click();"
+        " return true;"
+        "})()"
+    )
+    if not clicked_ui:
+        await main.eval(f"window.murmurMain.updateSetting('appearance', {json.dumps(theme)})")
+
+
 async def capture_screenshots(root: Path, install: Path, clip: dict, out_dir: Path) -> dict:
     """Capture Home, Insights, History, Settings, and Hero in light and dark themes at 600x900@2x via CDP."""
     profile = root / "profile" / "Eve"
@@ -1270,7 +1287,7 @@ async def capture_screenshots(root: Path, install: Path, clip: dict, out_dir: Pa
             for theme in ("light", "dark"):
                 expected_bg = "rgb(244, 244, 242)" if theme == "light" else "rgb(11, 11, 11)"
                 expect_light_class = "true" if theme == "light" else "false"
-                await main.eval(f"window.murmurMain.updateSetting('appearance', {json.dumps(theme)})")
+                await set_app_appearance(main, theme)
                 await hosted.poll(
                     lambda expect=expect_light_class, bg=expected_bg: main.eval(
                         "(() => {"

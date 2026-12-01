@@ -309,6 +309,27 @@ class CaptureSiteMediaTests(unittest.TestCase):
         with self.assertRaisesRegex(media.MediaCaptureError, "missing or still loading"):
             media.verify_home_streak_text(None)
 
+    def test_set_app_appearance_prefers_settings_ui_toggle_and_falls_back_to_ipc(self):
+        class FakeMain:
+            def __init__(self, click_result: bool) -> None:
+                self.click_result = click_result
+                self.expressions: list[str] = []
+
+            async def eval(self, expr: str):
+                self.expressions.append(expr)
+                if "querySelectorAll" in expr:
+                    return self.click_result
+                return None
+
+        ui_main = FakeMain(click_result=True)
+        asyncio.run(media.set_app_appearance(ui_main, "dark"))
+        self.assertEqual(len(ui_main.expressions), 1)
+
+        ipc_main = FakeMain(click_result=False)
+        asyncio.run(media.set_app_appearance(ipc_main, "dark"))
+        self.assertEqual(len(ipc_main.expressions), 2)
+        self.assertIn("updateSetting('appearance', \"dark\")", ipc_main.expressions[1])
+
     def test_build_postprocess_command_uses_single_filter_complex_without_vf(self):
         cmd = media.build_postprocess_command(Path("raw.mkv"), Path("tts.wav"), -50, Path("out.mp4"))
         self.assertIn("-filter_complex", cmd)
