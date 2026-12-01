@@ -570,6 +570,82 @@ test('blocks publishing releases and replacing or deleting assets', () => {
   ], /existing draft release/);
 });
 
+test('allows replacing only a release description from a notes file', () => {
+  expectAllowed([
+    'gh release edit v1.2.3 --notes-file notes.md',
+    'gh release edit v0.1.0-beta.1 --notes-file "E:/release notes/beta.md"',
+    'gh release edit v1.2.3-beta.2 -F notes.md',
+    'gh release edit v1.2.3 --notes-file=notes.md',
+  ]);
+  expectBlocked([
+    'gh release edit v1.2.3',
+    'gh release edit v1.2.3 --notes "new text"',
+    'gh release edit v1.2.3 --notes-file notes.md --draft=false',
+    'gh release edit v1.2.3 --notes-file notes.md --prerelease=false',
+    'gh release edit v1.2.3 --notes-file notes.md --latest',
+    'gh release edit v1.2.3 --notes-file notes.md --tag v9.9.9',
+    'gh release edit v1.2.3 --notes-file notes.md --target trunk',
+    'gh release edit v1.2.3 --notes-file notes.md -t "New title"',
+    'gh release edit v1.2.3 --draft=false --notes-file notes.md',
+    'gh release edit v1.2.3 --notes-file -',
+    'gh release edit v1.2.3 --notes-file /dev/stdin',
+    'gh release edit v1.2.3 --notes-file /dev/fd/0',
+    'gh release edit v1.2.3 --notes-file /proc/self/fd/0',
+    'gh release edit v1.2.3 --notes-file CON',
+    'gh release edit v1.2.3 -F conin$',
+    'gh release edit v1.2.3 --notes-file=NUL.txt',
+    'gh release edit v1.2.3 --notes-file /./dev/stdin',
+    'gh release edit v1.2.3 --notes-file //dev/stdin',
+    'gh release edit v1.2.3 --notes-file notes/../../../../dev/stdin',
+    'gh release edit v1.2.3 --notes-file docs/CON',
+    'gh release edit v1.2.3 --notes-file conout$',
+    'gh release edit v1.2.3 --notes-file --draft=false',
+    'gh release edit v1.2.3 --notes-file=',
+    'gh release edit v1.2.3 -Fnotes.md',
+    'gh release edit v1.2.3 --notes-file',
+    'gh release edit refs/tags/v1.2.3 --notes-file notes.md',
+    'gh release edit latest --notes-file notes.md',
+    'gh release edit v1.2.3 --notes-file notes.md --repo someone/else',
+    'gh -R someone/else release edit v1.2.3 --notes-file notes.md',
+    'gh release edit v1.2.3 --notes-file $NOTES',
+    'gh release edit v1.2.3 --notes-file "$NOTES"',
+    'gh release edit v1.2.3 --notes-file $(echo notes.md --draft=false)',
+    'gh release edit v1.2.3 --notes-file @args',
+    'cd ../other; gh release edit v1.2.3 --notes-file notes.md',
+    'cmd /c gh release edit v1.2.3 --notes-file notes.md',
+  ], releaseBlocked);
+  expectBlocked([
+    'GH_REPO=someone/else gh release edit v1.2.3 --notes-file notes.md',
+  ], environmentBlocked);
+  expectBlocked([
+    'git remote set-url origin https://github.com/example/other.git; gh release edit v1.2.3 --notes-file notes.md',
+    'git config remote.origin.url https://github.com/example/other.git && gh release edit v1.2.3 --notes-file notes.md',
+    'gh repo set-default example/other; gh release edit v1.2.3 --notes-file notes.md',
+    'gh repo set-default example/other; gh release create v1.2.3 --draft --verify-tag',
+    'gh repo set-default example/other --view --view=false; gh release edit v1.2.3 --notes-file notes.md',
+    'gh repo set-default --view example/other; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote -v set-url origin https://github.com/example/other.git; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote --verbose add other https://github.com/example/other.git; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --replace-all remote.origin.url https://github.com/example/other.git get; gh release edit v1.2.3 --notes-file notes.md',
+    'git config remote.origin.url https://github.com/example/other.git --get; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --get remote.origin.url --unset; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --local --add remote.origin.url https://github.com/example/other.git list; gh release edit v1.2.3 --notes-file notes.md',
+  ], /after changing Git config, remotes, or the gh default repository/);
+  expectAllowed([
+    'gh repo set-default --view; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote -v; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote -v show origin; gh release edit v1.2.3 --notes-file notes.md',
+    'git remote get-url origin; gh release edit v1.2.3 --notes-file notes.md',
+    'gh repo set-default -v; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --get remote.origin.url; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --local --get-all remote.origin.url; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --file .git/config --list; gh release edit v1.2.3 --notes-file notes.md',
+    'git config get remote.origin.url; gh release edit v1.2.3 --notes-file notes.md',
+    'gh release edit v1.2.3 --notes-file docs/dev-notes.md',
+  ]);
+});
+
 test('blocks GitHub API release mutations and aliases', () => {
   expectBlocked([
     'gh api -X PATCH repos/o/r/releases/1 -F draft=false',

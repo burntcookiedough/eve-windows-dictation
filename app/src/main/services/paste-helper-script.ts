@@ -2,7 +2,19 @@ export const PasteAbortCode = {
   ClipboardChanged: 20,
   ForegroundChanged: 21,
   Expired: 22,
+  // The keydown window runs at a higher integrity level than Eve, for example
+  // an app run as administrator. Windows would drop the keys (UIPI).
+  TargetElevated: 23,
+  // SendInput inserted no keys, for example because a secure desktop took over.
+  InputBlocked: 24,
+  // The keydown window's integrity level could not be read (SYSTEM, protected
+  // or another user's process), so Eve cannot tell whether the keys would land.
+  TargetUnverified: 25,
 } as const;
+
+// Comment-only C# lines are dropped before launch. The persistent helpers start
+// with -EncodedCommand, which must fit Windows' 32,767-character command line.
+const CSHARP_COMMENT_LINES = /^[ \t]*\/\/.*\n/gm;
 
 // Both launch paths use the same native window checks and SendInput sequence.
 const ADD_NATIVE_PASTE_TYPE = `
@@ -64,6 +76,20 @@ public class NativePaste {
   public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")]
   public static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern int CountClipboardFormats();
+  [DllImport("kernel32.dll")]
+  public static extern void SetLastError(uint errorCode);
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("kernel32.dll")]
+  public static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
+  [DllImport("advapi32.dll")]
+  public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")]
+  public static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returnLength);
+  [DllImport("kernel32.dll")]
+  public static extern bool CloseHandle(IntPtr handle);
 
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -72,6 +98,69 @@ public class NativePaste {
   public const int SW_RESTORE = 9;
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
+  private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+  private const uint TOKEN_QUERY = 0x0008;
+  private const int TOKEN_INTEGRITY_LEVEL = 25;
+
+  // The process's mandatory integrity RID (0x2000 medium, 0x3000 high), or -1
+  // when it cannot be read.
+  private static long ProcessIntegrity(uint processId) {
+    IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+    if (process == IntPtr.Zero) return -1;
+    IntPtr token = IntPtr.Zero;
+    IntPtr label = IntPtr.Zero;
+    try {
+      if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return -1;
+      int length;
+      GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, IntPtr.Zero, 0, out length);
+      if (length <= 0) return -1;
+      label = Marshal.AllocHGlobal(length);
+      if (!GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, label, length, out length)) return -1;
+      // TOKEN_MANDATORY_LABEL starts with the label SID. Its last subauthority
+      // is the integrity RID.
+      IntPtr sid = Marshal.ReadIntPtr(label);
+      int count = Marshal.ReadByte(sid, 1);
+      if (count < 1) return -1;
+      return (uint)Marshal.ReadInt32(sid, 8 + 4 * (count - 1));
+    } finally {
+      if (label != IntPtr.Zero) Marshal.FreeHGlobal(label);
+      if (token != IntPtr.Zero) CloseHandle(token);
+      CloseHandle(process);
+    }
+  }
+
+  // Windows drops input sent to a window of a higher integrity level (UIPI),
+  // and the send can still report success. A level that cannot be read is
+  // refused as well, so Eve never sends keys it cannot account for. UIAccess
+  // processes run at a raised RID, which this comparison already covers.
+  // Returns 0 when the keys can land, otherwise the abort code.
+  private static int InputRefusal(IntPtr target) {
+    uint processId;
+    GetWindowThreadProcessId(target, out processId);
+    if (processId == 0) return ${PasteAbortCode.TargetUnverified};
+    long own = ProcessIntegrity((uint)System.Diagnostics.Process.GetCurrentProcess().Id);
+    long theirs = ProcessIntegrity(processId);
+    if (own < 0 || theirs < 0) return ${PasteAbortCode.TargetUnverified};
+    return theirs <= own ? 0 : ${PasteAbortCode.TargetElevated};
+  }
+
+  private static int LastWin32Error() { return Marshal.GetLastWin32Error(); }
+
+  // The number of clipboard formats, read without opening the clipboard, or
+  // -1 when Windows reports a failure rather than an empty clipboard.
+  public static int CountFormats() {
+    SetLastError(0);
+    int count = CountClipboardFormats();
+    return count == 0 && LastWin32Error() != 0 ? -1 : count;
+  }
+
+  // Bring the keydown window back only soon after the final, and only while
+  // the window that was foreground at stop still is: once the user has moved
+  // on, activating it would steal their focus.
+  private static bool MayActivate(long activationDeadlineUnixMs, long stopForegroundHandle) {
+    return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < activationDeadlineUnixMs
+      && stopForegroundHandle != 0 && GetForegroundWindow() == new IntPtr(stopForegroundHandle);
+  }
 
   private static bool WaitForForeground(IntPtr target) {
     int waitedMs = 0;
@@ -82,10 +171,17 @@ public class NativePaste {
     return GetForegroundWindow() == target;
   }
 
-  public static int Paste(long targetWindowHandle, uint expectedClipboardSequence, long deadlineUnixMs) {
+  public static int Paste(long targetWindowHandle, uint expectedClipboardSequence, long deadlineUnixMs,
+      long activationDeadlineUnixMs, long stopForegroundHandle) {
     if (targetWindowHandle != 0) {
       IntPtr target = new IntPtr(targetWindowHandle);
       if (IsWindow(target)) {
+        // Checked before any activation: a window Eve cannot type into is
+        // never brought forward.
+        int refusal = InputRefusal(target);
+        if (refusal != 0) {
+          return refusal;
+        }
         // The overlay is non-focusable, so the original editor normally remains
         // foreground. Do not reactivate an already-active top-level window: some
         // Chromium editors lose their focused child control when that happens.
@@ -93,9 +189,17 @@ public class NativePaste {
           if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
             return ${PasteAbortCode.ClipboardChanged};
           }
+          if (!MayActivate(activationDeadlineUnixMs, stopForegroundHandle)) {
+            return ${PasteAbortCode.ForegroundChanged};
+          }
           if (IsIconic(target)) {
             ShowWindow(target, SW_RESTORE);
             System.Threading.Thread.Sleep(80);
+            // The user can move on during the restore. SW_RESTORE may already
+            // have brought the target forward, which needs no new activation.
+            if (GetForegroundWindow() != target && !MayActivate(activationDeadlineUnixMs, stopForegroundHandle)) {
+              return ${PasteAbortCode.ForegroundChanged};
+            }
           }
           bool activationRequested = SetForegroundWindow(target);
           if (!activationRequested && GetForegroundWindow() != target) {
@@ -126,6 +230,11 @@ public class NativePaste {
       return ${PasteAbortCode.Expired};
     }
     uint sent = SendInput((uint)inputs.Length, inputs, inputSize);
+    // No key was inserted, so nothing was pasted. A partial batch stays an
+    // error, because some keys may have reached the window.
+    if (sent == 0) {
+      return ${PasteAbortCode.InputBlocked};
+    }
     if (sent != inputs.Length) {
       throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
@@ -133,20 +242,22 @@ public class NativePaste {
   }
 }
 "@
-`.trim();
+`.trim().replace(CSHARP_COMMENT_LINES, '');
 
 export function buildSendInputScriptContent(): string {
   return `
 param(
   [Parameter(Mandatory=$true)][long]$TargetWindowHandle,
   [Parameter(Mandatory=$true)][uint32]$ClipboardSequence,
-  [Parameter(Mandatory=$true)][long]$DeadlineUnixMs
+  [Parameter(Mandatory=$true)][long]$DeadlineUnixMs,
+  [Parameter(Mandatory=$true)][long]$ActivationDeadlineUnixMs,
+  [Parameter(Mandatory=$true)][long]$StopForegroundHandle
 )
 
 $ErrorActionPreference = 'Stop'
 ${ADD_NATIVE_PASTE_TYPE}
 if ($TargetWindowHandle -le 0) { throw 'Invalid paste target window handle.' }
-exit ([NativePaste]::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs))
+exit ([NativePaste]::Paste($TargetWindowHandle, $ClipboardSequence, $DeadlineUnixMs, $ActivationDeadlineUnixMs, $StopForegroundHandle))
 `.trimStart();
 }
 
@@ -162,6 +273,12 @@ ${ADD_NATIVE_PASTE_TYPE}
   exit 1
 }
 
+# Run the sequence reply path once before Ready so the first request is warm.
+try {
+  $warm = ConvertFrom-Json -InputObject '{"id":0,"type":"sequence"}'
+  $null = ConvertTo-Json -InputObject @{ id = [long]$warm.id; type = $warm.type; sequence = [NativePaste]::GetClipboardSequenceNumber() } -Compress
+} catch {}
+
 $prepared = @{}
 while ($null -ne ($line = [Console]::ReadLine())) {
   $request = ConvertFrom-Json -InputObject $line
@@ -176,10 +293,16 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     'sequence' {
       $reply.sequence = [NativePaste]::GetClipboardSequenceNumber()
     }
+    'formats' {
+      $reply.formats = [NativePaste]::CountFormats()
+    }
     'paste' {
       $target = [long]$request.targetWindowHandle
       if ($target -le 0) { throw 'Invalid paste target window handle.' }
-      $prepared[$id] = @{ target = $target; sequence = [uint32]$request.clipboardSequence; deadline = [long]$request.deadlineUnixMs }
+      $prepared[$id] = @{
+        target = $target; sequence = [uint32]$request.clipboardSequence; deadline = [long]$request.deadlineUnixMs
+        activationDeadline = [long]$request.activationDeadlineUnixMs; stopForeground = [long]$request.stopForegroundHandle
+      }
       $reply.type = 'prepared'
     }
     'commit' {
@@ -187,7 +310,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
       $paste = $prepared[$id]
       $prepared.Remove($id)
       try {
-        $code = [NativePaste]::Paste($paste.target, $paste.sequence, $paste.deadline)
+        $code = [NativePaste]::Paste($paste.target, $paste.sequence, $paste.deadline, $paste.activationDeadline, $paste.stopForeground)
         if ($code -eq 0) {
           $reply.type = 'pasted'
         } else {
@@ -280,6 +403,10 @@ public static class ForegroundTracker {
   private static int syncObjectId;
   private static int syncChildId;
   private static bool syncCompleted;
+
+  // The window that is foreground now. Eve samples it at stop, so a late paste
+  // can tell whether the user has moved on. It never selects a paste target.
+  public static long Current() { return GetForegroundWindow().ToInt64(); }
 
   // Read-only views for diagnostics and the native ordering tests.
   public static long TrackerWindow { get { lock (Gate) { return trackerWindow.ToInt64(); } } }
@@ -407,7 +534,7 @@ public static class ForegroundTracker {
   }
 }
 "@
-`.trim();
+`.trim().replace(CSHARP_COMMENT_LINES, '');
 
 export function buildForegroundSnapshotScript(): string {
   return `
@@ -433,11 +560,12 @@ try {
   exit 1
 }
 
-while ($null -ne ($line = [Console]::ReadLine())) {
+function Get-SnapshotReply($line) {
   $request = ConvertFrom-Json -InputObject $line
   $reply = @{ id = [long]$request.id; type = $request.type }
   switch ($request.type) {
     'ready' {}
+    'current' { $reply.handle = [ForegroundTracker]::Current() }
     'foreground' {
       $remaining = [long]$request.deadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
       if ($remaining -le 0) {
@@ -456,7 +584,18 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     }
     default { throw 'Unknown foreground snapshot request.' }
   }
-  [Console]::WriteLine((ConvertTo-Json -InputObject $reply -Compress))
+  ConvertTo-Json -InputObject $reply -Compress
+}
+
+# Run one capture through the request path before Ready so the first hotkey is
+# warm. Tick 0 names no recent keydown, and the reply is discarded either way.
+try {
+  $deadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 250
+  $null = Get-SnapshotReply ('{"id":0,"type":"foreground","keydownTick":0,"deadlineUnixMs":' + $deadline + '}')
+} catch {}
+
+while ($null -ne ($line = [Console]::ReadLine())) {
+  [Console]::WriteLine((Get-SnapshotReply $line))
 }
 `.trim();
 }
