@@ -127,7 +127,7 @@ mode, speaker, duration, and edge strata.
 
 Use monotonic durations within one process or external observer, with exact
 start/end boundaries and clock domains. Never subtract cross-process timestamps.
-First partial starts at capture start; stop-to-final starts at observer stop and
+First partial starts at capture start (null on successful final-only user dictations; Lab and incomplete recovery only); stop-to-final starts at observer stop and
 ends at final receipt by that observer. Final-to-History ends when save returns;
 clipboard completion ends when write returns; actual insertion ends when the
 isolated editor observes expected test text. DOM commit differs from paint;

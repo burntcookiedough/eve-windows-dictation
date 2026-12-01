@@ -8,7 +8,7 @@ Status: packaging controls and historical candidate measurements. This plan gove
 
 The default `nsis-web` artifact must contain a self-contained Windows Python runtime, Faster-Whisper, and CTranslate2, but no PyTorch package or bulk CUDA DLL closure. The exact pinned CTranslate2 cuDNN dispatcher is the retained exception, verified by hash as described in the candidate evidence below. Quick and Long dictation, history, hotkeys, local processing, settings, and frozen Eve/Murmur compatibility surfaces remain supported. NVIDIA acceleration is an explicit optional download bound to the app and CTranslate2 build, installed only after exact integrity validation and legal review. Model weights remain a separate download using existing cache behavior.
 
-Retain AppUserModelID `io.github.burntcookiedough.eve`, NSIS GUID `0204d005-75b3-5b31-b1f6-ef2831e2b204`, `nsis-web`, Eve and preserved Murmur profiles, internal `murmur` protocol/environment names, install chain, and release identities. Do not inspect or change personal audio, transcripts, settings, caches, clipboard, credentials, or legacy profile contents. Use synthetic QA profiles and clean test caches only.
+Retain AppUserModelID `io.github.burntcookiedough.eve`, NSIS GUID `0204d005-75b3-5b31-b1f6-ef2831e2b204`, `nsis-web`, Eve and preserved Murmur profiles, internal `murmur` package/environment names, install chain, and release identities (per [AGENTS.md](../../AGENTS.md), the internal app↔server protocol may change without backward compatibility until external users exist). Do not inspect or change personal audio, transcripts, settings, caches, clipboard, credentials, or legacy profile contents. Use synthetic QA profiles and clean test caches only.
 
 ## Retained release gates
 
