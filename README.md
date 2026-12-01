@@ -29,7 +29,7 @@
 <br>
 
 <p align="center">
-  <img src="site/assets/screens/eve-hero.png" alt="Three Eve windows in light theme with demo data: Insights, Home, and History" width="100%">
+  <img src="site/assets/screens/eve-hero.png" alt="Three Eve windows in dark theme with demo data: Insights, Home, and History" width="100%">
 </p>
 
 <br>
@@ -54,7 +54,7 @@ It stays out of the way. A translucent dot appears at the bottom of the screen, 
 into a small timer pill while you talk, and disappears when the text is pasted.
 
 <p align="center">
-  <img src="site/assets/screens/eve-overlay.png" alt="Eve's compact dictation pill while speaking, in silence, while transcribing, and when done" width="100%">
+  <img src="site/assets/screens/eve-overlay.png" alt="Eve's compact dictation pill showing a check mark and the words Paste sent" width="254">
 </p>
 
 ## A quick tour
@@ -62,21 +62,21 @@ into a small timer pill while you talk, and disappears when the text is pasted.
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="site/assets/screens/eve-home.png" alt="Home">
+      <img src="site/assets/screens/eve-home.png" alt="Eve Home window in dark theme with demo data: 53 words today, time spoken, pace, a one-day streak, five weeks of activity, and the last dictation">
       <p><strong>Home</strong><br>Today's words, speaking pace, your streak, and the last thing you said, all in one place.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="site/assets/screens/eve-insights.png" alt="Insights">
+      <img src="site/assets/screens/eve-insights.png" alt="Eve Insights window in dark theme with demo data: words dictated over 30 days, time spoken, dictations, pace, average length, confidence, active days, and a year of activity">
       <p><strong>Insights</strong><br>Words over time, time saved compared with typing, and a year of activity. Calculated locally from your History.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="site/assets/screens/eve-history.png" alt="Eve History window in light theme with demo data: five dictations from today, search, all, quick, and long filters, and keep forever, export, and select actions">
+      <img src="site/assets/screens/eve-history.png" alt="Eve History window in dark theme with demo data: five dictations from today, search, all, quick, and long filters, and keep forever, export, and select actions">
       <p><strong>History</strong><br>Your saved dictations, searchable and filterable by quick or long, date, length, and confidence. Copy, delete, or export to JSON or CSV.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="site/assets/screens/eve-settings.png" alt="Eve Settings window in light theme: hold or toggle shortcuts, microphone, text options with final period on, delivery set to paste and keep my clipboard, four Vocabulary terms, the Small speech model, and optional GPU support">
+      <img src="site/assets/screens/eve-settings.png" alt="Eve Settings window in dark theme: hold or toggle shortcuts, microphone, text options with final period on, delivery set to paste and keep my clipboard, four Vocabulary terms, the Small speech model, and optional GPU support">
       <p><strong>Settings</strong><br>Hotkeys, microphone, text options, delivery, Vocabulary, and speech model.</p>
     </td>
   </tr>
@@ -167,5 +167,4 @@ Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.
 
 Released under the [MIT License](LICENSE).
 
-<p align="center"><sub>The screenshots use demo data, not real dictations. The pill image is from an
-earlier build: it still shows a word count when done.</sub></p>
+<p align="center"><sub>The screenshots use demo data, not real dictations.</sub></p>
