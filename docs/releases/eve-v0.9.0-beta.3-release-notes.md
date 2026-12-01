@@ -5,17 +5,19 @@
 ## Changes since v0.9.0-beta.2
 
 - **More reliable pasting:**
-  - The paste helper warms up during startup and uses longer, realistic
-    timeouts so busy CPUs no longer trigger false "not pasted" failures. A late
-    reply to a read-only clipboard or window query no longer kills the helper.
+  - The paste helper warms up during startup and uses longer timeouts,
+    measured under full CPU load, to reduce false "not pasted" failures on a
+    busy computer. A late reply to a read-only clipboard or window query no
+    longer kills the helper.
   - Eve reports accurate delivery status and will not steal focus back to an
     earlier window after the short post-dictation window expires or once you
     switch to a different window.
   - The first dictation in a fresh Windows session now pastes before anything
     else has been copied to the clipboard. Eve also retries brief clipboard
-    locks, handles CRLF line-ending differences when restoring the clipboard,
-    and falls back to copying instead of dropping keystrokes when the active
-    window runs as administrator.
+    locks and tolerates CRLF line-ending changes when it checks its own
+    clipboard write. Windows blocks pasting into a window that runs as
+    administrator; Eve now detects this and says so instead of reporting a
+    paste.
 - **Opt-in History retention:** History keeps entries forever by default. You
   can optionally choose a 90-day, 30-day, or 7-day retention limit in History
   with a dry-run preview and confirmation before anything is deleted. If
@@ -26,12 +28,12 @@
   page, without downloading or installing anything automatically. You can
   dismiss a notice or turn off update checks in Settings.
 - **Simplified Settings and History:** Replaced cleanup modes with independent
-  Output toggles (`final period`, `line breaks`, `space`) and unified delivery
+  Text toggles (`final period`, `line breaks`, `space`) and unified delivery
   into a single choice (`Paste and keep my clipboard` by default, `Paste and
   leave text on clipboard`, `Copy only`, or `Don't copy (History only)`).
-  Removed redundant and unused toggles, capped primary Settings to 12 controls
-  with engine internals moved under Troubleshooting, and moved advanced History
-  filters behind **More**.
+  Removed the Auto-start server toggle and the raw Whisper model selector,
+  capped primary Settings at 12 controls with engine internals moved under
+  Troubleshooting, and removed the Edited filter from History.
 - **Launch splash shown once:** The launch animation now plays only on first
   launch, honors Windows reduced-motion preferences, and can still be replayed
   from Settings.
