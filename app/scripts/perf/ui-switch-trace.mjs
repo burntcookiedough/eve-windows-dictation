@@ -34,6 +34,8 @@ const deepHistory = flag('deep-history');
 const injectCss = option('inject-css', '');
 const onlyIdle = flag('idle-only');
 const traceOut = option('trace-out', '');
+// Writes a V8 CPU profile of the first switch to this path (.cpuprofile).
+const profileOut = option('profile-out', '');
 const outDir = resolve(option('out-dir', join(tmpdir(), 'eve-ui-perf-build')));
 const chromePath = option('chrome', [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -143,8 +145,18 @@ try {
     }
     const before = metricsMap((await cdp.send('Performance.getMetrics')).metrics);
     await evaluate(cdp, `window.__evePerf.begin(${JSON.stringify(step.view)})`);
+    const profiling = profileOut && switches.length === 0;
+    if (profiling) {
+      await cdp.send('Profiler.enable');
+      await cdp.send('Profiler.setSamplingInterval', { interval: 100 });
+      await cdp.send('Profiler.start');
+    }
     if (step.round !== 'idle') await clickView(cdp, step.view);
     await delay(1400);
+    if (profiling) {
+      const { profile } = await cdp.send('Profiler.stop');
+      writeFileSync(resolve(profileOut), JSON.stringify(profile));
+    }
     const page = await evaluate(cdp, 'window.__evePerf.end()');
     const after = metricsMap((await cdp.send('Performance.getMetrics')).metrics);
     switches.push({
