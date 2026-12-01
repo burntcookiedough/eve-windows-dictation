@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import type { ChildProcessByStdio } from 'child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { createLogger } from '../lib/logger.js';
@@ -27,10 +27,12 @@ export function resolvePasteHelperPath(): string {
     const packaged = join(process.resourcesPath, 'paste-helper.exe');
     if (existsSync(packaged)) return packaged;
   }
-  const relative = import.meta.url.includes('/src/') || import.meta.url.includes('\\src\\')
-    ? '../../../resources/generated/paste-helper.exe'
-    : '../../resources/generated/paste-helper.exe';
-  return fileURLToPath(new URL(relative, import.meta.url));
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  // Unbundled tests run from <app>/src/main/services; bundled dev/prod main runs from <app>/dist/main.
+  const appRoot = basename(moduleDir) === 'services'
+    ? resolve(moduleDir, '..', '..', '..')
+    : resolve(moduleDir, '..', '..');
+  return join(appRoot, 'resources', 'generated', 'paste-helper.exe');
 }
 
 // Warm captures take about 2 ms and cold ones 44 ms at p99 under full CPU load.
@@ -481,7 +483,12 @@ export class PersistentPasteHelper {
     let stderr = '';
     if (channel === 'paste') this.pasteGeneration++;
     this.connections[channel] = connection;
-    child.on('error', () => this.disconnect(connection, 'Paste helper process failed'));
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'EPERM') {
+        log.error('Paste helper executable unavailable', { channel, code: error.code });
+      }
+      this.disconnect(connection, 'Paste helper process failed');
+    });
     child.on('close', exitCode => {
       this.disconnect(connection, 'Paste helper exited');
       if (connection.startupFailed) {

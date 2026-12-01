@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPasteHelper, PASTE_HELPER_SOURCE } from '../scripts/build-main.js';
+import { buildPasteHelper, PASTE_HELPER_SOURCE } from '../scripts/paste-helper-build.js';
 
 // These tests compile the shipped C# with csc.exe. They install at most a
 // passive foreground hook and never change focus, send input or touch the clipboard.

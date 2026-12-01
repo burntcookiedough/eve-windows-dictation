@@ -3216,6 +3216,35 @@ describe('resolvePasteHelperPath', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('logs loudly when paste-helper.exe is missing (ENOENT) on persistent or one-shot launch', async () => {
+    const writes = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const helper = new PersistentPasteHelper();
+    try {
+      spawn.mockImplementation(() => {
+        const child = new FakePasteHelper(() => {});
+        queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })));
+        return child;
+      });
+      await expect(helper.warmUp()).rejects.toThrow();
+
+      execFile.mockImplementationOnce((_command, _args, _options, callback) => {
+        callback?.(Object.assign(new Error('execFile ENOENT'), { code: 'ENOENT' }));
+        return { kill: mock(() => {}) };
+      });
+      await expect(simulatePaste(12345, clipboardSequence)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const logOutput = writes.mock.calls.map(([line]) => String(line)).join('');
+      expect(logOutput).toContain('Paste helper executable unavailable');
+      expect(logOutput).toContain('code="ENOENT"');
+      expect(logOutput).toContain('Paste helper executable unavailable for fallback paste');
+    } finally {
+      helper.shutdown();
+      spawn.mockImplementation(() => { throw new Error('Simulated paste helper unavailable'); });
+      execFile.mockImplementation(execFileStub);
+      writes.mockRestore();
+    }
+  });
 });
 
 describe('busy, empty and admin clipboards (#258, #263)', () => {

@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { buildPasteHelper, PASTE_HELPER_SOURCE } from '../scripts/build-main.js';
+import { join, resolve } from 'node:path';
+import { buildPasteHelper, CSC_COMPILE_FLAGS, PASTE_HELPER_SOURCE } from '../scripts/paste-helper-build.js';
 import { PasteAbortCode } from '../src/main/services/paste-helper.js';
 
 // Simulated Win32 state. No clipboard, process or keystroke reaches Windows.
@@ -239,6 +239,99 @@ test.skipIf(process.platform !== 'win32')('electron-builder packages paste-helpe
   expect(existsSync(helperMatcher!.from)).toBe(true);
   const appFilter = appMatcher!.createFilter();
   expect(appFilter(shippedExe, { isFile: () => true, isDirectory: () => false })).toBe(false);
+});
+
+test.skipIf(process.platform !== 'win32')('bundled dist/main resolves paste-helper.exe under a \\src\\ clone for persistent and one-shot paths', async () => {
+  const esbuild = await import('esbuild');
+  const appRoot = resolve(import.meta.dir, '..');
+  const cloneAppRoot = join(tempDir, 'src', 'eve-clone', 'app');
+  const generatedDir = join(cloneAppRoot, 'resources', 'generated');
+  const distMainDir = join(cloneAppRoot, 'dist', 'main');
+  mkdirSync(generatedDir, { recursive: true });
+  mkdirSync(distMainDir, { recursive: true });
+  const expectedExe = join(generatedDir, 'paste-helper.exe');
+  copyFileSync(shippedExe, expectedExe);
+
+  const bundleOut = join(distMainDir, 'index.js');
+  const entry = `
+    import { PersistentPasteHelper, PasteHelperUnavailableError, pasteHelper, resolvePasteHelperPath } from ${JSON.stringify(join(appRoot, 'src/main/services/paste-helper.ts'))};
+    import { simulatePaste } from ${JSON.stringify(join(appRoot, 'src/main/services/clipboard.ts'))};
+
+    const resolved = resolvePasteHelperPath();
+    if (resolved !== ${JSON.stringify(expectedExe)}) {
+      throw new Error('Unexpected helper path: ' + resolved);
+    }
+
+    const persistent = new PersistentPasteHelper();
+    try {
+      await persistent.warmUp();
+      if (persistent.readiness() !== 'ready') throw new Error('Expected persistent helper ready');
+    } finally {
+      persistent.shutdown();
+    }
+
+    pasteHelper.paste = async () => { throw new PasteHelperUnavailableError('force fallback', true); };
+    let abortedCode = null;
+    try {
+      // HWND 1 (HWND_BOTTOM) is never a real window, so IsWindow fails safely without sending input.
+      await simulatePaste(1, 77, undefined, async dispatch => dispatch(), new AbortController().signal, Date.now() + 5000);
+    } catch (error) {
+      abortedCode = error?.code ?? null;
+    }
+    if (abortedCode !== 21) {
+      throw new Error('Expected ForegroundChanged abort code 21 from one-shot fallback, got ' + abortedCode);
+    }
+  `;
+
+  await esbuild.build({
+    stdin: { contents: entry, resolveDir: appRoot, loader: 'ts' },
+    bundle: true,
+    platform: 'node',
+    target: 'node20',
+    format: 'esm',
+    outfile: bundleOut,
+    plugins: [{
+      name: 'mock-electron',
+      setup(build) {
+        build.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock-electron' }));
+        build.onLoad({ filter: /.*/, namespace: 'mock-electron' }, () => ({
+          contents: 'export const app = {}; export const clipboard = {}; export class ClipboardItem {}',
+          loader: 'js',
+        }));
+      },
+    }],
+  });
+
+  const run = Bun.spawnSync([process.execPath, bundleOut], { windowsHide: true });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+});
+
+test.skipIf(process.platform !== 'win32')('build-main runs and builds outputs when invoked through a directory junction', () => {
+  const appRoot = resolve(import.meta.dir, '..');
+  const junctionRoot = join(tempDir, 'app-junction');
+  symlinkSync(appRoot, junctionRoot, 'junction');
+  const result = Bun.spawnSync(['node', join(junctionRoot, 'scripts', 'build-main.js')], {
+    cwd: junctionRoot,
+    windowsHide: true,
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stderr.toString()).toContain('dist\\main\\index.js');
+  expect(existsSync(join(appRoot, 'dist', 'main', 'index.js'))).toBe(true);
+  expect(existsSync(shippedExe)).toBe(true);
+});
+
+test.skipIf(process.platform !== 'win32')('buildPasteHelper rebuilds when csc flags change', async () => {
+  const cachedExe = join(tempDir, 'cached-paste-helper.exe');
+  buildPasteHelper({ outputPath: cachedExe });
+  const firstMtime = statSync(cachedExe).mtimeMs;
+
+  await Bun.sleep(25);
+  buildPasteHelper({ outputPath: cachedExe });
+  expect(statSync(cachedExe).mtimeMs).toBe(firstMtime);
+
+  await Bun.sleep(25);
+  buildPasteHelper({ outputPath: cachedExe, flags: [...CSC_COMPILE_FLAGS, '/define:EVE_CACHE_KEY_TEST'] });
+  expect(statSync(cachedExe).mtimeMs).toBeGreaterThan(firstMtime);
 });
 
 test.skipIf(process.platform !== 'win32')('native paste treats a vanished target as a foreground refusal before input', () => {

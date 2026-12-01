@@ -323,8 +323,13 @@ async function runOneShotPaste(args: string[], signal: AbortSignal, perfTraceId?
     }, (error) => {
       if (perfTraceId) perfTraceManager.mark(perfTraceId, 'pasteHelperResponseAt');
       if (isPasteAbortCode(error?.code)) reject(new NativePasteAbortedError(error.code));
-      else if (error) reject(error);
-      else resolve();
+      else if (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') {
+          log.error('Paste helper executable unavailable for fallback paste', { code });
+        }
+        reject(error);
+      } else resolve();
     });
   });
 }

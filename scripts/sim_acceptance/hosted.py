@@ -70,7 +70,7 @@ HELPER_STARTUP_LOG = re.compile(
     r'|Could not write paste helper request|Paste operation cancelled)"'
     rf'|WARN  \[PasteHelper\] Paste helper startup diagnostics {HELPER_CHANNEL_FIELD} '
     r'exitCode=(?:null|-?[0-9]{1,10}) diagnostic="'
-    r'(?:add_type_failed|tracker_start_timeout|tracker_start_failed|other_stderr|no_stderr)")'
+    r'(?:tracker_start_timeout|tracker_start_failed|other_stderr|no_stderr)")'
 )
 # Match the app trace allowlist before copying a reason into public evidence.
 PASTE_PRE_DISPATCH_REASONS = {
