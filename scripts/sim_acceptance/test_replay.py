@@ -52,7 +52,8 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
     async def test_candidate_stamp_requires_a_live_launched_child(self):
         for scenario in ("completed", "foreign PID", "child exit"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
+                # Resolve so 8.3 short TEMP paths (RUNNER~1 on hosted runners) match replay's resolved paths.
+                root = Path(temp).resolve()
                 args = SimpleNamespace(source=root / "candidate", pid_file=None, manifest=root / "manifest.json",
                                        output=root / "evidence.json", entity_audit=root / "audit.json")
                 app = args.source / "app"

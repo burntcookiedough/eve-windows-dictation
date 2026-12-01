@@ -11,9 +11,9 @@ four-job matrix. Same-repository pull requests targeting trunk run the smoke
 when this workflow or its harness changes. Apply the sim-full label once the
 smoke passes to run the full matrix. Keep the lane off the required checks.
 
-Pull request runs download the published `v0.9.0-beta.2` assets. They verify
-commit `c7436adebeb46ce45d003f767cc57e2fd581e62f`, manifest SHA-256
-`7d5c59b3b78f093963ca1ce55a9d248b7a907ca36bd2bd777ca321001d10c8c5`, and
+Pull request runs download the published `v0.9.0-beta.3` assets. They verify
+commit `23f123f7a2823e07e409013cdaa2312ec5e8c25b`, manifest SHA-256
+`4acb96288432d01e7d601085e1dbccb8872b932659552e63855b83c73cd6d450`, and
 each release asset before installation. The verified payload archive supplies
 the manifest used to check installed files. All candidates must report settled
 paste readiness and insert on the first attempt in both smoke and full runs.
@@ -127,7 +127,7 @@ Clear `MURMUR_GPU_RUNTIME_DIR` and `MURMUR_GPU_PACK_ID` in that shell.
 ## Offline scoring
 
 Use `score.py --output <report.md> <cpu/gpu evidence files>` to
-render the frozen gate table for published `v0.9.0-beta.2` evidence. Use
+render the frozen gate table for published `v0.9.0-beta.3` evidence. Use
 `--published-candidate <tag> <commit> <manifest-sha256>` to score a different
 published release. For a retained candidate, pass the same four pins you
 supplied to the hosted dispatch. Every evidence file must match the full tuple.
