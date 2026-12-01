@@ -131,10 +131,7 @@ jobs:
           path: |
             ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/Eve.Web.Setup.${{ env.CANDIDATE_VERSION }}.exe
             ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/murmur-${{ env.CANDIDATE_VERSION }}-x64.nsis.7z
-            ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/latest.yml
-            ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/THIRD_PARTY_NOTICES.txt
             ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/SHA256SUMS.txt
-            ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/SHA512SUMS.txt
             ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/eve-v${{ env.CANDIDATE_VERSION }}-artifact-manifest.json
             ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/qa/candidate-payload-manifest.json
             ${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/qa/candidate-provenance.json

@@ -1,6 +1,5 @@
 """Static guards for the no-rebuild Gate 6C release promotion path."""
 
-import base64
 import hashlib
 import json
 import os
@@ -27,52 +26,25 @@ def _signed_wrapper_fixture() -> bytes:
     return Path(where_exe).read_bytes()
 
 
-def _latest_yml(*, release_date_after_packages: bool = False) -> str:
-    wrapper = _signed_wrapper_fixture()
-    payload = b"payload fixture"
-    wrapper_sha512 = base64.b64encode(hashlib.sha512(wrapper).digest()).decode()
-    payload_sha512 = base64.b64encode(hashlib.sha512(payload).digest()).decode()
-    release_date = "releaseDate: '2026-07-29T18:45:18.746Z'\n"
-    packages = (
-        "packages:\n"
-        "  x64:\n"
-        f"    size: {len(payload)}\n"
-        f"    sha512: {payload_sha512}\n"
-        "    blockMapSize: 123\n"
-        "    path: murmur-1.2.3-x64.nsis.7z\n"
-        "    file: murmur-1.2.3-x64.nsis.7z\n"
-    )
-    top = (
-        "version: 1.2.3\n"
-        "files:\n"
-        "  - url: Eve.Web.Setup.1.2.3.exe\n"
-        f"    sha512: {wrapper_sha512}\n"
-        "path: Eve.Web.Setup.1.2.3.exe\n"
-        f"sha512: {wrapper_sha512}\n"
-    )
-    if release_date_after_packages:
-        return top + packages + release_date
-    return top + release_date + packages
-
-
-def _write_release_fixture(directory: Path, latest: str) -> str:
-    files = {
+def _write_release_fixture(
+    directory: Path, *, include_manifest: bool = True
+) -> tuple[str, str]:
+    binary_files = {
         "Eve.Web.Setup.1.2.3.exe": _signed_wrapper_fixture(),
         "murmur-1.2.3-x64.nsis.7z": b"payload fixture",
-        "latest.yml": latest.encode(),
-        "THIRD_PARTY_NOTICES.txt": b"Generated from the exact pre-package closure\n",
     }
-    for name, content in files.items():
+    for name, content in binary_files.items():
         (directory / name).write_bytes(content)
 
-    base_names = tuple(files)
-    for algorithm in ("sha256", "sha512"):
-        lines = [f"{_digest(directory / name, algorithm)} *{name}" for name in base_names]
-        (directory / f"{algorithm.upper()}SUMS.txt").write_text(
-            "\n".join(lines) + "\n", encoding="ascii"
-        )
+    checksums_path = directory / "SHA256SUMS.txt"
+    lines = [f"{_digest(directory / name, 'sha256')} *{name}" for name in binary_files]
+    checksums_path.write_text("\n".join(lines) + "\n", encoding="ascii")
+    checksums_sha256 = _digest(checksums_path, "sha256")
 
-    asset_names = (*base_names, "SHA256SUMS.txt", "SHA512SUMS.txt")
+    if not include_manifest:
+        return "", checksums_sha256
+
+    asset_names = (*binary_files, "SHA256SUMS.txt")
     manifest = {
         "schema": 1,
         "tag": "v1.2.3",
@@ -83,14 +55,13 @@ def _write_release_fixture(directory: Path, latest: str) -> str:
                 "name": name,
                 "bytes": (directory / name).stat().st_size,
                 "sha256": _digest(directory / name, "sha256"),
-                "sha512": _digest(directory / name, "sha512"),
             }
             for name in asset_names
         ],
     }
     manifest_path = directory / "eve-v1.2.3-artifact-manifest.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    return _digest(manifest_path, "sha256")
+    return _digest(manifest_path, "sha256"), checksums_sha256
 
 
 def _verify_release_fixture(
@@ -114,6 +85,32 @@ def _verify_release_fixture(
             RELEASE_COMMIT,
             "-ExpectedManifestSha256",
             manifest_sha256,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _verify_public_release_fixture(
+    directory: Path, checksums_sha256: str
+) -> subprocess.CompletedProcess[str]:
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "PowerShell 7 is required for release-control tests."
+    return subprocess.run(
+        [
+            pwsh,
+            "-NoProfile",
+            "-File",
+            str(ROOT / "scripts" / "release-artifacts.ps1"),
+            "-Mode",
+            "VerifyRelease",
+            "-ArtifactDir",
+            str(directory),
+            "-ExpectedTag",
+            "v1.2.3",
+            "-ExpectedChecksumsSha256",
+            checksums_sha256,
         ],
         check=False,
         capture_output=True,
@@ -254,24 +251,16 @@ def test_release_workflow_is_manual_and_never_builds_or_uploads() -> None:
 def test_release_asset_contract_and_notice_generator_are_tracked() -> None:
     artifacts = (ROOT / "scripts/release-artifacts.ps1").read_text(encoding="utf-8")
     notices = (ROOT / "scripts/generate-third-party-notices.ps1").read_text(encoding="utf-8")
-    for name in ("Eve.Web.Setup.$version.exe", "murmur-$version-x64.nsis.7z", "latest.yml", "SHA256SUMS.txt", "SHA512SUMS.txt", "THIRD_PARTY_NOTICES.txt"):
+    for name in ("Eve.Web.Setup.$version.exe", "murmur-$version-x64.nsis.7z", "SHA256SUMS.txt"):
         assert name in artifacts
-    assert (
-        'foreach($file in $files){if($file.Length -ge 2100000000){throw '
-        '"Asset exceeds 2.10 GB safety ceiling: $($file.Name)"}}'
-    ) in artifacts
-    assert '$payload=Get-Item (Join-Path $dir "murmur-$version-x64.nsis.7z")' in artifacts
-    assert (
-        'if($payload.Length -ge 2050000000){throw '
-        '"NSIS-web payload exceeds 2.05 GB release target: $($payload.Name)"}'
-    ) in artifacts
+    for dropped in ("latest.yml", "SHA512SUMS.txt", "THIRD_PARTY_NOTICES.txt"):
+        assert dropped not in artifacts
+    assert "Asset exceeds 2.10 GB safety ceiling" in artifacts
+    assert "NSIS-web payload exceeds 2.05 GB release target" in artifacts
     assert "NotSigned" in artifacts
     assert "Authenticode must be Valid when allow_unsigned=false" in artifacts
     assert "Manifest schema, format, tag, commit, or version mismatch." in artifacts
-    assert 'checksum does not match manifest.' in artifacts
-    assert "Missing required latest.yml fields." in artifacts
-    assert "Unknown or malformed latest.yml line" in artifacts
-    assert "latest.yml hash or size mismatch." in artifacts
+    assert "SHA256SUMS.txt SHA-256 mismatch." in artifacts
     assert "Unclassified shipped component" in notices
     assert "THIRD_PARTY_INVENTORY.json" in notices
     assert "Get-ChildItem $dist.FullName -Recurse -File" in notices
@@ -333,15 +322,16 @@ def test_release_workflow_maps_inputs_and_preserves_release_boundaries() -> None
     assert workflow.count("--output (Join-Path release-assets $asset.name)") == 2
     assert workflow.count("$download.Length -ne [int64]$asset.size") == 2
     assert workflow.count("$downloadDigest -ne $asset.digest") == 2
-    verifier = "& .\\scripts\\release-artifacts.ps1 -Mode Verify"
+    verifier = "& .\\scripts\\release-artifacts.ps1 -Mode VerifyRelease"
     assert workflow.count(verifier) == 2
     assert "Artifact verification failed." not in workflow
     assert "Artifact re-verification failed." not in workflow
-    verify_manifest_step = workflow.split(
-        "- name: Verify draft manifest and artifacts", 1
+    verify_checksums_step = workflow.split(
+        "- name: Verify draft checksums and artifacts", 1
     )[1].split("\n  promote:", 1)[0]
-    assert "$ErrorActionPreference = 'Stop'" in verify_manifest_step
-    assert verifier in verify_manifest_step
+    assert "$ErrorActionPreference = 'Stop'" in verify_checksums_step
+    assert "EXPECTED_COMMIT" not in verify_checksums_step
+    assert verifier in verify_checksums_step
     promote_step = workflow.split(
         "- name: Re-download and reverify after approval", 1
     )[1].split("- name: Publish the existing verified draft only", 1)[0]
@@ -356,7 +346,7 @@ def test_release_workflow_maps_inputs_and_preserves_release_boundaries() -> None
     assert "gh release view" not in workflow
     assert "gh release download" not in workflow
     assert "gh release edit" not in workflow
-    assert "EXPECTED_MANIFEST_SHA256" in workflow
+    assert "EXPECTED_SHA256SUMS_SHA256" in workflow
     assert "-AllowUnsigned:($env:ALLOW_UNSIGNED -eq 'true')" in workflow
     publish_step = workflow.split(
         "- name: Publish the existing verified draft only", 1
@@ -390,23 +380,19 @@ def test_packaged_resource_and_runtime_harness_guards() -> None:
     assert 'Remove-Item -Path "env:$key"' in verify
 
 
-@pytest.mark.parametrize("release_date_after_packages", [False, True])
-def test_release_artifacts_accepts_electron_builder_latest_yml_ordering(
-    tmp_path: Path, release_date_after_packages: bool
+def test_release_artifacts_verify_release_accepts_three_asset_release(
+    tmp_path: Path,
 ) -> None:
-    manifest_sha256 = _write_release_fixture(
-        tmp_path, _latest_yml(release_date_after_packages=release_date_after_packages)
-    )
-    result = _verify_release_fixture(tmp_path, manifest_sha256)
+    _, checksums_sha256 = _write_release_fixture(tmp_path, include_manifest=False)
+    result = _verify_public_release_fixture(tmp_path, checksums_sha256)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_release_artifacts_create_generates_and_verifies_manifest_from_six_inputs(
+def test_release_artifacts_create_generates_and_verifies_manifest_from_three_inputs(
     tmp_path: Path,
 ) -> None:
     manifest_path = tmp_path / "eve-v1.2.3-artifact-manifest.json"
-    _write_release_fixture(tmp_path, _latest_yml())
-    manifest_path.unlink()
+    _write_release_fixture(tmp_path, include_manifest=False)
 
     create = _create_release_fixture(tmp_path)
 
@@ -420,26 +406,47 @@ def test_release_artifacts_create_generates_and_verifies_manifest_from_six_input
     ("mutate", "expected_error"),
     [
         (
-            lambda latest: latest.replace(
-                "    size: 15\n", "    size: 15\n    size: 15\n"
-            ),
-            "Malformed or duplicate latest.yml package property.",
+            lambda d: "0" * 64,
+            "SHA256SUMS.txt SHA-256 mismatch.",
         ),
         (
-            lambda latest: latest.replace("    size: 15\n", "   size: 15\n"),
-            "Unknown or malformed latest.yml line",
+            lambda d: (d / "SHA256SUMS.txt").write_text(
+                (d / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()[0] + "\n",
+                encoding="ascii",
+            )
+            and None,
+            "missing one or more required release files",
         ),
         (
-            lambda latest: latest.replace("    size: 15\n", "    size: 16\n"),
-            "latest.yml hash or size mismatch.",
+            lambda d: (d / "murmur-1.2.3-x64.nsis.7z").write_bytes(b"tampered payload")
+            and None,
+            "SHA256 checksum mismatch: murmur-1.2.3-x64.nsis.7z",
+        ),
+        (
+            lambda d: (d / "latest.yml").write_text("version: 1.2.3\n", encoding="utf-8")
+            and None,
+            "Release asset allowlist mismatch",
+        ),
+        (
+            lambda d: (d / "murmur-1.2.3-x64.nsis.7z").rename(
+                d / "murmur-1.2.3-x64.NSIS.7z"
+            )
+            and None,
+            "Release asset allowlist mismatch",
         ),
     ],
 )
-def test_release_artifacts_rejects_adversarial_package_fields(
+def test_release_artifacts_verify_release_rejects_tampered_or_extra_assets(
     tmp_path: Path, mutate, expected_error: str
 ) -> None:
-    manifest_sha256 = _write_release_fixture(tmp_path, mutate(_latest_yml()))
-    result = _verify_release_fixture(tmp_path, manifest_sha256)
+    _write_release_fixture(tmp_path, include_manifest=False)
+    override_digest = mutate(tmp_path)
+    target_digest = (
+        override_digest
+        if isinstance(override_digest, str)
+        else _digest(tmp_path / "SHA256SUMS.txt", "sha256")
+    )
+    result = _verify_public_release_fixture(tmp_path, target_digest)
     assert result.returncode != 0
     assert expected_error in result.stdout + result.stderr
 
@@ -566,7 +573,7 @@ def test_release_workflow_publish_step_updates_by_id_and_verifies(
     workdir = tmp_path / "work"
     release_assets = workdir / "release-assets"
     release_assets.mkdir(parents=True)
-    _write_release_fixture(release_assets, _latest_yml())
+    _write_release_fixture(release_assets, include_manifest=False)
     assets_payload = _release_assets_payload(release_assets)
 
     published_release = {
@@ -613,6 +620,18 @@ def test_release_workflow_publish_step_updates_by_id_and_verifies(
             },
             "Published asset digest or size mismatch",
         ),
+        (
+            lambda r: {
+                **r,
+                "assets": [
+                    {**asset, "name": "murmur-1.2.3-x64.NSIS.7z"}
+                    if asset["name"] == "murmur-1.2.3-x64.nsis.7z"
+                    else asset
+                    for asset in r["assets"]
+                ],
+            },
+            "Published release asset allowlist mismatch.",
+        ),
     ],
 )
 def test_release_workflow_publish_step_fails_on_post_publish_mismatch(
@@ -621,7 +640,7 @@ def test_release_workflow_publish_step_fails_on_post_publish_mismatch(
     workdir = tmp_path / "work"
     release_assets = workdir / "release-assets"
     release_assets.mkdir(parents=True)
-    _write_release_fixture(release_assets, _latest_yml())
+    _write_release_fixture(release_assets, include_manifest=False)
     assets_payload = _release_assets_payload(release_assets)
 
     base_published = {
@@ -665,7 +684,7 @@ def test_release_workflow_verification_rejects_other_release_sharing_tag(
 ) -> None:
     fixture_dir = tmp_path / "fixture"
     fixture_dir.mkdir()
-    _write_release_fixture(fixture_dir, _latest_yml())
+    _write_release_fixture(fixture_dir, include_manifest=False)
     assets_payload = _release_assets_payload(fixture_dir)
 
     workdir = tmp_path / "work"
@@ -703,3 +722,60 @@ def test_release_workflow_verification_rejects_other_release_sharing_tag(
         assert "Another release (464495873) already shares tag v1.2.3." in (
             result.stdout + result.stderr
         )
+
+
+@pytest.mark.parametrize(
+    ("step_name", "expected_error", "extra_env"),
+    [
+        ("Download existing draft assets only", "Draft release asset allowlist mismatch.", {}),
+        (
+            "Re-download and reverify after approval",
+            "Draft release asset allowlist changed after verification.",
+            {"ALLOW_UNSIGNED": "true", "EXPECTED_SHA256SUMS_SHA256": "0" * 64},
+        ),
+    ],
+)
+def test_release_workflow_rejects_wrong_case_draft_asset_names(
+    tmp_path: Path, step_name: str, expected_error: str, extra_env: dict[str, str]
+) -> None:
+    fixture_dir = tmp_path / "fixture"
+    fixture_dir.mkdir()
+    _write_release_fixture(fixture_dir, include_manifest=False)
+    assets_payload = [
+        {**asset, "name": "murmur-1.2.3-x64.NSIS.7z"}
+        if asset["name"] == "murmur-1.2.3-x64.nsis.7z"
+        else asset
+        for asset in _release_assets_payload(fixture_dir)
+    ]
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    script = _extract_release_step_script(step_name)
+    result, _ = _run_release_step_with_gh_stub(
+        tmp_path,
+        workdir=workdir,
+        script=script,
+        fixture_dir=fixture_dir,
+        env_vars={
+            "TAG": "v1.2.3",
+            "EXPECTED_COMMIT": RELEASE_COMMIT,
+            "EXPECTED_RELEASE_ID": "464500468",
+            "PUBLISH_PRERELEASE": "false",
+            **extra_env,
+        },
+        gh_responses={
+            "tag_ref": {"object": {"type": "commit", "sha": RELEASE_COMMIT}},
+            "release_get": {
+                "id": 464500468,
+                "draft": True,
+                "prerelease": False,
+                "tag_name": "v1.2.3",
+                "target_commitish": RELEASE_COMMIT,
+                "assets": assets_payload,
+            },
+            "list": [{"id": 464500468, "tag_name": "v1.2.3"}],
+        },
+    )
+
+    assert result.returncode != 0
+    assert expected_error in result.stdout + result.stderr

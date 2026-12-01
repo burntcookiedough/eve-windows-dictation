@@ -118,7 +118,7 @@ jobs:
           }
           ffmpeg -version | Select-Object -First 2
           ffprobe -version | Select-Object -First 2
-          python -m pip install --disable-pip-version-check -r scripts/sim_acceptance/requirements.txt pillow==12.3.0
+          python -m pip install --disable-pip-version-check -r scripts/sim_acceptance/requirements.txt
           if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
 
       - name: Run unit tests for site media capture

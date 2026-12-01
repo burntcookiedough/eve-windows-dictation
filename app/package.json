@@ -132,7 +132,8 @@
       {
         "provider": "github",
         "owner": "burntcookiedough",
-        "repo": "eve-windows-dictation"
+        "repo": "eve-windows-dictation",
+        "publishAutoUpdate": false
       }
     ],
     "beforePack": "./scripts/before-pack.cjs"
