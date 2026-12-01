@@ -334,6 +334,32 @@ test.skipIf(process.platform !== 'win32')('buildPasteHelper rebuilds when csc fl
   expect(statSync(cachedExe).mtimeMs).toBeGreaterThan(firstMtime);
 });
 
+test.skipIf(process.platform !== 'win32')('buildPasteHelper swaps paste-helper.exe even while an older copy is running', async () => {
+  const lockedDir = mkdtempSync(join(tempDir, 'locked-build-'));
+  const lockedExe = join(lockedDir, 'paste-helper.exe');
+  buildPasteHelper({ outputPath: lockedExe });
+  const running = Bun.spawn([lockedExe, 'paste'], { stdin: 'pipe', stdout: 'pipe', windowsHide: true });
+  try {
+    running.stdin.write('{"id":1,"type":"ready"}\n');
+    await running.stdin.flush();
+    const reader = running.stdout.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain('"ready"');
+
+    const beforeMtime = statSync(lockedExe).mtimeMs;
+    await Bun.sleep(25);
+    buildPasteHelper({ outputPath: lockedExe, force: true });
+    expect(statSync(lockedExe).mtimeMs).toBeGreaterThan(beforeMtime);
+  } finally {
+    running.stdin.end();
+    await running.exited;
+  }
+  // Next build cleans up any stale copy once the older process exits.
+  buildPasteHelper({ outputPath: lockedExe, force: true });
+  const { readdirSync } = await import('node:fs');
+  expect(readdirSync(lockedDir).filter(name => name.startsWith('paste-helper.stale-'))).toEqual([]);
+});
+
 test.skipIf(process.platform !== 'win32')('native paste treats a vanished target as a foreground refusal before input', () => {
   const [code, keys] = runNativeProbe({
     op: 'paste', targetExists: false, target: 12345, sequence: 77,

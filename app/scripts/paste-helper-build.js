@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
+import { createHash } from 'crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -37,6 +38,35 @@ function readCachedBuildMeta(metaPath) {
   }
 }
 
+function cleanStaleHelpers(outputDir) {
+  for (const name of readdirSync(outputDir)) {
+    if (!name.startsWith('paste-helper.stale-') || !name.endsWith('.exe')) continue;
+    try {
+      rmSync(resolve(outputDir, name), { force: true });
+    } catch {
+      // Still mapped by an older dev process; the next build cleans it up.
+    }
+  }
+}
+
+function replaceExe(tempOutput, outputPath) {
+  const outputDir = dirname(outputPath);
+  try {
+    renameSync(tempOutput, outputPath);
+    return;
+  } catch (error) {
+    if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error;
+  }
+  // Windows locks mapped executables against overwrite, but allows moving them aside.
+  const staleOutput = resolve(outputDir, `paste-helper.stale-${process.pid}-${Date.now()}.exe`);
+  try {
+    renameSync(outputPath, staleOutput);
+    renameSync(tempOutput, outputPath);
+  } catch (error) {
+    throw new Error(`Cannot replace running paste helper at ${outputPath}; stop Eve and retry (${error?.code ?? error?.message})`);
+  }
+}
+
 export function buildPasteHelper({
   sourcePath = PASTE_HELPER_SOURCE,
   outputPath = PASTE_HELPER_OUTPUT,
@@ -48,19 +78,20 @@ export function buildPasteHelper({
   if (process.platform !== 'win32') return null;
   const cscPath = findCscPath();
   const metaPath = `${outputPath}.meta.json`;
-  const cacheKey = JSON.stringify({ cscPath, flags });
+  const sourceHash = createHash('sha256').update(readFileSync(sourcePath)).digest('hex');
+  const cacheKey = JSON.stringify({ cscPath, flags, sourceHash });
 
   if (!force && extraSources.length === 0 && !mainType && existsSync(outputPath)) {
     const outStat = statSync(outputPath);
-    const srcStat = statSync(sourcePath);
     const cachedMeta = readCachedBuildMeta(metaPath);
-    if (outStat.size > 0 && outStat.mtimeMs >= srcStat.mtimeMs && cachedMeta?.cacheKey === cacheKey) {
+    if (outStat.size > 0 && cachedMeta?.cacheKey === cacheKey) {
       return outputPath;
     }
   }
 
   const outputDir = dirname(outputPath);
   mkdirSync(outputDir, { recursive: true });
+  cleanStaleHelpers(outputDir);
   const tempOutput = resolve(outputDir, `paste-helper.tmp-${process.pid}-${Date.now()}.exe`);
   const args = [
     ...flags,
@@ -74,7 +105,7 @@ export function buildPasteHelper({
     if (!existsSync(tempOutput) || statSync(tempOutput).size === 0) {
       throw new Error(`csc.exe produced no output at ${tempOutput}`);
     }
-    renameSync(tempOutput, outputPath);
+    replaceExe(tempOutput, outputPath);
     if (!existsSync(outputPath) || statSync(outputPath).size === 0) {
       throw new Error(`Paste helper output missing or empty at ${outputPath}`);
     }

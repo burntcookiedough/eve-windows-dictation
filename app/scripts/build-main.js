@@ -71,7 +71,7 @@ async function build() {
       clearTimeout(helperRebuildTimer);
       helperRebuildTimer = setTimeout(() => {
         try {
-          buildPasteHelper({ force: true });
+          buildPasteHelper();
         } catch (err) {
           console.error(err);
         }
