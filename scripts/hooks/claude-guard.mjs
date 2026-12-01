@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { posix } from 'node:path';
 
 const releaseTag = /^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const fullSha = /^[\da-f]{40}$/i;
@@ -216,8 +217,19 @@ function allowsReleaseNotesEdit(operands) {
     : args.length === 1 && args[0].startsWith('--notes-file=') ? args[0].slice('--notes-file='.length)
       : undefined;
   // Device paths such as /dev/stdin or CON read the notes from standard input instead.
-  const device = /^(?:\/dev\/|\/proc\/|\\\\[.?]\\)|^(?:con|conin\$|nul|aux|prn|com\d|lpt\d)(?:\.[^/\\]*)?$/i;
-  return typeof file === 'string' && file.length > 0 && !file.startsWith('-') && !device.test(file);
+  return typeof file === 'string' && file.length > 0 && !file.startsWith('-') && isPlainNotesFile(file);
+}
+
+// The notes must come from an ordinary file, never standard input or a device. After
+// normalizing, refuse rooted paths (/dev/stdin, /./proc/self/fd/0, \\.\CON, \\?\...),
+// any `..` segment, and a final segment that is a Windows device name. A relative path
+// or a drive-letter path such as E:/notes/beta.md stays allowed.
+function isPlainNotesFile(file) {
+  const normalized = posix.normalize(file.replace(/\\/g, '/'));
+  if (normalized.startsWith('/')) return false;
+  const segments = normalized.split('/');
+  if (segments.includes('..')) return false;
+  return !/^(?:con|conin\$|conout\$|nul|aux|prn|com\d|lpt\d)(?:\.|$)/i.test(segments.at(-1) ?? '');
 }
 
 const draftReleases = new Map();
