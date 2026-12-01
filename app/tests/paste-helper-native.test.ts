@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildPasteHelper, CSC_COMPILE_FLAGS, PASTE_HELPER_SOURCE } from '../scripts/paste-helper-build.js';
@@ -157,7 +157,8 @@ function runNativeProbe(spec: Record<string, unknown>): string[] {
 
 beforeAll(() => {
   if (process.platform !== 'win32') return;
-  tempDir = mkdtempSync(join(tmpdir(), 'eve-paste-native-'));
+  // Resolve 8.3 short names (RUNNER~1 on hosted runners) so expected paths match resolved ones.
+  tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'eve-paste-native-')));
   shippedExe = buildPasteHelper()!;
   const stubCsPath = join(tempDir, 'probe-source.cs');
   const runnerCsPath = join(tempDir, 'probe-runner.cs');
