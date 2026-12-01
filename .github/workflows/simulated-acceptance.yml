@@ -69,7 +69,7 @@ jobs:
 
       - name: Restore corpus archives
         id: corpus-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/eve-corpus-archives
           key: ${{ steps.corpus-key.outputs.key }}
@@ -77,7 +77,7 @@ jobs:
       - name: Check smoke corpus cache
         id: smoke-corpus-cache
         if: github.event_name == 'push'
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/eve-corpus-archives
           key: ${{ steps.corpus-key.outputs.smoke_key }}
@@ -102,7 +102,7 @@ jobs:
 
       - name: Save verified corpus archives
         if: steps.corpus-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/eve-corpus-archives
           key: ${{ steps.corpus-cache.outputs.cache-primary-key }}
@@ -124,7 +124,7 @@ jobs:
 
       - name: Save verified smoke corpus archives
         if: github.event_name == 'push' && steps.smoke-corpus-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/eve-corpus-archives
           key: ${{ steps.corpus-key.outputs.smoke_key }}
@@ -155,7 +155,7 @@ jobs:
           python-version: '3.11'
 
       - name: Restore corpus archives
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/eve-corpus-archives
           key: ${{ needs.corpus.outputs.cache_key }}
