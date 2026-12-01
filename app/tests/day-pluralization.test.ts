@@ -95,6 +95,7 @@ beforeAll(async () => {
   const sharedInsightsUrl = new URL('../src/shared/insights.ts', import.meta.url).href;
   const latestRequestUrl = new URL('../src/renderer/app/latest-request.ts', import.meta.url).href;
   const insightsChartUrl = new URL('../src/renderer/app/insights-chart.ts', import.meta.url).href;
+  const localeFormatUrl = new URL('../src/renderer/app/locale-format.ts', import.meta.url).href;
 
   const statusStubPath = join(workDir, 'status-stub.mjs');
   writeFileSync(
@@ -126,6 +127,7 @@ beforeAll(async () => {
       'HomeView.svelte',
       [
         [/from ['"]\.\.\/components\/PrimaryPage\.svelte['"]/g, `from ${JSON.stringify(primaryPageUrl)}`],
+        [/from ['"]\.\.\/locale-format['"]/g, `from ${JSON.stringify(localeFormatUrl)}`],
         [/from ['"]\.\.\/components\/Cactus\.svelte['"]/g, `from ${JSON.stringify(cactusUrl)}`],
         [/from ['"]\.\.\/(?:server-status|recording-renderer-state)['"]/g, `from ${JSON.stringify(statusStubUrl)}`],
         [/from ['"]\$shared\/insights['"]/g, `from ${JSON.stringify(sharedInsightsUrl)}`],
@@ -151,6 +153,7 @@ beforeAll(async () => {
       'InsightsView.svelte',
       [
         [/from ['"]\.\.\/components\/PrimaryPage\.svelte['"]/g, `from ${JSON.stringify(primaryPageUrl)}`],
+        [/from ['"]\.\.\/locale-format['"]/g, `from ${JSON.stringify(localeFormatUrl)}`],
         [/from ['"]\.\.\/latest-request['"]/g, `from ${JSON.stringify(latestRequestUrl)}`],
         [/from ['"]\.\.\/insights-chart['"]/g, `from ${JSON.stringify(insightsChartUrl)}`],
         [/from ['"]\$shared\/insights['"]/g, `from ${JSON.stringify(sharedInsightsUrl)}`],
