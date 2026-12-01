@@ -317,9 +317,14 @@ describe('Home and shared server status', () => {
     expect(homeView).toContain("return 'dictation error'");
     expect(homeView).not.toContain('goal');
     expect(homeView).not.toContain('Your words, ready to move');
-    expect(cactus).toContain('M100 152 H82 Q60 152 60 130 V106');
-    expect(cactus).toContain('M100 124 H120 Q142 124 142 102 V78');
-    expect(cactus).toContain('M100 214 V50');
+    expect(cactus).toContain('M100 172 H84 Q46 172 46 138 V102');
+    expect(cactus).toContain('M140 182 H164 Q200 182 200 152 V124');
+    expect(cactus).toContain('class="c-trunk"');
+    expect(cactus).toContain('class="c-face"');
+    expect(cactus).toContain('class="c-sparks"');
+    expect(homeView).toMatch(/<Cactus[^>]*\bhomeTarget\s+mascot\b/);
+    expect(appCss).toContain('stroke: var(--cactus-face, var(--bg));');
+    expect(appCss).toContain('--cactus-ground:');
     expect(recordingState).toContain('if (currentLifecycle !== lifecycle) return;');
     expect(appCss).toContain('@media (max-width: 440px)');
     expect(appCss).toContain('@media (prefers-reduced-motion: reduce)');

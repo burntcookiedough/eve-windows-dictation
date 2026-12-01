@@ -99,7 +99,7 @@
   aria-label="Starting Eve"
 >
   <div class="app-launch-intro__plant" bind:this={plant} style:transform={flightTransform}>
-    <Cactus class="app-launch-intro__cactus" draw />
+    <Cactus class="app-launch-intro__cactus" draw mascot />
   </div>
   <div class="app-launch-intro__wordmark" aria-label="Eve">
     {#each letters as letter, index (index)}

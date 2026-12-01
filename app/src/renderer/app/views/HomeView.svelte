@@ -288,6 +288,7 @@
               state={motion.cactusState}
               level={motion.audioLevel}
               homeTarget
+              mascot
             />
           </div>
           <div class="home-ground"></div>
