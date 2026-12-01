@@ -70,7 +70,7 @@ its exact next step. Do not substitute a previous candidate's results or a
 worker's report for exact-head proof.
 
 B4 performance instrumentation, microphone protocol, and recorded baseline are
-separate unfinished validation work. Preserve those branches. After both batches
-land, rerun server restart/stop, CPU/GPU runtime selection, and B4 timing/replay
-checks on the integrated candidate; B6 download/storage fixtures require no
-microphone recordings.
+on `trunk`, while physical-microphone and real-hardware NVIDIA trials remain pending.
+After M2 or runtime changes land, rerun server restart/stop, CPU/GPU runtime
+selection, and B4 timing/replay checks on the integrated candidate; B6
+download/storage fixtures require no microphone recordings.

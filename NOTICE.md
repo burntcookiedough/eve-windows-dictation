@@ -5,9 +5,9 @@ Eve contains software derived from the MIT-licensed Murmur project created by Ra
 Subsequent contributors retain authorship of their changes. Repository documentation distinguishes later implementation and release-hardening work from the inherited codebase; it does not claim that those contributors created the original project.
 
 The public v0.6.3 Windows artifacts retain the historical Murmur application and
-installer identity. The source prepared for Eve v0.7.0 retains the frozen installer
-continuity boundary while using the Eve product identity; it is not yet a published
-release.
+installer identity. Eve v0.7.0 (published stable release) and subsequent
+pre-releases through v0.9.0-beta.3 retain the frozen installer continuity
+boundary while using the Eve product identity.
 
 Gate 6A verified from the tracked manifests and release configuration that the Windows
 distribution includes an Electron application, a managed Python runtime, and packaged

@@ -1,7 +1,9 @@
 # B4 validation baseline
 
-B4 starts from trunk `3146b3a3057ff7c55c35e6eeb63b98943f145e13`, preserving
-B1/B2 and skipping B3. This is a source baseline, not a tested B4 candidate.
+B4 starts from trunk `3146b3a3057ff7c55c35e6eeb63b98943f145e13` (2026-10-19),
+preserving B1/B2 and skipping B3. This is a historical source baseline, not a
+tested B4 candidate. Note: user-mode live partials discussed below were later
+removed in `v0.9.0-beta.3` (Lab only; regular dictation inserts once on stop).
 No B4 artifact has been packaged or authorized here. B4 is **not complete**.
 
 | Required evidence | Current sample count / status |

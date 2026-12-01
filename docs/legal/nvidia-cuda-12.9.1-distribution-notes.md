@@ -1,6 +1,6 @@
 # NVIDIA CUDA 12.9.1 distribution notes
 
-Status: review draft for the optional Eve Windows x64 GPU pack. This is not legal advice or redistribution approval.
+Status: review draft for the optional Eve Windows x64 GPU pack. This is not legal advice or redistribution approval. The two-DLL pack was subsequently published as a separate pre-release asset (`gpu-pack-v0.8.2-alpha.6-...`) and pinned in `app/src/main/services/gpu-pack-manager.ts`, while clean-machine NVIDIA testing and final legal/notice review remain open before stable release.
 
 ## Exact component under review
 

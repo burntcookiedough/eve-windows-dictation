@@ -92,6 +92,7 @@ Initiates a transcription session.
 |-------|------|----------|-------------|
 | `frame` | string | yes | `"control"` |
 | `type` | string | yes | `"start"` |
+| `trace_id` | string | no | Optional correlation token (1–64 chars `[a-zA-Z0-9_.-]`); see [Optional test timing diagnostics](#optional-test-timing-diagnostics) |
 | `silence_timeout` | number | yes | Seconds of silence before auto-stop |
 | `partial_emission_interval` | number | no | Minimum seconds between background inference cycles (default server setting: 0.25) |
 | `speculative_partials` | boolean | no | Defaults to false. The developer Lab sends true to receive live drafts below the long dictation threshold. |

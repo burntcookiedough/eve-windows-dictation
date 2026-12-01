@@ -9,14 +9,17 @@ CTranslate2 adapter. The built-in catalog contains these curated choices:
 - Advanced: `medium` (approximately 1.4 GB) and `tiny` (approximately 0.07 GB).
 
 The labels describe relative use cases, not Eve benchmark claims. Catalog entries
-are presentation metadata, not an allowlist: advanced users may provide an explicit
-Faster-Whisper Hugging Face repository or local model path through server settings.
+are presentation metadata, not an allowlist: while the raw Whisper model selector
+was removed from Settings in `v0.9.0-beta.3`, advanced users may still provide an
+explicit Faster-Whisper Hugging Face repository or local model path via
+`server-settings.json`, the server settings API, or `MURMUR_WHISPER_MODEL`.
 
-**Apply and prepare model** is the explicit action that persists server settings and
-asks the model runtime to prepare the selected model. Eve keeps the current ready
-model serving sessions while a replacement downloads, loads, validates, and commits.
-A selection is not current until the server reports that model ready; a failed
-candidate leaves the previous model usable.
+Selecting a preset in the **Speech model** sheet and choosing **use model** persists
+the setting and asks the model runtime to prepare the selected model (while
+**apply changes** under **Troubleshooting** applies Device, Precision, or Language
+edits). Eve keeps the current ready model serving sessions while a replacement
+downloads, loads, validates, and commits. A selection is not current until the server
+reports that model ready; a failed candidate leaves the previous model usable.
 
 The bundled runtime and separately downloaded model weights have different lifecycles.
 Eve reports the selected model's preparation state but does not inventory, move, or
