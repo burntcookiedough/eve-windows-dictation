@@ -1,0 +1,295 @@
+; Eve one-click installer presentation (option A3).
+;
+; electron-builder inserts this file ahead of its own NSIS templates through
+; build.nsisWeb.include. It changes only how the one-click INSTFILES page looks.
+; Identity, install root, registry keys, upgrade handling, and the uninstaller
+; stay with the pinned electron-builder templates.
+;
+; How the page is built:
+; - MUI_PAGE_CUSTOMFUNCTION_SHOW restyles the first MUI page, which is the
+;   one-click INSTFILES page, before the install section starts.
+; - The template then calls `SpiderBanner::Show /MODERN`. That plugin shrinks
+;   the window to electron-builder's compact banner, lays its own dialog (icon,
+;   "Installing, please wait...", a green bar) over the page, hides the native
+;   progress bar and paints a blue bar at that bar's rect. The show callback
+;   parks the native bar at zero size, so the painted bar is zero-sized too.
+;   customCheckAppRunning, the first hook after SpiderBanner, hides the banner
+;   dialog, restores the branded window and the native bar, and then runs the
+;   template's own app-running check.
+; - During the download inetc writes the status line and draws its own block
+;   (a thin bar and the only working Cancel) inside the progress area.
+;
+; The uninstaller build (BUILD_UNINSTALLER) skips this whole file.
+
+!ifndef BUILD_UNINSTALLER
+
+!include "LogicLib.nsh"
+!include "WinMessages.nsh"
+
+; Lay out in physical pixels so text and the hero art stay sharp at 125-200%.
+ManifestDPIAware true
+
+!define EVE_BG 0xF6F2EC
+!define EVE_INK 0x2B2725
+!define EVE_MUTED 0x6B635D
+!define EVE_SOFT 0x8C837C
+; Progress colors are COLORREF values (0x00BBGGRR).
+!define EVE_BAR_COLORREF 0x0025272B
+!define EVE_TRACK_COLORREF 0x00CFDCE6
+
+; Logical layout at 96 DPI. EveScale converts it to the current DPI.
+!define EVE_CLIENT_W 720
+!define EVE_CLIENT_H 440
+!define EVE_COL_X 312
+!define EVE_COL_W 384
+!define EVE_PAGE_Y 210
+!define EVE_PAGE_H 122
+!define EVE_BAR_Y 6
+!define EVE_BAR_H 8
+
+!define EVE_SS_TEXT 0x50000080 ; WS_CHILD|WS_VISIBLE|SS_NOPREFIX
+!define EVE_SS_TEXT_VCENTER 0x50000280 ; plus SS_CENTERIMAGE
+!define EVE_SS_BITMAP 0x5000000E ; WS_CHILD|WS_VISIBLE|SS_BITMAP
+
+Var evePage
+Var eveDpi
+Var eveBarX
+Var eveBarY
+Var eveBarW
+Var eveBarH
+Var eveWinX
+Var eveWinY
+Var eveWinW
+Var eveWinH
+
+!macro EVE_SCALE OUT VALUE
+  IntOp ${OUT} ${VALUE} * $eveDpi
+  IntOp ${OUT} ${OUT} / 96
+!macroend
+!define EveScale "!insertmacro EVE_SCALE"
+
+!macro EVE_HIDE PARENT ID
+  GetDlgItem $0 ${PARENT} ${ID}
+  ShowWindow $0 ${SW_HIDE}
+!macroend
+
+; Moves child ID of PARENT to a logical rect.
+!macro EVE_PLACE PARENT ID X Y W H
+  GetDlgItem $0 ${PARENT} ${ID}
+  ${EveScale} $R6 ${X}
+  ${EveScale} $R7 ${Y}
+  ${EveScale} $R8 ${W}
+  ${EveScale} $R9 ${H}
+  System::Call 'user32::SetWindowPos(p r0, p 0, i R6, i R7, i R8, i R9, i 0x14)'
+!macroend
+
+; Creates a static text control at a logical rect and leaves its handle in $0.
+!macro EVE_LABEL PARENT TEXT X Y W H FONT COLOR STYLE
+  ${EveScale} $R6 ${X}
+  ${EveScale} $R7 ${Y}
+  ${EveScale} $R8 ${W}
+  ${EveScale} $R9 ${H}
+  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "${TEXT}", i ${STYLE}, i R6, i R7, i R8, i R9, p ${PARENT}, p 0, p 0, p 0) p .r0'
+  SendMessage $0 ${WM_SETFONT} ${FONT} 0
+  SetCtlColors $0 ${COLOR} ${EVE_BG}
+!macroend
+
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW eveInstFilesShow
+
+Function eveInstFilesShow
+  ; Physical pixels per logical inch for this system-DPI-aware process.
+  System::Call 'user32::GetDC(p 0) p .r0'
+  System::Call 'gdi32::GetDeviceCaps(p r0, i 88) i .r1'
+  System::Call 'user32::ReleaseDC(p 0, p r0)'
+  StrCpy $eveDpi $1
+  ${If} $eveDpi < 96
+    StrCpy $eveDpi 96
+  ${EndIf}
+
+  FindWindow $evePage "#32770" "" $HWNDPARENT
+
+  ; No caption icon. The taskbar keeps the application icon.
+  System::Call '*(i 2, i 2) p .r9'
+  System::Call 'uxtheme::SetWindowThemeAttribute(p $HWNDPARENT, i 1, p r9, i 8)'
+  System::Free $9
+
+  ; Grow the window to the branded size and keep it centred where NSIS put it.
+  System::Call '*(i, i, i, i) p .r9'
+  System::Call 'user32::GetWindowRect(p $HWNDPARENT, p r9)'
+  System::Call '*$9(i .r1, i .r2, i .r3, i .r4)'
+  System::Call 'user32::GetClientRect(p $HWNDPARENT, p r9)'
+  System::Call '*$9(i .r0, i .r0, i .r5, i .r6)'
+  System::Free $9
+  IntOp $7 $3 - $1
+  IntOp $8 $4 - $2
+  IntOp $5 $7 - $5
+  IntOp $6 $8 - $6
+  ${EveScale} $R0 ${EVE_CLIENT_W}
+  ${EveScale} $R1 ${EVE_CLIENT_H}
+  IntOp $R0 $R0 + $5
+  IntOp $R1 $R1 + $6
+  IntOp $R2 $R0 - $7
+  IntOp $R2 $R2 / 2
+  IntOp $R2 $1 - $R2
+  IntOp $R3 $R1 - $8
+  IntOp $R3 $R3 / 2
+  IntOp $R3 $2 - $R3
+  ${If} $R2 < 0
+    StrCpy $R2 0
+  ${EndIf}
+  ${If} $R3 < 0
+    StrCpy $R3 0
+  ${EndIf}
+  StrCpy $eveWinX $R2
+  StrCpy $eveWinY $R3
+  StrCpy $eveWinW $R0
+  StrCpy $eveWinH $R1
+  System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i R2, i R3, i R0, i R1, i 0x14)'
+
+  ; Drop the stock MUI chrome: header strip, header icon, lines, branding and
+  ; the buttons. NSIS keeps Cancel (2) disabled for the whole install; inetc
+  ; shows its own working Cancel during the download.
+  !insertmacro EVE_HIDE $HWNDPARENT 1
+  !insertmacro EVE_HIDE $HWNDPARENT 2
+  !insertmacro EVE_HIDE $HWNDPARENT 3
+  !insertmacro EVE_HIDE $HWNDPARENT 1018
+  !insertmacro EVE_HIDE $HWNDPARENT 1028
+  !insertmacro EVE_HIDE $HWNDPARENT 1034
+  !insertmacro EVE_HIDE $HWNDPARENT 1035
+  !insertmacro EVE_HIDE $HWNDPARENT 1036
+  !insertmacro EVE_HIDE $HWNDPARENT 1037
+  !insertmacro EVE_HIDE $HWNDPARENT 1038
+  !insertmacro EVE_HIDE $HWNDPARENT 1039
+  !insertmacro EVE_HIDE $HWNDPARENT 1044
+  !insertmacro EVE_HIDE $HWNDPARENT 1045
+  !insertmacro EVE_HIDE $HWNDPARENT 1256
+
+  SetCtlColors $HWNDPARENT ${EVE_INK} ${EVE_BG}
+  SetCtlColors $evePage ${EVE_INK} ${EVE_BG}
+
+  ; Segoe UI Variable ships with Windows 11. Windows 10 falls back to Segoe UI.
+  ClearErrors
+  ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts" "Segoe UI Variable (TrueType)"
+  ${If} $0 != ""
+    CreateFont $R0 "Segoe UI Variable Display" 27 700
+    CreateFont $R1 "Segoe UI Variable Text" 12 400
+    CreateFont $R2 "Segoe UI Variable Text" 10 400
+  ${Else}
+    CreateFont $R0 "Segoe UI" 26 700
+    CreateFont $R1 "Segoe UI" 12 400
+    CreateFont $R2 "Segoe UI" 10 400
+  ${EndIf}
+  ClearErrors
+
+  ; Hero mascot, from the bitmap closest to the current scale.
+  InitPluginsDir
+  ${If} $eveDpi <= 96
+    File "/oname=$PLUGINSDIR\eveHero.bmp" "${__FILEDIR__}\installerHero-100.bmp"
+  ${ElseIf} $eveDpi <= 144
+    File "/oname=$PLUGINSDIR\eveHero.bmp" "${__FILEDIR__}\installerHero-150.bmp"
+  ${Else}
+    File "/oname=$PLUGINSDIR\eveHero.bmp" "${__FILEDIR__}\installerHero-200.bmp"
+  ${EndIf}
+  ${EveScale} $R8 240
+  ${EveScale} $R9 300
+  System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\eveHero.bmp", i 0, i R8, i R9, i 0x10) p .r1'
+  ${EveScale} $R6 40
+  ${EveScale} $R7 56
+  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i ${EVE_SS_BITMAP}, i R6, i R7, i R8, i R9, p $HWNDPARENT, p 0, p 0, p 0) p .r0'
+  SendMessage $0 0x0172 0 $1 ; STM_SETIMAGE, IMAGE_BITMAP
+
+  !insertmacro EVE_LABEL $HWNDPARENT "Installing Eve" ${EVE_COL_X} 108 ${EVE_COL_W} 52 $R0 ${EVE_INK} ${EVE_SS_TEXT}
+  !insertmacro EVE_LABEL $HWNDPARENT "Preparing your local transcription engine" ${EVE_COL_X} 164 ${EVE_COL_W} 26 $R1 ${EVE_MUTED} ${EVE_SS_TEXT}
+  !insertmacro EVE_LABEL $HWNDPARENT "Private by design   ·   Runs locally   ·   No account required" 40 398 520 22 $R2 ${EVE_MUTED} ${EVE_SS_TEXT}
+
+  ; Progress area: the INSTFILES page itself, moved under the subtitle.
+  ${EveScale} $R6 ${EVE_COL_X}
+  ${EveScale} $R7 ${EVE_PAGE_Y}
+  ${EveScale} $R8 ${EVE_COL_W}
+  ${EveScale} $R9 ${EVE_PAGE_H}
+  System::Call 'user32::SetWindowPos(p $evePage, p 0, i R6, i R7, i R8, i R9, i 0x14)'
+
+  ; The page never shows details; park them at zero size so nothing reappears.
+  !insertmacro EVE_HIDE $evePage 1016
+  !insertmacro EVE_PLACE $evePage 1016 0 0 0 0
+  !insertmacro EVE_HIDE $evePage 1027
+  !insertmacro EVE_PLACE $evePage 1027 0 0 0 0
+
+  ; Flat dark bar on a light track: classic (unthemed) smooth bar, no border.
+  GetDlgItem $0 $evePage 1004
+  System::Call 'uxtheme::SetWindowTheme(p r0, w " ", w " ")'
+  System::Call 'user32::GetWindowLongW(p r0, i -16) i .r1'
+  IntOp $1 $1 & 0xFF7FFFFF ; clear WS_BORDER
+  IntOp $1 $1 | 0x00000001 ; PBS_SMOOTH
+  System::Call 'user32::SetWindowLongW(p r0, i -16, i r1)'
+  System::Call 'user32::GetWindowLongW(p r0, i -20) i .r1'
+  IntOp $1 $1 & 0xFFFDFDFF ; clear WS_EX_CLIENTEDGE and WS_EX_STATICEDGE
+  System::Call 'user32::SetWindowLongW(p r0, i -20, i r1)'
+  SendMessage $0 0x0409 0 ${EVE_BAR_COLORREF} ; PBM_SETBARCOLOR
+  SendMessage $0 0x2001 0 ${EVE_TRACK_COLORREF} ; PBM_SETBKCOLOR
+  ${EveScale} $eveBarX 0
+  ${EveScale} $eveBarY ${EVE_BAR_Y}
+  ${EveScale} $eveBarW ${EVE_COL_W}
+  ${EveScale} $eveBarH ${EVE_BAR_H}
+  ; Zero size until customCheckAppRunning; SpiderBanner copies this rect.
+  System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i 0, i 0, i 0x34)'
+
+  ; Native status line under the bar, plus a quiet hint. During the download
+  ; inetc drives the bar and the status line itself and draws its own block
+  ; inside this page: a second progress bar under the status line and its
+  ; Cancel button. The hint is tall and vertically centred so it covers that
+  ; second bar; the area is tall enough to show inetc's working Cancel.
+  !insertmacro EVE_PLACE $evePage 1006 0 30 ${EVE_COL_W} 23
+  SendMessage $0 ${WM_SETFONT} $R1 0
+  SetCtlColors $0 ${EVE_INK} ${EVE_BG}
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
+  !insertmacro EVE_LABEL $evePage "This may take a minute." 0 53 ${EVE_COL_W} 27 $R2 ${EVE_SOFT} ${EVE_SS_TEXT_VCENTER}
+
+
+  System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0585)'
+FunctionEnd
+
+; Runs right after SpiderBanner::Show on the install thread. Hides SpiderBanner's
+; banner dialog and puts the branded page back.
+Function eveShowProgressBar
+  ${If} $evePage <> 0
+    Push $0
+    Push $1
+    ; Every #32770 child except the INSTFILES page belongs to SpiderBanner.
+    StrCpy $1 0
+    ${Do}
+      FindWindow $1 "#32770" "" $HWNDPARENT $1
+      ${If} $1 = 0
+        ${ExitDo}
+      ${EndIf}
+      ${If} $1 != $evePage
+        ShowWindow $1 ${SW_HIDE}
+      ${EndIf}
+    ${Loop}
+    System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i $eveWinX, i $eveWinY, i $eveWinW, i $eveWinH, i 0x14)'
+    ShowWindow $evePage ${SW_SHOW}
+    GetDlgItem $0 $evePage 1004
+    System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i $eveBarW, i $eveBarH, i 0x54)'
+    System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0585)'
+    Pop $1
+    Pop $0
+  ${EndIf}
+FunctionEnd
+
+; customCheckAppRunning replaces the template's default app-running check, so it
+; must run that default itself. allowOnlyOneInstallerInstance.nsh skips these
+; two declarations whenever this hook exists; customHeader restores them.
+!macro customHeader
+  !include "getProcessInfo.nsh"
+  Var pid
+!macroend
+
+!macro customCheckAppRunning
+  ${IfNot} ${Silent}
+    Call eveShowProgressBar
+  ${EndIf}
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+!macroend
+
+!endif ; BUILD_UNINSTALLER

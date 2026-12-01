@@ -1,0 +1,74 @@
+name: Installer Visual Capture
+
+# On demand: build the unsigned nsis-web installer on a disposable GitHub-hosted
+# runner, photograph it while it installs into RUNNER_TEMP, then uninstall it.
+# Needs no secrets and publishes nothing; screenshots are a workflow artifact.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      PAYLOAD_PORT: '8763'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.12.23'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Prepare release server dependencies
+        shell: pwsh
+        working-directory: server
+        run: uv sync --python 3.11.17 --no-dev --extra release --frozen
+
+      - name: Prepare relocatable Python runtime
+        shell: pwsh
+        run: ./scripts/prepare-python-runtime.ps1 -PythonVersion 3.11.17
+
+      - name: Install app dependencies
+        shell: pwsh
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: Build unsigned web installer with a localhost payload URL
+        shell: pwsh
+        working-directory: app
+        run: |
+          bun run notices:generate
+          if ($LASTEXITCODE -ne 0) { throw 'Notice generation failed.' }
+          bun run build
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
+          # QA-only override: the stub downloads its payload from the capture script's server.
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $url = "http://127.0.0.1:$env:PAYLOAD_PORT/murmur-$version-x64.nsis.7z"
+          node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false }, nsisWeb: { appPackageUrl: '$url' } } }).catch(e => { console.error(e); process.exitCode=1; })"
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned QA packaging failed.' }
+
+      - name: Install, capture and uninstall
+        shell: pwsh
+        run: ./scripts/installer-visual-capture.ps1 -Port $env:PAYLOAD_PORT
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-visual-${{ github.run_id }}
+          path: ${{ runner.temp }}/eve-installer-visual/evidence
+          retention-days: 14
+          if-no-files-found: error

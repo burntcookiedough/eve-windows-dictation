@@ -82,6 +82,7 @@ def test_nsis_web_identity_and_data_retention_are_explicit() -> None:
         "artifactName": "Eve.Web.Setup.${version}.${ext}",
         "shortcutName": "Eve",
         "uninstallDisplayName": "Eve ${version}",
+        "include": "build/installer.nsh",
     }
 
 
