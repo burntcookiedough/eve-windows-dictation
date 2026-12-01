@@ -84,6 +84,31 @@ function isPlainReleaseCommand(words, context, changedBefore) {
     && !['(', '{'].includes(words.terminator) && words.raw.every(isLiteralWord);
 }
 
+// A `git config` call is a read only when, after scope and format options, its first
+// word selects a read and no write option appears anywhere. A trailing word such as
+// `get` can be a value pattern of a write, e.g. `--replace-all key value get`.
+const configScopeOptions = new Set([
+  '--global', '--system', '--local', '--worktree', '--show-origin', '--show-scope',
+  '-z', '--null', '--name-only', '--includes', '--no-includes',
+]);
+const configValueOptions = new Set(['--file', '-f', '--blob', '--type']);
+const configReads = new Set([
+  'get', 'list', '--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color',
+  '--get-colorbool', '-l', '--list',
+]);
+const configWrites = /^(?:--(?:add|replace-all|unset|unset-all|rename-section|remove-section|edit)|-e)(?:=|$)/;
+function isConfigRead(operands) {
+  if (operands.some((arg) => configWrites.test(arg))) return false;
+  let index = 0;
+  while (index < operands.length) {
+    const arg = operands[index];
+    if (configScopeOptions.has(arg) || /^--(?:file|blob|type)=/.test(arg)) index += 1;
+    else if (configValueOptions.has(arg)) index += 2;
+    else break;
+  }
+  return configReads.has(operands[index]);
+}
+
 // `git remote` accepts -v/--verbose before its subcommand, so skip them first.
 // Listing remotes, `show`, and `get-url` only read configuration.
 function isRemoteWrite(operands) {
@@ -190,7 +215,9 @@ function allowsReleaseNotesEdit(operands) {
   const file = args.length === 2 && ['--notes-file', '-F'].includes(args[0]) ? args[1]
     : args.length === 1 && args[0].startsWith('--notes-file=') ? args[0].slice('--notes-file='.length)
       : undefined;
-  return typeof file === 'string' && file.length > 0 && !file.startsWith('-');
+  // Device paths such as /dev/stdin or CON read the notes from standard input instead.
+  const device = /^(?:\/dev\/|\/proc\/|\\\\[.?]\\)|^(?:con|conin\$|nul|aux|prn|com\d|lpt\d)(?:\.[^/\\]*)?$/i;
+  return typeof file === 'string' && file.length > 0 && !file.startsWith('-') && !device.test(file);
 }
 
 const draftReleases = new Map();
@@ -400,8 +427,7 @@ function blockedOperation(words, cwd, context) {
   }
   // The hook reads Git config before the shell runs, so an earlier config write in the
   // same command makes that read stale. Only explicit reads leave config unchanged.
-  if ((operation === 'config' && !operands.some((arg) => /^--get/.test(arg)
-      || ['-l', '--list', 'get', 'list'].includes(arg)))
+  if ((operation === 'config' && !isConfigRead(operands))
     || (operation === 'remote' && isRemoteWrite(operands))) {
     context.configChanged = true;
   }

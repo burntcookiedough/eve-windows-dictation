@@ -588,6 +588,12 @@ test('allows replacing only a release description from a notes file', () => {
     'gh release edit v1.2.3 --notes-file notes.md -t "New title"',
     'gh release edit v1.2.3 --draft=false --notes-file notes.md',
     'gh release edit v1.2.3 --notes-file -',
+    'gh release edit v1.2.3 --notes-file /dev/stdin',
+    'gh release edit v1.2.3 --notes-file /dev/fd/0',
+    'gh release edit v1.2.3 --notes-file /proc/self/fd/0',
+    'gh release edit v1.2.3 --notes-file CON',
+    'gh release edit v1.2.3 -F conin$',
+    'gh release edit v1.2.3 --notes-file=NUL.txt',
     'gh release edit v1.2.3 --notes-file --draft=false',
     'gh release edit v1.2.3 --notes-file=',
     'gh release edit v1.2.3 -Fnotes.md',
@@ -615,6 +621,10 @@ test('allows replacing only a release description from a notes file', () => {
     'gh repo set-default --view example/other; gh release edit v1.2.3 --notes-file notes.md',
     'git remote -v set-url origin https://github.com/example/other.git; gh release edit v1.2.3 --notes-file notes.md',
     'git remote --verbose add other https://github.com/example/other.git; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --replace-all remote.origin.url https://github.com/example/other.git get; gh release edit v1.2.3 --notes-file notes.md',
+    'git config remote.origin.url https://github.com/example/other.git --get; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --get remote.origin.url --unset; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --local --add remote.origin.url https://github.com/example/other.git list; gh release edit v1.2.3 --notes-file notes.md',
   ], /after changing Git config, remotes, or the gh default repository/);
   expectAllowed([
     'gh repo set-default --view; gh release edit v1.2.3 --notes-file notes.md',
@@ -623,6 +633,11 @@ test('allows replacing only a release description from a notes file', () => {
     'git remote -v show origin; gh release edit v1.2.3 --notes-file notes.md',
     'git remote get-url origin; gh release edit v1.2.3 --notes-file notes.md',
     'gh repo set-default -v; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --get remote.origin.url; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --local --get-all remote.origin.url; gh release edit v1.2.3 --notes-file notes.md',
+    'git config --file .git/config --list; gh release edit v1.2.3 --notes-file notes.md',
+    'git config get remote.origin.url; gh release edit v1.2.3 --notes-file notes.md',
+    'gh release edit v1.2.3 --notes-file docs/dev-notes.md',
   ]);
 });
 
