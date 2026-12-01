@@ -11,10 +11,10 @@
     longer kills the helper.
   - Eve reports accurate delivery status. After you stop, Eve brings the window
     you started in back to the front only within about 3 seconds of the
-    transcript arriving, and only if you haven't switched windows since you
-    stopped. If you switched away before stopping and stayed there, Eve can
-    still bring that window back within those 3 seconds. Otherwise the text is
-    kept in History and Eve says it was not pasted.
+    transcript arriving, and only while the window that was in front when you
+    stopped is still in front. That includes the case where you switched away
+    before stopping. Otherwise the text is kept in History and Eve says it was
+    not pasted.
   - The first dictation in a fresh Windows session now pastes before anything
     else has been copied to the clipboard. Eve also retries brief clipboard
     locks and tolerates CRLF line-ending changes when it checks its own
