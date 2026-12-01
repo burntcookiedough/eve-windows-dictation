@@ -9,6 +9,8 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
+# electron-builder resources for the Windows installer are source.
+!/app/build/
 develop-eggs/
 dist/
 downloads/

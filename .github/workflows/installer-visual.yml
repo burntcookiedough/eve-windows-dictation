@@ -1,0 +1,136 @@
+name: Installer Visual Capture
+
+# Builds the unsigned nsis-web installer on a disposable GitHub-hosted Windows
+# runner, installs it into RUNNER_TEMP while photographing the window, then
+# uninstalls it. Needs no secrets and publishes nothing; screenshots are a
+# workflow artifact for human review.
+
+on:
+  workflow_dispatch:
+    inputs:
+      capture_150:
+        description: 'Also try a second pass at 150% display scale'
+        required: false
+        type: boolean
+        default: true
+  pull_request:
+    branches:
+      - trunk
+    paths:
+      - .github/workflows/installer-visual.yml
+      - app/build/**
+      - scripts/installer-visual-capture.ps1
+      - scripts/installer-visual-serve.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eve-installer-visual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      PAYLOAD_PORT: '8763'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Require a disposable GitHub-hosted runner
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:OS -ne 'Windows_NT') {
+            throw 'Installer visual capture requires a disposable GitHub-hosted Windows runner.'
+          }
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.12.23'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Prepare release server dependencies
+        shell: pwsh
+        working-directory: server
+        run: uv sync --python 3.11.17 --no-dev --extra release --frozen
+
+      - name: Prepare relocatable Python runtime
+        shell: pwsh
+        run: ./scripts/prepare-python-runtime.ps1 -PythonVersion 3.11.17
+
+      - name: Install app dependencies
+        shell: pwsh
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: Build unsigned web installer with a localhost payload URL
+        shell: pwsh
+        working-directory: app
+        env:
+          DEBUG: electron-builder
+        run: |
+          bun run notices:generate
+          if ($LASTEXITCODE -ne 0) { throw 'Notice generation failed.' }
+          bun run build
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
+          # QA-only override: the stub downloads its payload from the capture
+          # script's localhost server. Every other define comes from package.json.
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $url = "http://127.0.0.1:$env:PAYLOAD_PORT/murmur-$version-x64.nsis.7z"
+          node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false }, nsisWeb: { appPackageUrl: '$url' } } }).catch(e => { console.error(e); process.exitCode=1; })" *> "$env:RUNNER_TEMP/electron-builder.log"
+          $code = $LASTEXITCODE
+          Get-Content "$env:RUNNER_TEMP/electron-builder.log" | Select-String -NotMatch 'Command line defined' | Select-Object -Last 40
+          if ($code -ne 0) { throw 'Unsigned QA packaging failed.' }
+
+      - name: Record generated NSIS identity defines
+        shell: pwsh
+        run: |
+          $evidence = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/eve-installer-visual-evidence"
+          $defines = Select-String -Path "$env:RUNNER_TEMP/electron-builder.log" -Pattern 'Command line defined: "([^"]*)"' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value } |
+            Where-Object { $_ -notmatch '^(APP_64=|UNINSTALLER_OUT_FILE=|APP_64_HASH=|APP_64_UNPACKED_SIZE=|ESTIMATED_SIZE=)' } |
+            ForEach-Object { $_ -replace [regex]::Escape($env:GITHUB_WORKSPACE), '<workspace>' } |
+            Sort-Object -Unique
+          $defines | Set-Content -Path "$evidence/nsis-defines.txt" -Encoding utf8
+          $defines | ForEach-Object { Write-Host $_ }
+          foreach ($required in @('APP_GUID=0204d005-75b3-5b31-b1f6-ef2831e2b204', 'UNINSTALL_APP_KEY=0204d005-75b3-5b31-b1f6-ef2831e2b204',
+              'APP_ID=io.github.burntcookiedough.eve', 'APP_PACKAGE_NAME=murmur', 'APP_FILENAME=murmur', 'PRODUCT_NAME=Eve', 'SHORTCUT_NAME=Eve', 'ONE_CLICK')) {
+            if ($defines -notcontains $required) { throw "Missing frozen identity define: $required" }
+          }
+          if (@($defines | Where-Object { $_ -match '^INSTALL_MODE_PER_ALL_USERS' }).Count -ne 0) { throw 'Per-machine install mode appeared.' }
+
+      - name: Capture installer at the runner's default scale
+        shell: pwsh
+        run: ./scripts/installer-visual-capture.ps1 -Mode Capture -Label dpi100 -Port $env:PAYLOAD_PORT
+
+      - name: Switch the display to 150%
+        id: scale
+        if: github.event_name == 'pull_request' || inputs.capture_150
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/installer-visual-capture.ps1 -Mode SetScale -ScalePercent 150
+
+      - name: Capture installer at 150%
+        if: steps.scale.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/installer-visual-capture.ps1 -Mode Capture -Label dpi150 -Port $env:PAYLOAD_PORT
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-visual-${{ github.run_id }}
+          path: ${{ runner.temp }}/eve-installer-visual-evidence
+          retention-days: 14
+          if-no-files-found: warn
