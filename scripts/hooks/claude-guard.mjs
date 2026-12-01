@@ -1,12 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { posix } from 'node:path';
 
 const releaseTag = /^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const fullSha = /^[\da-f]{40}$/i;
 const tagPushMessage = 'Publishing Git tags requires git push origin refs/tags/<release-tag> with exactly one ref.';
 const releaseMessage = 'GitHub release changes require gh release create <release-tag> --draft --verify-tag'
   + ' [--target <40-hex-commit>], or gh release upload <release-tag> <files> to an existing draft'
-  + ' without --clobber, and no --repo. Publish through release.yml.';
+  + ' without --clobber, or gh release edit <release-tag> --notes-file <file> to replace only the'
+  + ' description, and no --repo. Publish through release.yml.';
 const environmentMessage = 'Run release commands without changing Git or GitHub CLI environment variables'
   + ' in the same command.';
 
@@ -81,6 +83,38 @@ function isPlainReleaseCommand(words, context, changedBefore) {
   return !context.cmd && !changedBefore && !context.environment
     && !words.some((word) => /^(?:-C|--git-dir|--work-tree)(?:=|$)/.test(word))
     && !['(', '{'].includes(words.terminator) && words.raw.every(isLiteralWord);
+}
+
+// A `git config` call is a read only when, after scope and format options, its first
+// word selects a read and no write option appears anywhere. A trailing word such as
+// `get` can be a value pattern of a write, e.g. `--replace-all key value get`.
+const configScopeOptions = new Set([
+  '--global', '--system', '--local', '--worktree', '--show-origin', '--show-scope',
+  '-z', '--null', '--name-only', '--includes', '--no-includes',
+]);
+const configValueOptions = new Set(['--file', '-f', '--blob', '--type']);
+const configReads = new Set([
+  'get', 'list', '--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color',
+  '--get-colorbool', '-l', '--list',
+]);
+const configWrites = /^(?:--(?:add|replace-all|unset|unset-all|rename-section|remove-section|edit)|-e)(?:=|$)/;
+function isConfigRead(operands) {
+  if (operands.some((arg) => configWrites.test(arg))) return false;
+  let index = 0;
+  while (index < operands.length) {
+    const arg = operands[index];
+    if (configScopeOptions.has(arg) || /^--(?:file|blob|type)=/.test(arg)) index += 1;
+    else if (configValueOptions.has(arg)) index += 2;
+    else break;
+  }
+  return configReads.has(operands[index]);
+}
+
+// `git remote` accepts -v/--verbose before its subcommand, so skip them first.
+// Listing remotes, `show`, and `get-url` only read configuration.
+function isRemoteWrite(operands) {
+  const rest = operands.filter((arg) => arg !== '-v' && arg !== '--verbose');
+  return rest.length > 0 && !['show', 'get-url'].includes(rest[0]);
 }
 
 function isTrunk(ref) {
@@ -171,6 +205,31 @@ function allowsGitHubRelease(operation, operands) {
     }
   }
   return create ? draft && verifyTag : hasFile;
+}
+
+// Replacing only a release's description is allowed on any release, including a
+// published one: `gh release edit <tag> --notes-file <file>` with no other option. It
+// cannot change the tag, target, draft or prerelease state, title, or assets.
+function allowsReleaseNotesEdit(operands) {
+  const [name, ...args] = operands;
+  if (!releaseTag.test(name ?? '')) return false;
+  const file = args.length === 2 && ['--notes-file', '-F'].includes(args[0]) ? args[1]
+    : args.length === 1 && args[0].startsWith('--notes-file=') ? args[0].slice('--notes-file='.length)
+      : undefined;
+  // Device paths such as /dev/stdin or CON read the notes from standard input instead.
+  return typeof file === 'string' && file.length > 0 && !file.startsWith('-') && isPlainNotesFile(file);
+}
+
+// The notes must come from an ordinary file, never standard input or a device. After
+// normalizing, refuse rooted paths (/dev/stdin, /./proc/self/fd/0, \\.\CON, \\?\...),
+// any `..` segment, and a final segment that is a Windows device name. A relative path
+// or a drive-letter path such as E:/notes/beta.md stays allowed.
+function isPlainNotesFile(file) {
+  const normalized = posix.normalize(file.replace(/\\/g, '/'));
+  if (normalized.startsWith('/')) return false;
+  const segments = normalized.split('/');
+  if (segments.includes('..')) return false;
+  return !/^(?:con|conin\$|conout\$|nul|aux|prn|com\d|lpt\d)(?:\.|$)/i.test(segments.at(-1) ?? '');
 }
 
 const draftReleases = new Map();
@@ -311,15 +370,28 @@ function blockedGitHubOperation(words, cwd, context, changedBefore) {
     return 'GitHub CLI aliases can hide release changes. Run the full gh command instead.';
   }
   if (args[top] === 'api') return blockedGitHubApi(words, top, context);
+  // `gh repo set-default` changes which repository later gh commands target.
+  // Only the bare read-only form is exempt: a later --view=false would re-enable writing.
+  if (args[top] === 'repo' && args[subcommand] === 'set-default'
+    && !(args.length === subcommand + 2 && ['-v', '--view'].includes(args[subcommand + 1]))) {
+    context.configChanged = true;
+  }
   if (args[top] !== 'release') return;
   const operation = args[subcommand];
   if (!['create', 'new', 'upload', 'delete', 'delete-asset', 'edit'].includes(operation)) return;
   if (context.environment) return environmentMessage;
+  // A remote or default-repository change earlier in the same command can redirect
+  // the release command to another repository.
+  if (context.configChanged) {
+    return 'Run release commands as their own command after changing Git config, remotes, or the gh default repository.';
+  }
   // Release commands always target the repository of the current checkout, so they take
   // no global flags such as --repo or -R before the subcommand.
   if (!isPlainReleaseCommand(words, context, changedBefore) || top !== 0 || subcommand !== 1
-    || !['create', 'new', 'upload'].includes(operation)
-    || !allowsGitHubRelease(operation, args.slice(subcommand + 1))) {
+    || !['create', 'new', 'upload', 'edit'].includes(operation)
+    || !(operation === 'edit'
+      ? allowsReleaseNotesEdit(args.slice(subcommand + 1))
+      : allowsGitHubRelease(operation, args.slice(subcommand + 1)))) {
     return releaseMessage;
   }
   if (operation === 'upload' && !isDraftRelease(args[subcommand + 1], cwd)) {
@@ -367,10 +439,8 @@ function blockedOperation(words, cwd, context) {
   }
   // The hook reads Git config before the shell runs, so an earlier config write in the
   // same command makes that read stale. Only explicit reads leave config unchanged.
-  if ((operation === 'config' && !operands.some((arg) => /^--get/.test(arg)
-      || ['-l', '--list', 'get', 'list'].includes(arg)))
-    || (operation === 'remote' && operands.length
-      && !['-v', '--verbose', 'show', 'get-url'].includes(operands[0]))) {
+  if ((operation === 'config' && !isConfigRead(operands))
+    || (operation === 'remote' && isRemoteWrite(operands))) {
     context.configChanged = true;
   }
 

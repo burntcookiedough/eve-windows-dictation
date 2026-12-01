@@ -6,6 +6,7 @@ import {
   calcProcessingRatio,
   calcWordsPerMinute,
   countWords,
+  formatDayUnit,
   getLocalDayKey,
   getRangeStart,
   isInsightsRange,
@@ -190,6 +191,15 @@ describe('insights helpers', () => {
     expect(Number.isFinite(trend?.words)).toBe(true);
     expect(Number.isFinite(trend?.audioSeconds)).toBe(true);
     expect(Number.isFinite(trend?.processingMs)).toBe(true);
+  });
+
+  test('formats day units as singular only for count 1', () => {
+    expect(formatDayUnit(0)).toBe('days');
+    expect(formatDayUnit(1)).toBe('day');
+    expect(formatDayUnit(2)).toBe('days');
+    expect(formatDayUnit(null)).toBe('days');
+    expect(formatDayUnit(undefined)).toBe('days');
+    expect(formatDayUnit(Number.NaN)).toBe('days');
   });
 
 });
