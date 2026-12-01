@@ -82,6 +82,7 @@ def test_nsis_web_identity_and_data_retention_are_explicit() -> None:
         "artifactName": "Eve.Web.Setup.${version}.${ext}",
         "shortcutName": "Eve",
         "uninstallDisplayName": "Eve ${version}",
+        "include": "build/installer.nsh",
     }
 
 
@@ -123,6 +124,7 @@ def test_electron_builder_publish_targets_release_repository() -> None:
             "provider": "github",
             "owner": "burntcookiedough",
             "repo": "eve-windows-dictation",
+            "publishAutoUpdate": False,
         }
     ]
 
@@ -245,7 +247,7 @@ def test_release_workflow_verifies_existing_draft_without_rebuilding() -> None:
     assert "workflow_dispatch:" in contents
     assert "production-release" in contents
     assert "publish_prerelease" in contents
-    assert "release-artifacts.ps1 -Mode Verify" in contents
+    assert "release-artifacts.ps1 -Mode VerifyRelease" in contents
     assert 'gh api "repos/${{ github.repository }}/releases/$env:EXPECTED_RELEASE_ID"' in contents
     assert "'Accept: application/octet-stream'" in contents
     assert "gh release download" not in contents

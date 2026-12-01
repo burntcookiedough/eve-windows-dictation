@@ -130,13 +130,15 @@
       "deleteAppDataOnUninstall": false,
       "artifactName": "Eve.Web.Setup.${version}.${ext}",
       "shortcutName": "Eve",
-      "uninstallDisplayName": "Eve ${version}"
+      "uninstallDisplayName": "Eve ${version}",
+      "include": "build/installer.nsh"
     },
     "publish": [
       {
         "provider": "github",
         "owner": "burntcookiedough",
-        "repo": "eve-windows-dictation"
+        "repo": "eve-windows-dictation",
+        "publishAutoUpdate": false
       }
     ],
     "beforePack": "./scripts/before-pack.cjs"

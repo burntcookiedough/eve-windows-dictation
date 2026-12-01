@@ -22,7 +22,6 @@ function New-CandidateArtifactSet {
     param(
         [Parameter(Mandatory)][string]$SourceBuildDir,
         [Parameter(Mandatory)][string]$WinUnpackedDir,
-        [Parameter(Mandatory)][string]$LegalNoticesFile,
         [Parameter(Mandatory)][string]$TargetDir,
         [Parameter(Mandatory)][string]$CandidateVersion,
         [Parameter(Mandatory)][string]$ExpectedCommit,
@@ -31,18 +30,23 @@ function New-CandidateArtifactSet {
     Assert-ExpectedCommit -Commit $ExpectedCommit -RepoRoot $RepoRoot
     if ($CandidateVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid candidate version.' }
     if (Test-Path -LiteralPath $TargetDir) { throw 'Target candidate artifact directory already exists and is not empty or owned by an earlier attempt.' }
+    if (Test-Path -LiteralPath (Join-Path $SourceBuildDir 'latest.yml')) { throw 'Unexpected latest.yml in nsis-web build output.' }
+    foreach ($legalFile in @('resources/legal/THIRD_PARTY_NOTICES.txt', 'resources/legal/LICENSE.txt', 'resources/legal/NOTICE.txt')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $WinUnpackedDir $legalFile) -PathType Leaf)) {
+            throw "Bundled candidate legal resource is missing: $legalFile"
+        }
+    }
     $runtimeVersion = Get-CandidateRuntimeVersion -WinUnpackedDir $WinUnpackedDir
     Assert-SevenZipArchiveMethods -ArchivePath (Join-Path $SourceBuildDir "murmur-$CandidateVersion-x64.nsis.7z") -AppDir (Join-Path $RepoRoot 'app')
     New-Item -ItemType Directory -Path $TargetDir | Out-Null
-    $names = @("Eve.Web.Setup.$CandidateVersion.exe", "murmur-$CandidateVersion-x64.nsis.7z", 'latest.yml', 'THIRD_PARTY_NOTICES.txt')
+    $names = @("Eve.Web.Setup.$CandidateVersion.exe", "murmur-$CandidateVersion-x64.nsis.7z")
     foreach ($name in $names) {
-        $source = if ($name -eq 'THIRD_PARTY_NOTICES.txt') { $LegalNoticesFile } else { Join-Path $SourceBuildDir $name }
-        Copy-Item -LiteralPath $source -Destination (Join-Path $TargetDir $name) -ErrorAction Stop
+        Copy-Item -LiteralPath (Join-Path $SourceBuildDir $name) -Destination (Join-Path $TargetDir $name) -ErrorAction Stop
     }
-    foreach ($algorithm in @('SHA256','SHA512')) {
-        @(foreach ($name in $names) { "{0} *{1}" -f (Get-FileHash -LiteralPath (Join-Path $TargetDir $name) -Algorithm $algorithm).Hash.ToLowerInvariant(), $name }) |
-            Set-Content -LiteralPath (Join-Path $TargetDir "$($algorithm)SUMS.txt") -Encoding ascii
-    }
+    $checksumsPath = Join-Path $TargetDir 'SHA256SUMS.txt'
+    @(foreach ($name in $names) { "{0} *{1}" -f (Get-FileHash -LiteralPath (Join-Path $TargetDir $name) -Algorithm SHA256).Hash.ToLowerInvariant(), $name }) |
+        Set-Content -LiteralPath $checksumsPath -Encoding ascii
+    $checksumsHash = (Get-FileHash -LiteralPath $checksumsPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $releaseScript = Join-Path $RepoRoot 'scripts/release-artifacts.ps1'
     & $releaseScript -Mode Create -ArtifactDir $TargetDir -ExpectedTag "v$CandidateVersion" -ExpectedCommit $ExpectedCommit
     $manifest = Join-Path $TargetDir "eve-v$CandidateVersion-artifact-manifest.json"
@@ -54,6 +58,7 @@ function New-CandidateArtifactSet {
     [ordered]@{
         schema=1;tag="v$CandidateVersion";commit=$ExpectedCommit;version=$CandidateVersion
         manifestSha256=$manifestHash
+        checksumsSha256=$checksumsHash
         payloadManifestSha256=(Get-FileHash -LiteralPath (Join-Path $qa 'candidate-payload-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
         build=@{signed=$false;allowUnsigned=$true;publish='never';target='nsis-web'}
         tools=@{node=(& node --version);bun=(& bun --version);uv=(& uv --version);bundledPython=$runtimeVersion}

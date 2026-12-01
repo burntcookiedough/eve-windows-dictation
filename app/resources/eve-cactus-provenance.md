@@ -44,3 +44,22 @@ The ICO entries are 16, 20, 24, 32, 40, 48, 64, 128, and 256 pixels. Run
 
 This is an originality record, not a formal trademark opinion. A pre-release
 name/mark-similarity and legal review remains deferred.
+
+## Installer mascot art
+
+- Created: 2026-12-01 (Asia/Calcutta)
+- Location: `../build/`, the electron-builder build-resources folder. Only the installer
+  stub embeds these files.
+- Source: `../build/art-src/eve-mascot.svg`, the same geometry as the Home mascot in
+  `src/renderer/app/components/Cactus.svelte`. Ink `#2B2725`, background `#F6F2EC`,
+  ground `#E6DCCF`.
+- Generator: `python ../build/art-src/make.py <scratch folder>` renders the SVG in
+  headless Chrome at 1x, 1.5x and 2x and writes 24-bit BMPs with Pillow. Copy them into
+  `../build/`.
+- Privacy: synthetic vector art; no personal data or user content.
+
+| File | Size | Use |
+| --- | --- | --- |
+| `installerHero-100.bmp` | 240 x 300 | `installer.nsh` hero at 96 DPI |
+| `installerHero-150.bmp` | 360 x 450 | `installer.nsh` hero at 97-144 DPI |
+| `installerHero-200.bmp` | 480 x 600 | `installer.nsh` hero above 144 DPI |
