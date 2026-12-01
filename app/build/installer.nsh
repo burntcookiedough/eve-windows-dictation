@@ -43,11 +43,12 @@ ManifestDPIAware true
 !define EVE_COL_X 312
 !define EVE_COL_W 384
 !define EVE_PAGE_Y 210
-!define EVE_PAGE_H 112
+!define EVE_PAGE_H 132
 !define EVE_BAR_Y 6
 !define EVE_BAR_H 8
 
 !define EVE_SS_TEXT 0x50000080 ; WS_CHILD|WS_VISIBLE|SS_NOPREFIX
+!define EVE_SS_TEXT_VCENTER 0x50000280 ; plus SS_CENTERIMAGE
 !define EVE_SS_BITMAP 0x5000000E ; WS_CHILD|WS_VISIBLE|SS_BITMAP
 
 Var evePage
@@ -83,12 +84,12 @@ Var eveWinH
 !macroend
 
 ; Creates a static text control at a logical rect and leaves its handle in $0.
-!macro EVE_LABEL PARENT TEXT X Y W H FONT COLOR
+!macro EVE_LABEL PARENT TEXT X Y W H FONT COLOR STYLE
   ${EveScale} $R6 ${X}
   ${EveScale} $R7 ${Y}
   ${EveScale} $R8 ${W}
   ${EveScale} $R9 ${H}
-  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "${TEXT}", i ${EVE_SS_TEXT}, i R6, i R7, i R8, i R9, p ${PARENT}, p 0, p 0, p 0) p .r0'
+  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "${TEXT}", i ${STYLE}, i R6, i R7, i R8, i R9, p ${PARENT}, p 0, p 0, p 0) p .r0'
   SendMessage $0 ${WM_SETFONT} ${FONT} 0
   SetCtlColors $0 ${COLOR} ${EVE_BG}
 !macroend
@@ -195,9 +196,9 @@ Function eveInstFilesShow
   System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i ${EVE_SS_BITMAP}, i R6, i R7, i R8, i R9, p $HWNDPARENT, p 0, p 0, p 0) p .r0'
   SendMessage $0 0x0172 0 $1 ; STM_SETIMAGE, IMAGE_BITMAP
 
-  !insertmacro EVE_LABEL $HWNDPARENT "Installing Eve" ${EVE_COL_X} 108 ${EVE_COL_W} 52 $R0 ${EVE_INK}
-  !insertmacro EVE_LABEL $HWNDPARENT "Preparing your local transcription engine" ${EVE_COL_X} 164 ${EVE_COL_W} 26 $R1 ${EVE_MUTED}
-  !insertmacro EVE_LABEL $HWNDPARENT "Private by design   ·   Runs locally   ·   No account required" 40 398 520 22 $R2 ${EVE_MUTED}
+  !insertmacro EVE_LABEL $HWNDPARENT "Installing Eve" ${EVE_COL_X} 108 ${EVE_COL_W} 52 $R0 ${EVE_INK} ${EVE_SS_TEXT}
+  !insertmacro EVE_LABEL $HWNDPARENT "Preparing your local transcription engine" ${EVE_COL_X} 164 ${EVE_COL_W} 26 $R1 ${EVE_MUTED} ${EVE_SS_TEXT}
+  !insertmacro EVE_LABEL $HWNDPARENT "Private by design   ·   Runs locally   ·   No account required" 40 398 520 22 $R2 ${EVE_MUTED} ${EVE_SS_TEXT}
 
   ; Progress area: the INSTFILES page itself, moved under the subtitle.
   ${EveScale} $R6 ${EVE_COL_X}
@@ -231,14 +232,18 @@ Function eveInstFilesShow
   ; Zero size until customCheckAppRunning; SpiderBanner copies this rect.
   System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i 0, i 0, i 0x34)'
 
-  ; Native status line under the bar, plus a quiet hint.
-  !insertmacro EVE_PLACE $evePage 1006 0 30 ${EVE_COL_W} 24
+  ; Native status line under the bar, plus a quiet hint. During the download
+  ; inetc drives the bar and the status line itself and draws its own block
+  ; inside this page: a second progress bar under the status line and its
+  ; Cancel button. The hint is tall and vertically centred so it covers that
+  ; second bar; the area is tall enough to show inetc's working Cancel.
+  !insertmacro EVE_PLACE $evePage 1006 0 30 ${EVE_COL_W} 23
   SendMessage $0 ${WM_SETFONT} $R1 0
   SetCtlColors $0 ${EVE_INK} ${EVE_BG}
   SendMessage $0 ${WM_SETTEXT} 0 "STR:Getting things ready…"
-  !insertmacro EVE_LABEL $evePage "This may take a minute." 0 58 ${EVE_COL_W} 22 $R2 ${EVE_SOFT}
+  !insertmacro EVE_LABEL $evePage "This may take a minute." 0 53 ${EVE_COL_W} 34 $R2 ${EVE_SOFT} ${EVE_SS_TEXT_VCENTER}
 
-  ; System Cancel, bottom right, in the body font.
+  ; System Cancel, bottom right, in the body font, until the banner is gone.
   !insertmacro EVE_PLACE $HWNDPARENT 2 600 392 88 30
   SendMessage $0 ${WM_SETFONT} $R2 0
 
@@ -264,6 +269,10 @@ Function eveShowProgressBar
     ${Loop}
     System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i $eveWinX, i $eveWinY, i $eveWinW, i $eveWinH, i 0x14)'
     ShowWindow $evePage ${SW_SHOW}
+    ; NSIS keeps the system Cancel disabled for the whole install. inetc shows
+    ; the working Cancel during the download, so the disabled copy goes.
+    GetDlgItem $0 $HWNDPARENT 2
+    ShowWindow $0 ${SW_HIDE}
     GetDlgItem $0 $evePage 1004
     System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i $eveBarW, i $eveBarH, i 0x54)'
     GetDlgItem $0 $evePage 1006
