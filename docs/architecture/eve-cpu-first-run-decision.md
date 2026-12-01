@@ -2,7 +2,7 @@
 
 > **Historical September 2026 decision record.** Fresh CPU-only Eve profiles still
 > seed `small`. User-mode live partial transcription discussed below was later
-> removed in `v0.9.0-beta.3` (Lab only; regular dictation inserts once on stop).
+> removed in `v0.9.0-beta.1` (Lab only; regular dictation inserts once on stop).
 
 This follow-up uses the same packaged Windows CPU candidate and WebSocket stop-to-final-text harness as [the original benchmark](eve-cpu-dictation-benchmark.md). It answers which model a **new** CPU-only Eve profile should select. Existing profiles retain their saved choice or the historical `large-v3-turbo` default. Model files are downloaded separately from the installer.
 

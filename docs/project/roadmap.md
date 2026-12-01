@@ -28,8 +28,9 @@ The identity and privacy boundaries remain governed by [ADR-001](../architecture
 - Alpha.4 narrowed the runtime to Faster-Whisper; alpha.5 added History export.
 - Alpha.6 introduced the lean CPU package and optional NVIDIA pack; alpha.7 hardened security.
 - Alpha.8 bounded Long Dictation PCM retention. PR #97 completed cosmetic fixture cleanup.
-- Alpha.9 stabilized CPU first-run defaults (`small`), GPU-pack lifecycle recovery, and simulated acceptance controls.
-- Milestone M1 (`v0.9.0-beta.1`–`v0.9.0-beta.3`) closed with reliable guarded pasting, opt-in History retention, notify-only update checks, final-only user dictation (Lab-only live drafts), unified Delivery and text toggles, and simplified Settings/History.
+- Alpha.6 also made `small` the CPU first-run default; alpha.9 stabilized GPU-pack lifecycle recovery.
+- `v0.9.0-beta.1` added simulated acceptance gates on hosted runners.
+- Pre-releases `v0.9.0-beta.1`–`v0.9.0-beta.3` (milestones M0 and M1; M1 is closed) delivered reliable guarded pasting, opt-in History retention, notify-only update checks, final-only user dictation (Lab-only live drafts), unified Delivery and text toggles, and simplified Settings/History.
 
 Issue #57 is closed as completed. Its old backlog and the retired feature checklist
 are historical records, not pending implementation instructions. Trademark work remains separate.

@@ -15,9 +15,9 @@ explicit Faster-Whisper Hugging Face repository or local model path via
 `server-settings.json`, the server settings API, or `MURMUR_WHISPER_MODEL`.
 
 Selecting a preset in the **Speech model** sheet and choosing **use model** persists
-the setting and asks the model runtime to prepare the selected model (while
-**apply changes** under **Troubleshooting** applies Device, Precision, or Language
-edits). Eve keeps the current ready model serving sessions while a replacement
+the setting and asks the model runtime to prepare the selected model (Device and
+Precision edits under **Troubleshooting** take effect with **apply changes**;
+**Language** is under **Advanced**). Eve keeps the current ready model serving sessions while a replacement
 downloads, loads, validates, and commits. A selection is not current until the server
 reports that model ready; a failed candidate leaves the previous model usable.
 
