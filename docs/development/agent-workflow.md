@@ -55,7 +55,11 @@ work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
   blocks the upload.
 - `gh release edit <tag> --notes-file <file>` (or `-F <file>`) replaces only the
   description of a draft or published release, for example to correct release
-  notes. Any other option, such as `--draft`, `--prerelease`, `--latest`,
+  notes. `gh release edit` selects by tag, so first confirm that exactly one
+  release (draft or published) exists for that tag
+  (`gh api repos/burntcookiedough/eve-windows-dictation/releases --paginate --jq '.[] | select(.tag_name=="<tag>") | .id'`);
+  if more than one exists, stop and ask the owner to delete the stale draft in
+  the GitHub UI. Any other option, such as `--draft`, `--prerelease`, `--latest`,
   `--tag`, `--target`, `--title` or `--notes`, blocks the command, as does
   reading notes from standard input (`-`).
 
