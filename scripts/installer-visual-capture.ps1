@@ -23,12 +23,16 @@ function Save-Window([IntPtr]$Handle, [string]$Path) {
     $bitmap = [System.Drawing.Bitmap]::new($rect.Right - $rect.Left, $rect.Bottom - $rect.Top)
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     $hdc = $graphics.GetHdc()
-    # PW_RENDERFULLCONTENT includes child windows that plugin threads own.
-    [void][EveVisual.Win32]::PrintWindow($Handle, $hdc, 2)
-    $graphics.ReleaseHdc($hdc)
-    $graphics.Dispose()
-    $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
-    $bitmap.Dispose()
+    try {
+        # PW_RENDERFULLCONTENT includes child windows that plugin threads own.
+        $printed = [EveVisual.Win32]::PrintWindow($Handle, $hdc, 2)
+        $graphics.ReleaseHdc($hdc)
+        if (-not $printed) { throw 'PrintWindow failed.' }
+        $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $graphics.Dispose()
+        $bitmap.Dispose()
+    }
 }
 
 function Stop-EveProcesses([string]$Dir) {
@@ -57,6 +61,10 @@ $python = (& uv python find 3.11.17).Trim()
 $server = Start-Process $python -PassThru -NoNewWindow -ArgumentList @(
     '-I', (Join-Path $PSScriptRoot 'installer-visual-serve.py'), $payload, $Port, $DownloadSeconds)
 try {
+    for ($i = 0; -not (Test-NetConnection 127.0.0.1 -Port $Port -InformationLevel Quiet -WarningAction SilentlyContinue); $i++) {
+        if ($i -ge 30 -or $server.HasExited) { throw 'Payload server did not start.' }
+        Start-Sleep -Milliseconds 500
+    }
     $installer = Start-Process (Join-Path $stage "Eve.Web.Setup.$version.exe") -ArgumentList "/D=$installDir" -PassThru
     $null = $installer.Handle # keeps ExitCode readable after exit
     $started = Get-Date
@@ -68,9 +76,10 @@ try {
         $installer.Refresh()
         $handle = $installer.MainWindowHandle
         if ($elapsed -ge $next -and $handle -ne [IntPtr]::Zero -and [EveVisual.Win32]::IsWindowVisible($handle)) {
-            $shots++
-            try { Save-Window $handle (Join-Path $evidence ('installer-{0:D2}-{1:D3}s.png' -f $shots, [int]$elapsed)) }
-            catch { Write-Host "Screenshot skipped: $($_.Exception.Message)" }
+            try {
+                Save-Window $handle (Join-Path $evidence ('installer-{0:D3}s.png' -f [int]$elapsed))
+                $shots++
+            } catch { Write-Host "Screenshot skipped: $($_.Exception.Message)" }
             $next = $elapsed + $EverySeconds
         }
         [void]$installer.WaitForExit(250)

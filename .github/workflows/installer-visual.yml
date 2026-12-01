@@ -71,4 +71,4 @@ jobs:
           name: installer-visual-${{ github.run_id }}
           path: ${{ runner.temp }}/eve-installer-visual/evidence
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: error

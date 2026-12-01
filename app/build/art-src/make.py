@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
-OUT = sys.argv[1]
+OUT = os.path.abspath(sys.argv[1])
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 BG, GROUND = "#F6F2EC", "#E6DCCF"
 SVG = (Path(__file__).with_name("eve-mascot.svg").read_text(encoding="utf-8")
