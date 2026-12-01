@@ -43,7 +43,7 @@ ManifestDPIAware true
 !define EVE_COL_X 312
 !define EVE_COL_W 384
 !define EVE_PAGE_Y 210
-!define EVE_PAGE_H 132
+!define EVE_PAGE_H 122
 !define EVE_BAR_Y 6
 !define EVE_BAR_H 8
 
@@ -241,7 +241,7 @@ Function eveInstFilesShow
   SendMessage $0 ${WM_SETFONT} $R1 0
   SetCtlColors $0 ${EVE_INK} ${EVE_BG}
   SendMessage $0 ${WM_SETTEXT} 0 "STR:Getting things ready…"
-  !insertmacro EVE_LABEL $evePage "This may take a minute." 0 53 ${EVE_COL_W} 34 $R2 ${EVE_SOFT} ${EVE_SS_TEXT_VCENTER}
+  !insertmacro EVE_LABEL $evePage "This may take a minute." 0 53 ${EVE_COL_W} 27 $R2 ${EVE_SOFT} ${EVE_SS_TEXT_VCENTER}
 
   ; System Cancel, bottom right, in the body font, until the banner is gone.
   !insertmacro EVE_PLACE $HWNDPARENT 2 600 392 88 30
