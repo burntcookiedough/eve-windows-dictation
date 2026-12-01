@@ -2,10 +2,11 @@
 
 import logging
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable
 
 from faster_whisper import WhisperModel
 from huggingface_hub import snapshot_download
@@ -178,6 +179,34 @@ def _build_options(settings: Settings) -> WhisperTranscribeOptions:
         vad_filter=settings.whisper_vad_filter,
         vad_parameters=vad_parameters,
     )
+
+
+_SHORT_WINDOW_BUCKET_FRAMES = 500
+_SHORT_WINDOW_MIN_PAD_FRAMES = 100
+_SHORT_WINDOW_DEFAULT_MAX_FRAMES = 3000
+_TINY_MODEL_PATTERN = re.compile(r"(?:^|[/\\._-])tiny(?:$|[/\\._-])")
+
+
+def _is_tiny_model(model_name: str, model_path: str | None = None) -> bool:
+    """Exclude tiny checkpoints where shorter mel windows loop without 30 s padding."""
+    return any(
+        _TINY_MODEL_PATTERN.search(candidate.casefold())
+        for candidate in (model_name, model_path)
+        if candidate
+    )
+
+
+def _short_window_target_frames(
+    content_frames: int,
+    max_frames: int = _SHORT_WINDOW_DEFAULT_MAX_FRAMES,
+) -> int | None:
+    """Round short frames up to 500-frame buckets with >= 100 tail pad frames."""
+    if content_frames <= 0:
+        return None
+    padded_min = content_frames + _SHORT_WINDOW_MIN_PAD_FRAMES
+    buckets = (padded_min + _SHORT_WINDOW_BUCKET_FRAMES - 1) // _SHORT_WINDOW_BUCKET_FRAMES
+    target = max(_SHORT_WINDOW_BUCKET_FRAMES, buckets * _SHORT_WINDOW_BUCKET_FRAMES)
+    return target if target < max_frames else None
 
 
 # Approximate on-disk sizes for advanced built-in names that are intentionally
@@ -387,10 +416,15 @@ class WhisperEngine:
         )
 
     def create_session(self) -> "WhisperSession":
+        short_cpu_window = (
+            not self._cuda_active
+            and not _is_tiny_model(self._model_name, self._model_path)
+        )
         return WhisperSession(
             self._model,
             self._options,
             lambda latency: setattr(self, "_last_transcription_latency_s", latency),
+            short_cpu_window=short_cpu_window,
         )
 
     def shutdown(self) -> None:
@@ -413,11 +447,146 @@ class WhisperSession:
         model: WhisperModel,
         options: WhisperTranscribeOptions,
         report_latency: Callable[[float], None],
+        *,
+        short_cpu_window: bool = False,
     ) -> None:
         self._model = model
         self._options = options
         self._report_latency = report_latency
+        self._short_cpu_window = short_cpu_window
         self._last_result = TranscribeResult(text="", confidence=0.0, last_speech_end=None)
+
+    def _try_short_cpu_window(
+        self,
+        audio: NDArray[np.float32],
+        *,
+        hotwords: str | None,
+        beam_size: int,
+        temperature: float,
+        condition_on_previous_text: bool,
+        without_timestamps: bool,
+        word_timestamps: bool,
+        vad_filter: bool,
+    ) -> Iterable[object] | None:
+        """Encode short fixed-language CPU speech in 5 s min-padded mel buckets."""
+        if not self._short_cpu_window or not without_timestamps or word_timestamps:
+            return None
+
+        feature_extractor = getattr(self._model, "feature_extractor", None)
+        encode = getattr(self._model, "encode", None)
+        generate_segments = getattr(self._model, "generate_segments", None)
+        native_model = getattr(self._model, "model", None)
+        hf_tokenizer = getattr(self._model, "hf_tokenizer", None)
+        if not (
+            callable(feature_extractor)
+            and callable(encode)
+            and callable(generate_segments)
+            and native_model is not None
+            and hf_tokenizer is not None
+        ):
+            return None
+
+        is_multilingual = bool(getattr(native_model, "is_multilingual", True))
+        language = self._options.language
+        if language is None:
+            if is_multilingual:
+                return None
+            language = "en"
+        elif not is_multilingual and language != "en":
+            language = "en"
+
+        from faster_whisper.transcribe import (
+            Tokenizer,
+            TranscriptionOptions,
+            get_suppressed_tokens,
+            restore_speech_timestamps,
+        )
+        from faster_whisper.vad import (
+            VadOptions,
+            collect_chunks,
+            get_speech_timestamps,
+        )
+
+        speech_chunks = None
+        processed_audio = audio
+        if vad_filter:
+            vad_options = VadOptions(**self._options.vad_parameters)
+            speech_chunks = get_speech_timestamps(audio, vad_options)
+            if not speech_chunks:
+                return ()
+            audio_chunks, _ = collect_chunks(audio, speech_chunks)
+            processed_audio = np.concatenate(audio_chunks, axis=0)
+        if len(processed_audio) == 0:
+            return ()
+
+        features = feature_extractor(processed_audio)
+        content_frames = int(features.shape[-1]) - 1
+        max_frames = int(
+            getattr(feature_extractor, "nb_max_frames", _SHORT_WINDOW_DEFAULT_MAX_FRAMES)
+        )
+        target_frames = _short_window_target_frames(
+            content_frames, max_frames=max_frames
+        )
+        if target_frames is None:
+            return None
+
+        segment = features[:, :content_frames]
+        pad_value = float(segment.min())
+        # Silence sits near the log-mel floor, so zero padding tricks short windows into looping.
+        padded = np.pad(
+            segment,
+            ((0, 0), (0, target_frames - content_frames)),
+            constant_values=pad_value,
+        )
+        encoder_output = encode(padded)
+
+        tokenizer = Tokenizer(
+            hf_tokenizer,
+            is_multilingual,
+            task="transcribe",
+            language=language,
+        )
+        tx_options = TranscriptionOptions(
+            beam_size=beam_size,
+            best_of=5,
+            patience=1,
+            length_penalty=1,
+            repetition_penalty=1,
+            no_repeat_ngram_size=0,
+            log_prob_threshold=-1.0,
+            no_speech_threshold=0.6,
+            compression_ratio_threshold=2.4,
+            condition_on_previous_text=condition_on_previous_text,
+            prompt_reset_on_temperature=0.5,
+            temperatures=[temperature],
+            initial_prompt=None,
+            prefix=None,
+            suppress_blank=True,
+            suppress_tokens=get_suppressed_tokens(tokenizer, [-1]),
+            without_timestamps=True,
+            max_initial_timestamp=1.0,
+            word_timestamps=False,
+            prepend_punctuations="\"'“¿([{-",
+            append_punctuations="\"'.。,，!！?？:：”)]}、",
+            multilingual=False,
+            max_new_tokens=None,
+            clip_timestamps="0",
+            hallucination_silence_threshold=None,
+            hotwords=hotwords,
+        )
+        segments = generate_segments(
+            features,
+            tokenizer,
+            tx_options,
+            False,
+            encoder_output=encoder_output,
+        )
+        if speech_chunks:
+            sampling_rate = int(getattr(feature_extractor, "sampling_rate", 16000))
+            segments = restore_speech_timestamps(
+                segments, speech_chunks, sampling_rate
+            )
+        return segments
 
     def transcribe(
         self,
@@ -445,9 +614,8 @@ class WhisperSession:
 
         failure: Exception | None = None
         try:
-            segments, _info = self._model.transcribe(
+            segments = self._try_short_cpu_window(
                 audio,
-                language=self._options.language,
                 hotwords=hotwords,
                 beam_size=beam_size,
                 temperature=temperature,
@@ -455,8 +623,20 @@ class WhisperSession:
                 without_timestamps=without_timestamps,
                 word_timestamps=options.word_timestamps,
                 vad_filter=vad_filter,
-                vad_parameters=self._options.vad_parameters,
             )
+            if segments is None:
+                segments, _info = self._model.transcribe(
+                    audio,
+                    language=self._options.language,
+                    hotwords=hotwords,
+                    beam_size=beam_size,
+                    temperature=temperature,
+                    condition_on_previous_text=condition_on_previous_text,
+                    without_timestamps=without_timestamps,
+                    word_timestamps=options.word_timestamps,
+                    vad_filter=vad_filter,
+                    vad_parameters=self._options.vad_parameters,
+                )
             # Native inference runs during iteration, not just transcribe().
             for segment in segments:
                 text_parts.append(segment.text.strip())

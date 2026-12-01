@@ -7,7 +7,11 @@ import importlib
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
+
 from config import Settings
+from transcription.types import TranscribeOptions
 import transcription.engines.whisper as whisper
 
 
@@ -56,3 +60,312 @@ def test_whisper_shutdown_unloads_ctranslate2_model_and_reports_actual_device(
     assert engine.engine_info.cuda_active is True
     engine.shutdown()
     assert unload_calls == [None]
+
+
+@pytest.mark.parametrize(
+    ("content_frames", "max_frames", "expected"),
+    [
+        (0, 3000, None),
+        (-1, 3000, None),
+        (1, 3000, 500),
+        (400, 3000, 500),
+        (401, 3000, 1000),
+        (663, 3000, 1000),
+        (900, 3000, 1000),
+        (901, 3000, 1500),
+        (2400, 3000, 2500),
+        (2401, 3000, None),
+        (900, 1500, 1000),
+        (901, 1500, None),
+    ],
+)
+def test_short_window_target_frames_rounds_up_with_min_tail_padding(
+    content_frames: int,
+    max_frames: int,
+    expected: int | None,
+) -> None:
+    assert (
+        whisper._short_window_target_frames(content_frames, max_frames=max_frames)
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("model_name", "model_path", "expected"),
+    [
+        ("tiny", None, True),
+        ("tiny.en", None, True),
+        ("Systran/faster-whisper-tiny", None, True),
+        ("custom", "C:/models/faster-whisper-tiny.en", True),
+        ("small", None, False),
+        ("Systran/faster-distil-whisper-small.en", None, False),
+        ("custom", "C:/Users/destiny/models/small", False),
+    ],
+)
+def test_is_tiny_model_excludes_tiny_without_substring_false_positives(
+    model_name: str,
+    model_path: str | None,
+    expected: bool,
+) -> None:
+    assert whisper._is_tiny_model(model_name, model_path) is expected
+
+
+def _build_short_window_fake_engine(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    model_name: str = "small",
+    device: str = "cpu",
+    is_multilingual: bool = True,
+    language: str = "en",
+    without_timestamps: bool = True,
+    vad_filter: bool = True,
+    feature_frames: int = 664,
+):
+    model_path = tmp_path / f"{model_name}-model"
+    model_path.mkdir(exist_ok=True)
+    recorded: dict[str, object] = {
+        "encode_arrays": [],
+        "generate_calls": [],
+        "transcribe_calls": [],
+        "restore_calls": [],
+    }
+    raw_features = np.linspace(-1.75, 0.25, 80 * feature_frames, dtype=np.float32).reshape(
+        80, feature_frames
+    )
+
+    class FakeFeatureExtractor:
+        nb_max_frames = 3000
+        sampling_rate = 16000
+
+        def __call__(self, audio: np.ndarray) -> np.ndarray:
+            recorded["feature_audio_len"] = len(audio)
+            return raw_features
+
+    class FakeWhisperModel:
+        def __init__(self, *_args, **_kwargs) -> None:
+            self.model = SimpleNamespace(
+                device=device,
+                is_multilingual=is_multilingual,
+                unload_model=lambda: None,
+            )
+            self.hf_tokenizer = object()
+            self.feature_extractor = FakeFeatureExtractor()
+
+        def encode(self, features: np.ndarray):
+            recorded["encode_arrays"].append(features.copy())
+            return "fake-encoder-output"
+
+        def generate_segments(
+            self,
+            features: np.ndarray,
+            tokenizer,
+            options,
+            log_progress: bool,
+            *,
+            encoder_output=None,
+        ):
+            recorded["generate_calls"].append(
+                {
+                    "features_shape": features.shape,
+                    "tokenizer": tokenizer,
+                    "options": options,
+                    "log_progress": log_progress,
+                    "encoder_output": encoder_output,
+                }
+            )
+            return [
+                SimpleNamespace(
+                    text=" hello world",
+                    avg_logprob=-0.2,
+                    start=0.0,
+                    end=2.5,
+                    words=(),
+                )
+            ]
+
+        def transcribe(self, audio, **kwargs):
+            recorded["transcribe_calls"].append((len(audio), kwargs))
+            return [SimpleNamespace(text=" fallback", avg_logprob=-0.3, end=1.0)], SimpleNamespace()
+
+    monkeypatch.setattr(whisper, "WhisperModel", FakeWhisperModel)
+    monkeypatch.setattr(whisper, "_get_vram_used_gb", lambda: None)
+    engine = whisper.WhisperEngine(
+        Settings.model_construct(
+            whisper_model=str(model_path),
+            whisper_device=device,
+            whisper_compute_type="int8" if device == "cpu" else "float16",
+            whisper_language=language,
+            whisper_beam_size=1,
+            whisper_temperature=0.0,
+            whisper_condition_on_previous_text=False,
+            whisper_without_timestamps=without_timestamps,
+            whisper_vad_filter=vad_filter,
+            whisper_vad_min_silence_duration_ms=400,
+            whisper_vad_speech_pad_ms=200,
+            whisper_vad_threshold=0.5,
+        )
+    )
+    engine._model_name = model_name
+    return engine, raw_features, recorded
+
+
+def _patch_faster_whisper_helpers(
+    monkeypatch,
+    recorded: dict[str, object],
+    *,
+    speech_chunks: list[dict[str, int]] | None,
+) -> None:
+    import faster_whisper.transcribe as fw_transcribe
+    import faster_whisper.vad as fw_vad
+
+    class FakeTokenizer:
+        def __init__(self, hf_tokenizer, multilingual: bool, *, task: str, language: str) -> None:
+            self.hf_tokenizer = hf_tokenizer
+            self.multilingual = multilingual
+            self.task = task
+            self.language = language
+
+    monkeypatch.setattr(fw_transcribe, "Tokenizer", FakeTokenizer)
+    monkeypatch.setattr(fw_transcribe, "get_suppressed_tokens", lambda _tok, tokens: list(tokens))
+
+    def fake_restore(segments, chunks, sampling_rate):
+        recorded["restore_calls"].append((list(chunks), sampling_rate))
+        return segments
+
+    monkeypatch.setattr(fw_transcribe, "restore_speech_timestamps", fake_restore)
+    monkeypatch.setattr(
+        fw_vad,
+        "get_speech_timestamps",
+        lambda _audio, _vad_options: [] if speech_chunks is None else speech_chunks,
+    )
+    monkeypatch.setattr(
+        fw_vad,
+        "collect_chunks",
+        lambda audio, chunks: ([audio[c["start"] : c["end"]] for c in chunks] or [np.zeros(0, dtype=np.float32)], chunks),
+    )
+
+
+def test_short_cpu_window_encodes_min_padded_bucket_and_restores_vad_timestamps(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    engine, raw_features, recorded = _build_short_window_fake_engine(
+        tmp_path,
+        monkeypatch,
+        feature_frames=664,
+    )
+    speech_chunks = [{"start": 1600, "end": 16000}]
+    _patch_faster_whisper_helpers(monkeypatch, recorded, speech_chunks=speech_chunks)
+
+    result = engine.create_session().transcribe(
+        np.ones(32000, dtype=np.float32),
+        hotwords="Eve",
+    )
+
+    assert result.text == "hello world"
+    assert recorded["transcribe_calls"] == []
+    assert recorded["feature_audio_len"] == 14400
+    assert len(recorded["encode_arrays"]) == 1
+    padded = recorded["encode_arrays"][0]
+    assert padded.shape == (80, 1000)
+    np.testing.assert_allclose(padded[:, :663], raw_features[:, :663])
+    expected_pad_value = float(raw_features[:, :663].min())
+    assert expected_pad_value < 0.0
+    np.testing.assert_allclose(padded[:, 663:], expected_pad_value)
+    assert len(recorded["generate_calls"]) == 1
+    gen_call = recorded["generate_calls"][0]
+    assert gen_call["features_shape"] == (80, 664)
+    assert gen_call["encoder_output"] == "fake-encoder-output"
+    assert gen_call["tokenizer"].language == "en"
+    assert gen_call["options"].without_timestamps is True
+    assert gen_call["options"].hotwords == "Eve"
+    assert recorded["restore_calls"] == [(speech_chunks, 16000)]
+
+
+def test_short_cpu_window_returns_empty_on_vad_silence_without_encoding(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    engine, _raw_features, recorded = _build_short_window_fake_engine(tmp_path, monkeypatch)
+    _patch_faster_whisper_helpers(monkeypatch, recorded, speech_chunks=[])
+
+    result = engine.create_session().transcribe(np.zeros(16000, dtype=np.float32))
+
+    assert result.text == ""
+    assert result.confidence == 0.0
+    assert result.last_speech_end is None
+    assert recorded["encode_arrays"] == []
+    assert recorded["transcribe_calls"] == []
+
+
+@pytest.mark.parametrize(
+    ("setup_kwargs", "call_options"),
+    [
+        ({"device": "cuda"}, TranscribeOptions()),
+        ({"model_name": "tiny"}, TranscribeOptions()),
+        ({"without_timestamps": False}, TranscribeOptions()),
+        ({}, TranscribeOptions(without_timestamps=False)),
+        ({}, TranscribeOptions(word_timestamps=True)),
+        ({"is_multilingual": True, "language": ""}, TranscribeOptions()),
+        ({"feature_frames": 2402}, TranscribeOptions()),
+    ],
+)
+def test_short_cpu_window_falls_back_to_model_transcribe_when_ineligible(
+    tmp_path: Path,
+    monkeypatch,
+    setup_kwargs: dict[str, object],
+    call_options: TranscribeOptions,
+) -> None:
+    engine, _raw_features, recorded = _build_short_window_fake_engine(
+        tmp_path, monkeypatch, **setup_kwargs
+    )
+    _patch_faster_whisper_helpers(
+        monkeypatch, recorded, speech_chunks=[{"start": 0, "end": 16000}]
+    )
+
+    result = engine.create_session().transcribe(
+        np.ones(16000, dtype=np.float32),
+        options=call_options,
+    )
+
+    assert result.text == "fallback"
+    assert recorded["encode_arrays"] == []
+    assert len(recorded["transcribe_calls"]) == 1
+
+
+def test_short_cpu_window_falls_back_when_model_lacks_native_encode_api(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    engine, _raw_features, recorded = _build_short_window_fake_engine(tmp_path, monkeypatch)
+    engine._model = SimpleNamespace(
+        model=engine._model.model,
+        transcribe=engine._model.transcribe,
+    )
+
+    result = engine.create_session().transcribe(np.ones(16000, dtype=np.float32))
+
+    assert result.text == "fallback"
+    assert len(recorded["transcribe_calls"]) == 1
+
+
+def test_short_cpu_window_allows_english_only_model_without_explicit_language(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    engine, _raw_features, recorded = _build_short_window_fake_engine(
+        tmp_path,
+        monkeypatch,
+        model_name="small.en",
+        is_multilingual=False,
+        language="",
+        vad_filter=False,
+    )
+    _patch_faster_whisper_helpers(monkeypatch, recorded, speech_chunks=None)
+
+    result = engine.create_session().transcribe(np.ones(16000, dtype=np.float32))
+
+    assert result.text == "hello world"
+    assert recorded["transcribe_calls"] == []
+    assert recorded["generate_calls"][0]["tokenizer"].language == "en"
