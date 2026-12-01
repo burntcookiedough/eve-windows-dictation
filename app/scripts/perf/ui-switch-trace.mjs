@@ -10,6 +10,7 @@
 // Usage (from app/):
 //   node scripts/perf/ui-switch-trace.mjs [--cpu 4] [--entries 600] [--rounds 3]
 //     [--chrome <path>] [--json out.json] [--deep-history] [--no-build]
+//     [--no-frame-sampling] [--idle-only] [--inject-css <css>] [--trace-out t.json] [--profile-out p.cpuprofile]
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,6 +34,8 @@ const deepHistory = flag('deep-history');
 // Attribution experiments only: inject CSS before measuring, e.g. --inject-css ".cactus * { animation: none !important }".
 const injectCss = option('inject-css', '');
 const onlyIdle = flag('idle-only');
+// Without rAF sampling no extra frames are requested; dropped-frame counts are then unavailable.
+const sampleFrames = !flag('no-frame-sampling');
 const traceOut = option('trace-out', '');
 // Writes a V8 CPU profile of the first switch to this path (.cpuprofile).
 const profileOut = option('profile-out', '');
@@ -144,7 +147,9 @@ try {
       await delay(2000);
     }
     const before = metricsMap((await cdp.send('Performance.getMetrics')).metrics);
-    await evaluate(cdp, `window.__evePerf.begin(${JSON.stringify(step.view)})`);
+    // Idle windows do not sample rAF: the sampling loop would itself request a
+    // frame every vsync and hide whether the page is truly idle.
+    await evaluate(cdp, `window.__evePerf.begin(${JSON.stringify(step.view)}, ${sampleFrames && step.round !== 'idle'})`);
     const profiling = profileOut && switches.length === 0;
     if (profiling) {
       await cdp.send('Profiler.enable');
@@ -195,7 +200,7 @@ try {
 
 function observerSource() {
   return `(() => {
-    const state = { events: [], loafs: [], frames: [], recording: false, view: null, start: 0 };
+    const state = { events: [], loafs: [], frames: [], recording: false, sampling: false, view: null, start: 0 };
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         if (!state.recording) continue;
@@ -213,26 +218,28 @@ function observerSource() {
       }).observe({ type: 'long-animation-frame', buffered: false });
     } catch {}
     function tick(now) {
-      if (!state.recording) return;
+      if (!state.recording || !state.sampling) return;
       state.frames.push(now);
       requestAnimationFrame(tick);
     }
     window.__evePerf = {
-      begin(view) {
+      begin(view, sampleFrames) {
         state.events = []; state.loafs = []; state.frames = []; state.view = view;
-        state.recording = true; state.start = performance.now();
+        state.recording = true; state.sampling = sampleFrames; state.start = performance.now();
         performance.mark('eve-switch:' + view);
-        requestAnimationFrame(tick);
+        if (sampleFrames) requestAnimationFrame(tick);
       },
       end() {
         state.recording = false;
         const deltas = state.frames.slice(1).map((time, index) => time - state.frames[index]);
         const click = state.events.find((entry) => entry.name === 'click') ?? state.events.find((entry) => entry.name === 'pointerup');
+        // Event Timing only reports events of 16 ms or more, so a click without
+        // an entry was faster than that; it stays null rather than becoming 0.
         return {
           inputToPaintMs: click ? click.duration : null,
           inputProcessingMs: click ? click.processing : null,
-          frames: state.frames.length,
-          droppedFrames: deltas.filter((delta) => delta > 25).length,
+          frames: state.sampling ? state.frames.length : null,
+          droppedFrames: state.sampling ? deltas.filter((delta) => delta > 25).length : null,
           worstFrameMs: deltas.length ? Math.max(...deltas) : null,
           longFrames: state.loafs.length,
           longFrameTotalMs: state.loafs.reduce((sum, entry) => sum + entry.duration, 0),
@@ -296,10 +303,8 @@ function attachThreadBusy(switches, events) {
     .filter((event) => event.cat?.includes('blink.user_timing') && event.name?.startsWith('eve-switch:'))
     .sort((a, b) => a.ts - b.ts);
   const tasks = events.filter((event) => event.ph === 'X' && (event.name === 'ThreadControllerImpl::RunTask' || event.name === 'RunTask') && event.dur > 0);
-  const named = (event) => {
-    const name = threadNames.get(`${event.pid}:${event.tid}`) ?? 'unknown';
-    return name.replace(/\d+$/, '');
-  };
+  const threadKey = (event) => `${event.pid}:${event.tid}`;
+  const groupName = (key) => (threadNames.get(key) ?? 'unknown').replace(/\d+$/, '');
   const paints = events.filter((event) => event.ph === 'X' && ['Paint', 'PrePaint', 'Layerize', 'UpdateLayoutTree', 'Layout', 'RasterTask'].includes(event.name));
   for (let index = 0; index < switches.length && index < marks.length; index += 1) {
     const start = marks[index].ts;
@@ -308,7 +313,8 @@ function attachThreadBusy(switches, events) {
     const perThread = new Map();
     for (const task of tasks) {
       if (task.ts + task.dur < start || task.ts > end) continue;
-      const key = named(task);
+      // Union per real thread; numbered worker threads are summed afterwards.
+      const key = threadKey(task);
       if (!perThread.has(key)) perThread.set(key, []);
       perThread.get(key).push([Math.max(start, task.ts), Math.min(end, task.ts + task.dur)]);
     }
@@ -325,8 +331,10 @@ function attachThreadBusy(switches, events) {
         } else cursorEnd = Math.max(cursorEnd, e);
       }
       if (cursorEnd > cursorStart) total += cursorEnd - cursorStart;
-      busy[key] = Math.round(total / 100) / 10;
+      const name = groupName(key);
+      busy[name] = (busy[name] ?? 0) + total / 1000;
     }
+    for (const name of Object.keys(busy)) busy[name] = round(busy[name]);
     const slices = {};
     for (const event of paints) {
       if (event.ts < start || event.ts > end) continue;
@@ -346,11 +354,15 @@ function summarize(switches) {
   const out = {};
   for (const [name, items] of Object.entries(groups)) {
     if (!items.length) continue;
-    const inputs = items.map((item) => item.inputToPaintMs ?? 0);
+    const inputs = items.map((item) => item.inputToPaintMs).filter((value) => value !== null && value !== undefined);
+    const sampled = items.filter((item) => item.droppedFrames !== null);
     out[name] = {
-      inputToPaintP50: percentile(inputs, 0.5),
-      inputToPaintMax: Math.max(...inputs),
-      droppedFrames: items.reduce((sum, item) => sum + item.droppedFrames, 0),
+      // Clicks under the 16 ms Event Timing threshold have no sample.
+      inputSamples: inputs.length,
+      inputsUnder16Ms: name === 'idle' ? null : items.length - inputs.length,
+      inputToPaintP50: inputs.length ? percentile(inputs, 0.5) : null,
+      inputToPaintMax: inputs.length ? Math.max(...inputs) : null,
+      droppedFrames: sampled.length ? sampled.reduce((sum, item) => sum + item.droppedFrames, 0) : null,
       longFrames: items.reduce((sum, item) => sum + item.longFrames, 0),
       mainBusyMs: round(items.reduce((sum, item) => sum + (item.threadBusyMs?.CrRendererMain ?? 0), 0) / items.length),
       rasterMs: round(items.reduce((sum, item) => sum + (item.sliceMs?.RasterTask ?? 0), 0) / items.length),
@@ -377,8 +389,8 @@ function printReport(result) {
     console.log([
       String(item.round).padEnd(5),
       item.view.padEnd(9),
-      String(item.inputToPaintMs ?? '<16').padStart(11),
-      String(item.droppedFrames).padStart(8),
+      String(item.inputToPaintMs ?? (item.round === 'idle' ? '-' : '<16')).padStart(11),
+      String(item.droppedFrames ?? '-').padStart(8),
       String(round(item.worstFrameMs ?? 0)).padStart(10),
       `${item.longFrames}(${round(item.longFrameTotalMs)})`.padStart(14),
       String(round(item.scriptMs)).padStart(6),
@@ -401,6 +413,12 @@ async function connect(wsUrl) {
   let nextId = 1;
   const pending = new Map();
   const waiters = new Map();
+  const failPending = (reason) => {
+    for (const { rejectCall } of pending.values()) rejectCall(reason);
+    pending.clear();
+  };
+  socket.addEventListener('close', () => failPending(new Error('CDP connection closed')));
+  socket.addEventListener('error', () => failPending(new Error('CDP connection error')));
   socket.addEventListener('message', (event) => {
     const message = JSON.parse(event.data);
     if (message.id && pending.has(message.id)) {
@@ -415,9 +433,11 @@ async function connect(wsUrl) {
   });
   return {
     send(method, params = {}) {
+      if (socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error(`CDP connection is not open (${method})`));
       const id = nextId++;
+      const result = new Promise((resolveCall, rejectCall) => pending.set(id, { resolveCall, rejectCall }));
       socket.send(JSON.stringify({ id, method, params }));
-      return new Promise((resolveCall, rejectCall) => pending.set(id, { resolveCall, rejectCall }));
+      return result;
     },
     once(method) {
       return new Promise((resolveEvent) => {
