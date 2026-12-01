@@ -171,6 +171,9 @@ FunctionEnd
 
 Function eveInstFilesShow
   InitPluginsDir
+  ; The section turns details off too; doing it here keeps the hero
+  ; extraction ("Extract: ...") out of the status line.
+  SetDetailsPrint none
   Call eveReadDpi
   Call eveCreateFonts
   Call eveStyleCaption
@@ -249,17 +252,49 @@ Function eveInstFilesShow
   !undef EVE_FOOTER_BUTTON_Y
 FunctionEnd
 
-; electron-builder shows SpiderBanner, a child dialog that covers the page,
-; right before CHECK_APP_RUNNING. Hide it so the Eve page stays visible, then
-; run the template's own app-running check unchanged.
+; electron-builder shows SpiderBanner right before CHECK_APP_RUNNING. The
+; banner is a child dialog that hides the INSTFILES page and shrinks the window
+; to its own size. Hide it, show the Eve page again and restore the Eve window
+; size. This runs inside the install section, so it keeps every register.
 Function eveHideSpiderBanner
   ${IfNot} ${Silent}
     Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    Push $5
+    Push $6
+    Push $7
+    Push $8
+    Push $9
+    Push $R6
+    Push $R7
+    Push $R8
+    Push $R9
     FindWindow $0 "#32770" "" $HWNDPARENT
-    FindWindow $0 "#32770" "" $HWNDPARENT $0
-    ${If} $0 <> 0
-      ShowWindow $0 ${SW_HIDE}
+    FindWindow $1 "#32770" "" $HWNDPARENT $0
+    ${If} $1 <> 0
+      ShowWindow $1 ${SW_HIDE}
     ${EndIf}
+    Call eveSizeWindow
+    !define /math EVE_PAGE_H ${EVE_CLIENT_H} - ${EVE_FOOTER_H}
+    !insertmacro EVE_PLACE $0 0 0 ${EVE_CLIENT_W} ${EVE_PAGE_H}
+    !undef EVE_PAGE_H
+    ShowWindow $0 ${SW_SHOW}
+    Pop $R9
+    Pop $R8
+    Pop $R7
+    Pop $R6
+    Pop $9
+    Pop $8
+    Pop $7
+    Pop $6
+    Pop $5
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
     Pop $0
   ${EndIf}
 FunctionEnd

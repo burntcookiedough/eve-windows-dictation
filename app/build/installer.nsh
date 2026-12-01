@@ -19,6 +19,6 @@
   ; customHeader runs after MUI2 and the template includes, so the page code
   ; can use their macros. It lives in its own file to keep this hook small.
   !macro customHeader
-    !include "${BUILD_RESOURCES_DIR}\eve-installer-ui.nsh"
+    !include /CHARSET=UTF8 "${BUILD_RESOURCES_DIR}\eve-installer-ui.nsh"
   !macroend
 !endif

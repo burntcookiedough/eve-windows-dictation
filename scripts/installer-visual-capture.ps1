@@ -23,7 +23,7 @@ param(
     [ValidateSet(100, 125, 150, 175, 200)][int]$Scale = 100,
     [int]$Port = 8765,
     [int]$DownloadSeconds = 45,
-    [int]$IntervalMilliseconds = 2000
+    [int]$IntervalMilliseconds = 3000
 )
 
 Set-StrictMode -Version Latest
@@ -44,7 +44,20 @@ namespace EveVisualCapture {
     public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
     public class Control {
         public long Handle; public long Parent; public int Id; public string Class; public string Text;
-        public bool Visible; public int X; public int Y; public int Width; public int Height;
+        public bool Visible; public int X; public int Y; public int Width; public int Height; public long Position;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+        public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation;
+        public int dmDisplayFixedOutput; public short dmColor; public short dmDuplex; public short dmYResolution;
+        public short dmTTOption; public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+        public int dmDisplayFlags; public int dmDisplayFrequency; public int dmICMMethod; public int dmICMIntent;
+        public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2;
+        public int dmPanningWidth; public int dmPanningHeight;
     }
     public static class Native {
         delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
@@ -61,7 +74,17 @@ namespace EveVisualCapture {
         [DllImport("shcore.dll")] public static extern int GetScaleFactorForMonitor(IntPtr monitor, out int scale);
         [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
         [DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, int param, IntPtr pv, uint winIni);
-        [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int mode, ref DEVMODE devMode);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsW(ref DEVMODE devMode, int flags);
+        [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        // Returns the DISP_CHANGE code (0 = changed).
+        public static int SetResolution(int width, int height) {
+            var mode = new DEVMODE(); mode.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+            if (!EnumDisplaySettingsW(null, -1, ref mode)) return -100;
+            mode.dmPelsWidth = width; mode.dmPelsHeight = height; mode.dmFields = 0x80000 | 0x100000;
+            return ChangeDisplaySettingsW(ref mode, 0);
+        }
 
         public static List<Control> Tree(IntPtr root) {
             var list = new List<Control>();
@@ -72,7 +95,8 @@ namespace EveVisualCapture {
                 list.Add(new Control {
                     Handle = hwnd.ToInt64(), Parent = GetParent(hwnd).ToInt64(), Id = GetDlgCtrlID(hwnd),
                     Class = cls.ToString(), Text = text.ToString(), Visible = IsWindowVisible(hwnd),
-                    X = r.Left, Y = r.Top, Width = r.Right - r.Left, Height = r.Bottom - r.Top });
+                    X = r.Left, Y = r.Top, Width = r.Right - r.Left, Height = r.Bottom - r.Top,
+                    Position = cls.ToString() == "msctls_progress32" ? SendMessageW(hwnd, 0x408, IntPtr.Zero, IntPtr.Zero).ToInt64() : -1 });
                 return true;
             }, IntPtr.Zero);
             return list;
@@ -103,9 +127,12 @@ $summary = [ordered]@{
     screens = @()
 }
 
-# Display scale. SPI_SETLOGICALDPIOVERRIDE is relative to the recommended
-# scale, which is 100% on the 1024x768 runner display.
+# Display scale. Windows caps the scale of the 1024x768 runner display at
+# 125%, so raise the resolution first. SPI_SETLOGICALDPIOVERRIDE is relative
+# to the recommended scale, which stays 100% at 1920x1080.
 if ($Scale -ne 100) {
+    $summary.resolutionChange = [EveVisualCapture.Native]::SetResolution(1920, 1080)
+    Start-Sleep -Seconds 2
     $steps = @(100, 125, 150, 175, 200).IndexOf($Scale)
     if (-not [EveVisualCapture.Native]::SystemParametersInfoW(0x009F, $steps, [IntPtr]::Zero, 3)) {
         Write-Warning "Could not request $Scale% display scale."
