@@ -14,7 +14,6 @@ from transcription.contracts import (
     Failed,
     ModelAdapter,
     ModelId,
-    ModelInfo,
     ModelSession,
     PreparedModel,
     PreparationProgress,
