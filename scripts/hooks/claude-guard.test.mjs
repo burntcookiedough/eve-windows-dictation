@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -752,4 +752,17 @@ test('allows ordinary commands near the release rules', () => {
     'gh release list',
     'gh release download v1.2.3',
   ]);
+});
+
+test('.claude/settings.json denies Artifact and keeps the PreToolUse guard hook', () => {
+  const settings = JSON.parse(readFileSync(new URL('../../.claude/settings.json', import.meta.url), 'utf8'));
+  assert.ok(settings.permissions?.deny?.includes('Artifact'));
+  assert.deepEqual(settings.hooks?.PreToolUse, [{
+    matcher: 'Bash|PowerShell',
+    hooks: [{
+      type: 'command',
+      command: 'node',
+      args: ['${CLAUDE_PROJECT_DIR}/scripts/hooks/claude-guard.mjs'],
+    }],
+  }]);
 });
