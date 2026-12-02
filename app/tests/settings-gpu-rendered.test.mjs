@@ -10,7 +10,7 @@ test.skipIf(!isElectronLaunchAllowed())(
   'production Settings GPU controls work offline, confirm removal, preserve preferences and keep progress local',
   async () => {
     const result = await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/settings-gpu-fixture.html',
+      fixturePath: '/tests/fixtures/ui/settings-gpu-fixture.html',
       runnerPath: resolve(appRoot, 'tests/fixtures/settings-gpu-electron.cjs'),
       timeoutMs: 30_000,
       userDataPrefix: 'eve-settings-gpu-',

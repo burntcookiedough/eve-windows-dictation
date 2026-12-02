@@ -9,7 +9,7 @@ test.skipIf(process.platform !== 'win32' || !isElectronLaunchAllowed())(
   'History pagination survives repeated empty filters in rendered Electron',
   async () => {
     const { stdout } = await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/history-pagination-fixture.html',
+      fixturePath: '/tests/fixtures/ui/history-pagination-fixture.html',
       runnerPath: join(import.meta.dir, 'fixtures/history-pagination-electron.cjs'),
       timeoutMs: 20_000,
       viteReadyTimeoutMs: 15_000,

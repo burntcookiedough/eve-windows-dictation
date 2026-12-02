@@ -10,7 +10,7 @@ test.skipIf(!isElectronLaunchAllowed())(
   'real Electron editor rejects script events and observes native insertText input',
   async () => {
     const evidence = await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/isolated-editor-observer.html',
+      fixturePath: '/tests/fixtures/ui/isolated-editor-observer.html',
       runnerPath: resolve(appRoot, 'tests/fixtures/perf-editor-electron.cjs'),
       timeoutMs: 30_000,
       label: 'Isolated editor fixture',

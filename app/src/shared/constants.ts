@@ -94,6 +94,8 @@ export const GPU_PACK_CTRANSLATE2_BUILD_ID =
 // installations, partial downloads, and leases. Keep it fixed across releases.
 export const GPU_PACK_V1_MANIFEST_APP_BUILD_ID = '0.8.2-alpha.9';
 
+export const GPU_FALLBACK_WARNING_PREFIX = 'GPU unavailable — running on CPU:';
+
 // Overlay window constants
 export const OVERLAY_CONFIG = {
   WIDTH: 320,

@@ -1,6 +1,67 @@
 # Dot-source only: these helpers never run an installer.
 Set-StrictMode -Version Latest
 
+function Get-UpgradeBaselines {
+    return @(
+        [pscustomobject]@{
+            Id                 = 'alpha5'
+            Tag                = 'v0.8.2-alpha.5'
+            Version            = '0.8.2-alpha.5'
+            Commit             = 'f0ae5d902fbb47f4cae240a68932a5b76cf6a187'
+            ReleaseId          = '392037744'
+            Prerelease         = $true
+            ManifestName       = 'eve-v0.8.2-alpha.5-artifact-manifest.json'
+            ManifestAssetCount = 6
+            Assets             = @(
+                [pscustomobject]@{ Name = 'murmur-0.8.2-alpha.5-x64.nsis.7z'; Id = '574608952'; Bytes = [int64]1860486151; Digest = 'sha256:ec0f67f2acb1ea6fa479a7a65e9fc712424b23335700fcd17e0a289f18631563' }
+                [pscustomobject]@{ Name = 'Eve.Web.Setup.0.8.2-alpha.5.exe'; Id = '574608953'; Bytes = [int64]654605; Digest = 'sha256:1616d072bd7d230f013976f3659e9e037b2d2e212413ea78cbef2fe8e5db194c' }
+                [pscustomobject]@{ Name = 'latest.yml'; Id = '574608954'; Bytes = [int64]598; Digest = 'sha256:acdb4a9ab42b15872885698a0874b1e417126e00a6ce9750abae7863d6836016' }
+                [pscustomobject]@{ Name = 'SHA256SUMS.txt'; Id = '574608955'; Bytes = [int64]277; Digest = 'sha256:b40424f2c9bc980fcb8fa8795caa84c9b65d6c4d4b9c350850d311801ae0b5ee' }
+                [pscustomobject]@{ Name = 'eve-v0.8.2-alpha.5-artifact-manifest.json'; Id = '574608956'; Bytes = [int64]2020; Digest = 'sha256:f3ee241f1e6ce39ace05f88b90d1c05cd526e97ce66b6e9c28cf62e335a9ada3' }
+                [pscustomobject]@{ Name = 'SHA512SUMS.txt'; Id = '574608982'; Bytes = [int64]469; Digest = 'sha256:a09b70fbedc9eb42bfd4b0fde02175323e62f518c03715d2abf75ef8e655e9ca' }
+                [pscustomobject]@{ Name = 'THIRD_PARTY_NOTICES.txt'; Id = '574608995'; Bytes = [int64]9927; Digest = 'sha256:f1bd635761bd739276b03083bd46518f69b7c49308c61074c18a300f443a819c' }
+            )
+        }
+        [pscustomobject]@{
+            Id                 = 'beta3'
+            Tag                = 'v0.9.0-beta.3'
+            Version            = '0.9.0-beta.3'
+            Commit             = '23f123f7a2823e07e409013cdaa2312ec5e8c25b'
+            ReleaseId          = '464495873'
+            Prerelease         = $true
+            ManifestName       = 'eve-v0.9.0-beta.3-artifact-manifest.json'
+            ManifestAssetCount = 6
+            Assets             = @(
+                [pscustomobject]@{ Name = 'murmur-0.9.0-beta.3-x64.nsis.7z'; Id = '816561802'; Bytes = [int64]212350370; Digest = 'sha256:a4bbefae3912e0e44da88334b0cd40b0faac92d6faad3d921c4fa0c91691740f' }
+                [pscustomobject]@{ Name = 'Eve.Web.Setup.0.9.0-beta.3.exe'; Id = '816561803'; Bytes = [int64]654634; Digest = 'sha256:0eeca408cbe17ed2380871d848e23b27de3f14cb02fb757c49d637fc798d2c3d' }
+                [pscustomobject]@{ Name = 'latest.yml'; Id = '816561808'; Bytes = [int64]591; Digest = 'sha256:e78646e4e09bb3107a716400616959db2473ca20334cb35b19d7cdca4c0d8389' }
+                [pscustomobject]@{ Name = 'SHA256SUMS.txt'; Id = '816561810'; Bytes = [int64]366; Digest = 'sha256:c90010dfc457d0694064619234255a41558db52782fd37105e105822e057fac7' }
+                [pscustomobject]@{ Name = 'eve-v0.9.0-beta.3-artifact-manifest.json'; Id = '816561901'; Bytes = [int64]2015; Digest = 'sha256:4acb96288432d01e7d601085e1dbccb8872b932659552e63855b83c73cd6d450' }
+                [pscustomobject]@{ Name = 'SHA512SUMS.txt'; Id = '816561801'; Bytes = [int64]622; Digest = 'sha256:5464b63a39847359891797a8bfde35b4f3518ed8266b34997a681b7f11ee29b2' }
+                [pscustomobject]@{ Name = 'THIRD_PARTY_NOTICES.txt'; Id = '816561888'; Bytes = [int64]9493; Digest = 'sha256:960840d572b2875e2f81b85d89dac1f0028f2a42d92f5b416e6056c170466310' }
+            )
+        }
+    )
+}
+
+function Assert-SyntheticSentinelSet {
+    param(
+        [Parameter(Mandatory)][string]$UserDataDir,
+        [Parameter(Mandatory)][string]$CacheRoot,
+        [Parameter(Mandatory)][string]$GpuPackRoot
+    )
+    $checks = @(
+        @((Join-Path $UserDataDir 'installer-lifecycle-sentinel.txt'), 'eve-alpha7-profile-sentinel', 'Synthetic Eve profile sentinel was removed or changed.'),
+        @((Join-Path $CacheRoot 'installer-lifecycle-sentinel.txt'), 'eve-alpha7-cache-sentinel', 'Synthetic model cache sentinel was removed or changed.'),
+        @((Join-Path $GpuPackRoot 'installer-lifecycle-sentinel.txt'), 'eve-alpha7-gpu-pack-sentinel', 'Synthetic GPU pack sentinel was removed or changed.')
+    )
+    foreach ($check in $checks) {
+        if (-not (Test-Path -LiteralPath $check[0] -PathType Leaf) -or (Get-Content -LiteralPath $check[0] -Raw) -cne $check[1]) {
+            throw $check[2]
+        }
+    }
+}
+
 function Assert-ExpectedCommit {
     param([Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][string]$RepoRoot)
     if ($Commit -cnotmatch '^[0-9a-f]{40}$') { throw 'ExpectedCommit must be a lowercase 40-character SHA.' }

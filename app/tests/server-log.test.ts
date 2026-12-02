@@ -18,7 +18,7 @@ function source(path: string): string {
 }
 
 const serverView = source('../src/renderer/app/views/ServerView.svelte');
-const fixture = source('../src/renderer/app/fixtures/settings-server-fixture.ts');
+const fixture = source('./fixtures/ui/settings-server-fixture.ts');
 
 describe('Server log state and sizing contracts', () => {
   test('keeps loading, empty, short, and long body states deterministic', () => {

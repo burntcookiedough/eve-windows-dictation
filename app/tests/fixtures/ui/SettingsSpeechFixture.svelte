@@ -1,14 +1,14 @@
 <script lang="ts">
   import type { EngineStatus, ModelCatalogItem, ModelDownloadState } from '$shared/types';
-  import { presetPatch, speechModelPresetsFromCatalog, type SpeechModelPreset } from '../speech-model-presets';
-  import { clearAppliedEngineSettings, mergeEngineSettingsPatch } from '../engine-settings-transaction';
-  import SettingsGroup from '../components/SettingsGroup.svelte';
-  import SettingsRow from '../components/SettingsRow.svelte';
-  import SettingsSection from '../components/SettingsSection.svelte';
-  import SpeechModelChooser from '../components/SpeechModelChooser.svelte';
-  import SpeechModelSelectionSheet from '../components/SpeechModelSelectionSheet.svelte';
-  import Toggle from '../components/Toggle.svelte';
-  import EveDropdown from '../components/EveDropdown.svelte';
+  import { presetPatch, speechModelPresetsFromCatalog, type SpeechModelPreset } from '../../../src/renderer/app/speech-model-presets';
+  import { clearAppliedEngineSettings, mergeEngineSettingsPatch } from '../../../src/renderer/app/engine-settings-transaction';
+  import SettingsGroup from '../../../src/renderer/app/components/SettingsGroup.svelte';
+  import SettingsRow from '../../../src/renderer/app/components/SettingsRow.svelte';
+  import SettingsSection from '../../../src/renderer/app/components/SettingsSection.svelte';
+  import SpeechModelChooser from '../../../src/renderer/app/components/SpeechModelChooser.svelte';
+  import SpeechModelSelectionSheet from '../../../src/renderer/app/components/SpeechModelSelectionSheet.svelte';
+  import Toggle from '../../../src/renderer/app/components/Toggle.svelte';
+  import EveDropdown from '../../../src/renderer/app/components/EveDropdown.svelte';
 
   type FixtureState = 'ready' | 'preparing' | 'error';
 
