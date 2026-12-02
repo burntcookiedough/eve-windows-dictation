@@ -50,15 +50,6 @@ export interface ControlFrameClosing {
   reason: 'stop_received' | 'silence_timeout';
 }
 
-export type ControlFrame =
-  | ControlFrameStart
-  | ControlFrameStop
-  | ControlFrameReady
-  | ControlFrameError
-  | ControlFrameWarning
-  | ControlFrameStatus
-  | ControlFrameClosing;
-
 // Text frames
 export interface TextFramePartial {
   frame: 'text';
@@ -106,9 +97,6 @@ export type ServerFrame =
 
 // Audio frame header constants
 export const AUDIO_HEADER_SIZE = 5; // 2 (seq) + 2 (sample count) + 1 (flags)
-export const AUDIO_SAMPLE_RATE = 16000;
-export const AUDIO_BIT_DEPTH = 16;
-export const AUDIO_CHANNELS = 1;
 
 // Create audio frame binary data
 export function createAudioFrame(sequence: number, samples: Int16Array): ArrayBuffer {

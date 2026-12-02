@@ -55,15 +55,3 @@ export function setupTray(onShowMainWindow?: () => void): void {
     onShowMainWindow?.();
   });
 }
-
-export function updateTrayState(state: 'idle' | 'recording' | 'error'): void {
-  if (!tray) return;
-
-  const tooltips: Record<typeof state, string> = {
-    idle: 'Eve - Press Ctrl+Win to dictate',
-    recording: 'Eve - Recording...',
-    error: 'Eve - Error occurred',
-  };
-
-  tray.setToolTip(tooltips[state]);
-}

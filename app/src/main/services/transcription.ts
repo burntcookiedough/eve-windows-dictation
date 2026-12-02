@@ -47,7 +47,6 @@ export class TranscriptionService {
   private onConnectionStateCallback: ((payload: ConnectionStatePayload) => void) | null = null;
   private onTranscriptionCallback: ((payload: TranscriptionPayload) => void) | null = null;
   private onWarningCallback: ((payload: RecordingWarningPayload) => void) | null = null;
-  private onStatusCallback: ((payload: RecordingStatusPayload) => void) | null = null;
   private didReceiveFinal = false;
   private didReceiveReady = false;
   private stopRequested = false;
@@ -236,10 +235,6 @@ export class TranscriptionService {
     this.onWarningCallback = callback;
   }
 
-  onStatus(callback: (payload: RecordingStatusPayload) => void): void {
-    this.onStatusCallback = callback;
-  }
-
   private broadcastToOverlay<T>(channel: string, payload: T): void {
     if (!this.overlayWindow.isDestroyed()) {
       this.overlayWindow.webContents.send(channel, payload);
@@ -294,7 +289,6 @@ export class TranscriptionService {
             audioDuration: frame.audio_duration,
           };
           this.broadcastToOverlay(IPC_CHANNELS.STATE_STATUS, payload);
-          this.onStatusCallback?.(payload);
           if (frame.status === 'long_dictation_processing') {
             this.sendRecordingState('processing');
           }
@@ -365,7 +359,6 @@ export class TranscriptionService {
 
   private sendConnectionState(status: ConnectionStatePayload['status'], error?: string): void {
     const payload: ConnectionStatePayload = { status, error };
-    this.broadcastToOverlay(IPC_CHANNELS.STATE_CONNECTION, payload);
     this.onConnectionStateCallback?.(payload);
   }
 

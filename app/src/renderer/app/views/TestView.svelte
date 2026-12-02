@@ -42,7 +42,7 @@
     events: SessionEvent[];
   }
 
-  const murmurMain = (window as unknown as Window & { murmurMain: any }).murmurMain;
+  const murmurMain = window.murmurMain;
 
   let recording = $state<RecordingStatePayload>({ state: 'idle', isRecording: false });
   let connection = $state<ConnectionStatePayload>({ status: 'disconnected' });
