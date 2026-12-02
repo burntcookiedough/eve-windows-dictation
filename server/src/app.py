@@ -30,7 +30,6 @@ from request_boundary import LocalRequestBoundary
 from session.manager import get_session_manager
 from transcription.catalog import model_catalog_payload
 from transcription.factory import (
-    discover_engines,
     get_model_runtime,
     init_model_runtime,
     runtime_status_to_engine_payload,
@@ -124,13 +123,9 @@ def _schedule_runtime_start(runtime: Any) -> asyncio.Task[None]:
 def _schedule_runtime_prepare(
     runtime: Any,
     settings: Settings,
-    *,
-    commit_on_success: bool = False,
 ) -> asyncio.Task[None]:
     """Ask ``ModelRuntime`` to reserve and schedule one replacement."""
 
-    if not commit_on_success:
-        return _track_runtime_task(asyncio.create_task(runtime.start()))
     return _track_runtime_task(
         runtime.schedule_prepare_and_activate(
             whisper_config_from_settings(settings),
@@ -149,33 +144,6 @@ async def _start_runtime_background(runtime: Any) -> None:
         logger.exception("Background Faster-Whisper model preparation failed")
 
 
-async def _prepare_runtime_background(
-    runtime: Any,
-    settings: Settings,
-    *,
-    commit_on_success: bool = False,
-) -> None:
-    """Prepare a model and publish settings only after disk persistence.
-
-    ``ModelRuntime`` invokes ``persist`` off its state lock and invokes
-    ``publish`` while swapping the active generation under the same lock.  The
-    split prevents a candidate Settings object from becoming visible while the
-    previous model is still active.
-    """
-
-    try:
-        if commit_on_success:
-            await runtime.prepare_and_activate(
-                whisper_config_from_settings(settings),
-                persist=lambda: persist_settings(settings),
-                publish=lambda: publish_settings(settings),
-            )
-        else:
-            await runtime.start()
-    except Exception:
-        logger.exception("Background Faster-Whisper model preparation failed")
-
-
 async def _await_runtime_tasks() -> None:
     """Observe every task created by the lifespan before it returns."""
 
@@ -185,15 +153,9 @@ async def _await_runtime_tasks() -> None:
 
 
 async def _runtime_snapshot(runtime: Any) -> tuple[Any, Settings]:
-    """Read status/settings as one publication snapshot when supported."""
+    """Read status/settings as one publication snapshot."""
 
-    snapshot = getattr(runtime, "snapshot", None)
-    if callable(snapshot):
-        return await asyncio.to_thread(snapshot, get_settings)
-    # A small fallback keeps bounded compatibility test doubles useful while
-    # production ModelRuntime always takes the atomic path above.
-    status = await asyncio.to_thread(runtime.status)
-    return status, get_settings()
+    return await asyncio.to_thread(runtime.snapshot, get_settings)
 
 
 @asynccontextmanager
@@ -241,11 +203,6 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(LocalRequestBoundary)
 
-    def serialize_engine_status(status: Any) -> dict[str, Any]:
-        """Keep the historical transport name while using runtime statuses."""
-
-        return runtime_status_to_engine_payload(status)
-
     @app.get("/health")
     async def health_check() -> dict:
         manager = get_session_manager()
@@ -255,7 +212,7 @@ def create_app() -> FastAPI:
             asyncio.to_thread(collect_diagnostics, settings),
             asyncio.to_thread(get_model_download_state),
         )
-        engine_status = serialize_engine_status(status)
+        engine_status = runtime_status_to_engine_payload(status)
         return {
             "status": "healthy",
             "version": SERVER_VERSION,
@@ -267,20 +224,6 @@ def create_app() -> FastAPI:
             "model_download": model_download,
         }
 
-    @app.get("/diagnostics")
-    async def diagnostics() -> dict:
-        runtime = get_model_runtime()
-        status, settings = await _runtime_snapshot(runtime)
-        diagnostics_payload, model_download = await asyncio.gather(
-            asyncio.to_thread(collect_diagnostics, settings),
-            asyncio.to_thread(get_model_download_state),
-        )
-        return {
-            **diagnostics_payload,
-            "engine": serialize_engine_status(status),
-            "model_download": model_download,
-        }
-
     @app.get("/settings")
     async def get_server_settings() -> dict:
         runtime = get_model_runtime()
@@ -288,7 +231,7 @@ def create_app() -> FastAPI:
 
         return {
             "settings": get_settings_with_metadata(settings),
-            "engine_status": serialize_engine_status(status),
+            "engine_status": runtime_status_to_engine_payload(status),
             "model_catalog": model_catalog_payload(),
         }
 
@@ -325,7 +268,7 @@ def create_app() -> FastAPI:
         if needs_reload:
             reload_started = True
             try:
-                _schedule_runtime_prepare(runtime, candidate, commit_on_success=True)
+                _schedule_runtime_prepare(runtime, candidate)
             except RuntimeError as error:
                 raise HTTPException(
                     status_code=409,
@@ -344,7 +287,7 @@ def create_app() -> FastAPI:
         session_mgr = get_session_manager()
         response: dict[str, Any] = {
             "settings": get_settings_with_metadata(committed_settings),
-            "engine_status": serialize_engine_status(status),
+            "engine_status": runtime_status_to_engine_payload(status),
             "model_catalog": model_catalog_payload(),
             "reload_required": needs_reload,
             "reload_started": reload_started,
@@ -356,25 +299,6 @@ def create_app() -> FastAPI:
                 "with the current model."
             )
         return response
-
-    @app.get("/engines")
-    async def get_available_engines() -> dict:
-        """Deprecated alias retained for one app/server skew window."""
-
-        runtime = get_model_runtime()
-        status = await asyncio.to_thread(runtime.status)
-        return {
-            "engines": discover_engines(),
-            "current": status_to_current_engine(status),
-        }
-
-    @app.get("/engine/status")
-    async def get_engine_status() -> dict:
-        """Deprecated alias for the runtime status serializer."""
-
-        runtime = get_model_runtime()
-        status = await asyncio.to_thread(runtime.status)
-        return serialize_engine_status(status)
 
     @app.websocket("/transcribe")
     async def transcribe(websocket: WebSocket) -> None:
@@ -391,10 +315,3 @@ def create_app() -> FastAPI:
         return {"status": "shutting_down"}
 
     return app
-
-
-def status_to_current_engine(status: Any) -> str:
-    """Return the fixed compatibility family ID for any runtime status."""
-
-    del status
-    return "whisper"

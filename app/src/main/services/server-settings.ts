@@ -1,4 +1,4 @@
-import type { ServerSettingsResponse, EngineStatus, AvailableEngine, ModelCatalogItem } from '../../shared/types.js';
+import type { ServerSettingsResponse, ModelCatalogItem } from '../../shared/types.js';
 import { createLogger } from '../lib/logger.js';
 
 const log = createLogger('ServerSettings');
@@ -67,15 +67,6 @@ export async function updateServerSettings(
     ...response,
     model_catalog: normalizeModelCatalog(response.model_catalog),
   };
-}
-
-export async function getEngineStatus(serverUrl: string): Promise<EngineStatus> {
-  return fetchJson<EngineStatus>('/engine/status', undefined, serverUrl);
-}
-
-export async function getAvailableEngines(serverUrl: string): Promise<AvailableEngine[]> {
-  const data = await fetchJson<{ engines: AvailableEngine[] }>('/engines', undefined, serverUrl);
-  return data.engines;
 }
 
 /**

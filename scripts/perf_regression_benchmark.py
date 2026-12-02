@@ -25,8 +25,8 @@ import wave
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.accuracy_scoring import AccuracyAccumulator
 from scripts.validation_harness import (
-    BASE_FIXTURE_RECORD, compute_cer, compute_wer, ensure_safe_external_path,
-    get_stratum_key, load_records_file, stratify_and_summarize, validate_record_dict,
+    compute_cer, compute_wer, ensure_safe_external_path,
+    load_records_file, stratify_and_summarize, validate_record_dict,
 )
 
 

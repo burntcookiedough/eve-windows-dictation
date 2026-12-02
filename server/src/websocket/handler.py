@@ -20,7 +20,6 @@ from session.state import SessionState
 from transcription.errors import IncompleteTranscriptionError, VramExhaustedError
 from transcription.factory import (
     get_model_runtime,
-    model_info_to_engine_payload,
     runtime_accepts_sessions,
 )
 from transcription.processor import TranscriptionProcessor
@@ -91,15 +90,11 @@ async def websocket_handler(websocket: WebSocket) -> None:
         # Create transcription processor
         processor = TranscriptionProcessor(context)
 
-        # Determine partial emission interval
-        if context.partial_emission_interval is not None:
-            partial_interval = context.partial_emission_interval
-        else:
-            partial_interval = settings.partial_emission_interval
-
         # Start background tasks
         partial_task = asyncio.create_task(
-            _partial_emission_loop(sender, context, processor, partial_interval)
+            _partial_emission_loop(
+                sender, context, processor, settings.partial_emission_interval
+            )
         )
         silence_task = asyncio.create_task(
             _silence_monitor_loop(websocket, sender, context, processor)
@@ -202,7 +197,6 @@ async def _wait_for_start(
     if is_perf_trace_enabled():
         context.trace_id = sanitize_correlation_id(start_frame.trace_id)
     context.silence_timeout = start_frame.silence_timeout
-    context.partial_emission_interval = start_frame.partial_emission_interval
     context.speculative_partials = start_frame.speculative_partials
     context.hotwords = (
         start_frame.hotwords.strip()
@@ -212,28 +206,11 @@ async def _wait_for_start(
     context.mark_started()
     context.state_machine.transition_to(SessionState.STARTED)
 
-    # Send ready with the bounded legacy ``engine`` payload.  Internally the
-    # runtime is model-oriented; the wire field remains for app/client skew.
-    try:
-        runtime = get_model_runtime()
-        runtime_status = await asyncio.to_thread(runtime.status)
-        if hasattr(runtime_status, "model"):
-            model_info = runtime_status.model
-        else:
-            model_info = getattr(runtime_status, "current", None)
-        engine_info_dict = (
-            model_info_to_engine_payload(model_info) if model_info is not None else None
-        )
-    except Exception:
-        engine_info_dict = None
-    await sender.send_ready(engine_info=engine_info_dict)
+    await sender.send_ready()
     logger.info(
-        "[%s] Session started (silence_timeout=%.1fs, partial_interval=%s, hotwords=%s)",
+        "[%s] Session started (silence_timeout=%.1fs, hotwords=%s)",
         context.session_id,
         context.silence_timeout,
-        f"{context.partial_emission_interval:.2f}s"
-        if context.partial_emission_interval
-        else "default",
         "enabled" if context.hotwords else "disabled",
     )
 

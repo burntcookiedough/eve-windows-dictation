@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from config import Settings
 from transcription.base import EngineInfo
 from transcription.contracts import ModelId, WhisperConfig
 import transcription.faster_whisper_adapter as adapter_module

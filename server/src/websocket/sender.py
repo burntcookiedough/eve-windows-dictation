@@ -45,11 +45,10 @@ class FrameSender:
             self._ws.send_json(payload), timeout=FRAME_SEND_TIMEOUT_SECONDS,
         )
 
-    async def send_ready(self, engine_info: dict[str, Any] | None = None) -> None:
+    async def send_ready(self) -> None:
         """Send a ready control frame."""
-        frame = ReadyFrame(engine=engine_info)
-        data = frame.model_dump(exclude_none=True)
-        await self._send_json(data)
+        frame = ReadyFrame()
+        await self._send_json(frame.model_dump())
         logger.info("[%s] Sent ready frame", self._session_id)
 
     async def send_error(self, code: ErrorCode, message: str) -> None:

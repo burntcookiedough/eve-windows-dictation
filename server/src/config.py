@@ -183,8 +183,6 @@ class Settings(BaseSettings):
     # Transcription settings
     partial_emission_interval: float = Field(default=0.25, ge=0.1, le=2.0)
     min_audio_for_transcription: float = 0.15
-    transcription_max_workers: int = Field(default=1, ge=1, le=4)
-    allow_overlapping_inference: bool = False
     long_dictation_threshold_s: float = Field(default=30.0, gt=0.0, le=120.0)
     long_dictation_chunk_s: float = Field(default=25.0, gt=1.0, le=60.0)
     long_dictation_overlap_s: float = Field(default=0.75, ge=0.0, le=5.0)
@@ -408,21 +406,6 @@ SETTINGS_METADATA: dict[str, dict[str, Any]] = {
         "description": "How often partial transcription results are sent (seconds)",
         "type": "number",
         "range": [0.1, 2.0],
-        "requires_reload": False,
-        "category": "transcription",
-    },
-    "transcription_max_workers": {
-        "label": "Transcription Workers",
-        "description": "Maximum local inference workers. 1 avoids overlapping GPU inference.",
-        "type": "number",
-        "range": [1, 4],
-        "requires_reload": False,
-        "category": "transcription",
-    },
-    "allow_overlapping_inference": {
-        "label": "Allow Overlapping Inference",
-        "description": "Permit concurrent inference calls on the same GPU.",
-        "type": "bool",
         "requires_reload": False,
         "category": "transcription",
     },
