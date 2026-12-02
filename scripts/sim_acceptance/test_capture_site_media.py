@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import contextlib
 import ctypes
 import json
 import os
@@ -519,6 +521,96 @@ class CaptureSiteMediaTests(unittest.TestCase):
             self.assertEqual(manifest["demo"]["notepad_diagnostics"], diag)
             self.assertEqual(manifest["seeded_count"], 5)
             self.assertEqual(manifest["screenshots"]["overlay"]["file"], "eve-overlay.png")
+
+    def test_cdp_murmur_main_calls_exist_in_preload(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        preload_text = (repo_root / "app" / "src" / "main" / "preload" / "main.ts").read_text(encoding="utf-8")
+        api_match = re.search(r"const murmurMainAPI = \{(.*?)\n\};", preload_text, re.DOTALL)
+        self.assertIsNotNone(api_match)
+        exposed_methods = set(re.findall(r"^  ([A-Za-z0-9_]+):", api_match.group(1), re.MULTILINE))
+
+        script_paths = [
+            *sorted((repo_root / "scripts" / "sim_acceptance").glob("*.py")),
+            *sorted((repo_root / "scripts").glob("*.mjs")),
+        ]
+        for script_path in script_paths:
+            text = script_path.read_text(encoding="utf-8")
+            called = set(re.findall(r"window\.murmurMain\??\.([A-Za-z0-9_]+)", text))
+            missing = sorted(called - exposed_methods)
+            self.assertEqual(missing, [], msg=f"{script_path.relative_to(repo_root)} calls missing murmurMain methods: {missing}")
+
+    def test_capture_overlay_pill_hides_main_window_via_window_close(self):
+        evals: list[str] = []
+
+        class FakeMain:
+            async def eval(self, expr: str):
+                evals.append(expr)
+                return None
+
+        class FakeOverlay:
+            def __init__(self) -> None:
+                self.read_calls = 0
+
+            async def send(self, method: str, _params: dict | None = None):
+                if method == "Page.captureScreenshot":
+                    return {"data": base64.b64encode(b"fake-png").decode("ascii")}
+                return {}
+
+            async def eval(self, expr: str):
+                if expr == media.OVERLAY_DONE_READ_JS:
+                    self.read_calls += 1
+                    return {"phase": "done", "open": "true", "label": "Paste sent", "elapsedSinceDoneMs": 300}
+                return None
+
+        class FakeDesktopProc:
+            returncode = 0
+
+            def kill(self) -> None:
+                pass
+
+            async def wait(self) -> int:
+                return 0
+
+        class FakeDesktop:
+            def __init__(self, _proc) -> None:
+                pass
+
+            async def send(self, *_args, **_kwargs):
+                return {}
+
+        @contextlib.asynccontextmanager
+        async def fake_app_session(*_args, **_kwargs):
+            yield (FakeMain(), None, None, None, None)
+
+        @contextlib.asynccontextmanager
+        async def fake_overlay_observer(*_args, **_kwargs):
+            yield FakeOverlay()
+
+        async def fake_poll(_fn, _pred, _timeout):
+            return {"state": "listening"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "out"
+            out_dir.mkdir()
+            (out_dir / "eve-overlay.png").write_bytes(b"cropped")
+            clip = {"id": "demo", "duration_s": 0.0}
+
+            with (
+                mock.patch.object(media.asyncio, "create_subprocess_exec", return_value=FakeDesktopProc()),
+                mock.patch.object(media.asyncio, "sleep", return_value=None),
+                mock.patch.object(media.hosted, "Desktop", FakeDesktop),
+                mock.patch.object(media.hosted, "app_session", fake_app_session),
+                mock.patch.object(media.hosted, "overlay_observer", fake_overlay_observer),
+                mock.patch.object(media.hosted, "poll", fake_poll),
+                mock.patch.object(media, "dismiss_launch_intro", return_value=None),
+                mock.patch.object(media, "crop_overlay_pill", return_value=(480, 160)),
+            ):
+                result = asyncio.run(media.capture_overlay_pill(root, root / "install", clip, out_dir))
+
+        self.assertEqual(result["file"], "eve-overlay.png")
+        self.assertIn("window.close()", evals)
+        self.assertFalse(any("closeWindow" in expr for expr in evals))
 
 
 if __name__ == "__main__":

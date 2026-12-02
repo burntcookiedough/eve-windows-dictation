@@ -75,13 +75,13 @@
   }
 
   function openReleasePage(url: string): void {
-    void window.murmurMain.openReleasePage?.(url).catch(() => {});
+    void window.murmurMain.openReleasePage(url).catch(() => {});
   }
 
   function dismissReleaseNotice(version: string): void {
     releaseNoticeRevision += 1;
     releaseNotice = null;
-    void window.murmurMain.dismissReleaseUpdate?.(version).catch(() => {
+    void window.murmurMain.dismissReleaseUpdate(version).catch(() => {
       toast('Eve could not dismiss the update notice', 'error');
     });
   }
@@ -130,15 +130,15 @@
       settingsRevision += 1;
       appearance = settings.appearance;
     });
-    const stopRetentionPruned = window.murmurMain?.onHistoryRetentionPruned?.((result) => {
+    const stopRetentionPruned = window.murmurMain.onHistoryRetentionPruned((result) => {
       if (result.deletedCount > 0) {
         window.dispatchEvent(new CustomEvent('history-delete-committed', { detail: { ids: result.deletedIds, deleted: true } }));
       }
-    }) ?? (() => {});
-    const stopReleaseNotice = window.murmurMain.onReleaseUpdateNotice?.((notice) => {
+    });
+    const stopReleaseNotice = window.murmurMain.onReleaseUpdateNotice((notice) => {
       releaseNoticeRevision += 1;
       releaseNotice = notice;
-    }) ?? (() => {});
+    });
     const resizeObserver = new ResizeObserver(updateIndicator);
     if (navElement) resizeObserver.observe(navElement);
     window.addEventListener('resize', updateIndicator);
@@ -150,7 +150,7 @@
     }).catch(() => {
       // Dark mode is the persisted default when settings cannot be read.
     });
-    void window.murmurMain.getReleaseUpdateNotice?.().then((notice) => {
+    void window.murmurMain.getReleaseUpdateNotice().then((notice) => {
       if (releaseNoticeRevision === 0) releaseNotice = notice;
     }).catch(() => {
       // Release update checks fail silently.

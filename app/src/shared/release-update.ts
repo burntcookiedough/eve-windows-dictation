@@ -4,9 +4,6 @@ export const GITHUB_RELEASES_API_URL =
 export const GITHUB_LATEST_RELEASE_API_URL =
   'https://api.github.com/repos/burntcookiedough/eve-windows-dictation/releases/latest';
 
-export const GITHUB_RELEASES_PAGE_PREFIX =
-  'https://github.com/burntcookiedough/eve-windows-dictation/releases/';
-
 export interface SemverVersion {
   readonly major: number;
   readonly minor: number;

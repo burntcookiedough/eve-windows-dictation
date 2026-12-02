@@ -1647,7 +1647,6 @@ describe('persistent paste helper', () => {
       onRecordingState() {}
       onConnectionState() {}
       onTranscription() {}
-      onStatus() {}
       connect() { return services.length === 2 ? queuedConnection.promise : Promise.resolve(); }
       stop() { events.push('stop'); }
     }
@@ -1663,7 +1662,7 @@ describe('persistent paste helper', () => {
       isRecording: false, isStopping: false, quitCleanupStarted: false, startLongAfterStop: null, recordingPerfTraceId: undefined,
       currentRecordingState: { state: 'processing' },
       recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
-      transcriptionService: null, captureSession: null, latestTranscription: null, latestStatus: null,
+      transcriptionService: null, captureSession: null, latestTranscription: null,
       historyService: { save: (entry: TranscriptionEntry) => saved.push(entry) }, LOCAL_SERVER_URL: 'ws://localhost',
       beginOverlaySession: () => ++generation, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },

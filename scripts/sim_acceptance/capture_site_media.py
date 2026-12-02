@@ -940,7 +940,7 @@ async def record_demo_with_notepad(
 
     async with hosted.app_session(root, install, demo_clip, trace=True, label="demo") as (main, process, _owner, stdout, stderr):
         await dismiss_launch_intro(main)
-        await main.eval("window.murmurMain.closeWindow()")
+        await main.eval("window.close()")
         await asyncio.sleep(0.4)
 
         notepad = await asyncio.to_thread(subprocess.Popen, ["notepad.exe"], creationflags=0)
@@ -1063,7 +1063,7 @@ async def record_demo_with_fallback_editor(
     try:
         async with hosted.app_session(root, install, demo_clip, trace=True, label="demo-fallback") as (main, process, _owner, stdout, _stderr):
             await dismiss_launch_intro(main)
-            await main.eval("window.murmurMain.closeWindow()")
+            await main.eval("window.close()")
             await asyncio.sleep(0.4)
             await desktop.send("reset")
             hwnd = win32.find_window_by_pid(editor_proc.pid)
@@ -1129,7 +1129,7 @@ async def capture_overlay_pill(root: Path, install: Path, clip: dict, out_dir: P
     try:
         async with hosted.app_session(root, install, clip, trace=False, label="overlay-pill") as (main, _process, _owner, _stdout, _stderr):
             await dismiss_launch_intro(main)
-            await main.eval("window.murmurMain.closeWindow()")
+            await main.eval("window.close()")
             await asyncio.sleep(0.4)
 
             async with hosted.overlay_observer(main, install) as overlay:
