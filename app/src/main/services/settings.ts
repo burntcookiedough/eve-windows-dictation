@@ -11,7 +11,7 @@ import {
   type WindowBounds,
 } from '../../shared/types.js';
 import { sanitizeReleaseCheckState, type ReleaseCheckStoreState } from '../../shared/release-update.js';
-import { applyLegacySettingsMigration, type MigratableSettingsStore } from './settings-migration.js';
+import { migrateLegacySettings } from './settings-migration.js';
 
 export type { ReleaseCheckStoreState };
 
@@ -23,9 +23,10 @@ const internalStore = new Store<{
   name: 'internal',
 });
 
-// Read the file as found before defaults are merged in (and written back), so the
-// migration can tell keys the user saved from defaults.
-const storedBeforeDefaults = { ...new Store<Record<string, unknown>>({ name: 'settings' }).store };
+// Save translated settings together before the defaulted store writes missing keys.
+const savedSettings = new Store<Record<string, unknown>>({ name: 'settings' });
+const migratedSettings = migrateLegacySettings(savedSettings.store);
+if (Object.keys(migratedSettings).length > 0) savedSettings.set(migratedSettings);
 
 const store = new Store<Settings>({
   name: 'settings',
@@ -41,9 +42,6 @@ const store = new Store<Settings>({
     },
   },
 });
-
-// Translate settings saved by earlier builds before anything reads them.
-applyLegacySettingsMigration(store as unknown as MigratableSettingsStore, storedBeforeDefaults);
 
 function storedDelivery(value: unknown): DeliveryMode {
   return DELIVERY_MODES.includes(value as DeliveryMode) ? value as DeliveryMode : DEFAULT_SETTINGS.delivery;

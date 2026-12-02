@@ -40,7 +40,6 @@
     "concurrently": "^9.2.1",
     "electron": "^44.5.1",
     "electron-builder": "^26.15.3",
-    "electron-builder-squirrel-windows": "26.15.3",
     "esbuild": "^0.28.1",
     "svelte-check": "^4.7.8",
     "tailwindcss": "^4.1.18",
@@ -51,7 +50,6 @@
     "better-sqlite3": "^12.6.2",
     "electron-store": "^11.0.2",
     "svelte": "^5.56.4",
-    "tailwind-merge": "^3.6.0",
     "uiohook-napi": "^1.5.4",
     "ws": "^8.21.0"
   },

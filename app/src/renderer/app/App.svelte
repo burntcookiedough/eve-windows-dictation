@@ -9,7 +9,6 @@
   import InsightsView from './views/InsightsView.svelte';
   import SettingsView from './views/SettingsView.svelte';
   import HomeView from './views/HomeView.svelte';
-  import TestView from './views/TestView.svelte';
   import { disposeServerStatus, initializeServerStatus, serverStatusState } from './server-status';
   import { initializeRecordingRendererState } from './recording-renderer-state';
   import { hasVisibleNavigationBlocker } from './navigation-shortcuts';
@@ -20,6 +19,8 @@
 
   type PrimaryView = 'home' | 'insights' | 'history' | 'settings';
   type View = PrimaryView | 'test';
+
+  const loadLab = import.meta.env.DEV ? () => import('./views/TestView.svelte') : null;
 
   let activeView = $state<View>('home');
   let visited = $state<Record<PrimaryView, boolean>>({
@@ -115,7 +116,7 @@
       return;
     }
 
-    if (import.meta.env.DEV && event.key === '0') {
+    if (loadLab && event.key === '0') {
       event.preventDefault();
       testVisited = true;
       activeView = 'test';
@@ -230,14 +231,16 @@
         </div>
       {/if}
 
-      {#if import.meta.env.DEV && testVisited}
+      {#if loadLab && testVisited}
         <div
           class="app-page-layer"
           class:app-page-layer--active={activeView === 'test'}
           aria-hidden={activeView !== 'test'}
           inert={activeView !== 'test'}
         >
-          <TestView />
+          {#await loadLab() then { default: TestView }}
+            <TestView />
+          {/await}
         </div>
       {/if}
     </main>
