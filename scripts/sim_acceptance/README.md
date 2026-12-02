@@ -120,9 +120,10 @@ python scripts/sim_acceptance/replay.py --sentence-pairs <port> `
   --manifest '<corpus-manifest>' --output '<scratch-dir>/sentence-pairs.json'
 ```
 
-The command exits nonzero on a missing or repeated sentence or a failed
-replay. The JSON contains counts and pair IDs without transcript text. Stop
-the development server when finished.
+The command exits nonzero when it flags a missing or repeated sentence or a
+replay fails. Duplicate detection is heuristic. A near-repeat with one
+substituted word can pass. The JSON contains counts and pair IDs without
+transcript text. Stop the development server when finished.
 
 ## Local headless CUDA
 

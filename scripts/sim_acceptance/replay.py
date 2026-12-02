@@ -417,28 +417,39 @@ async def run_sentence_pairs(port, manifest, output):
             or health.get("runtime", {}).get("effective_device") != "cpu"):
         raise ValueError("Sentence-pair replay requires a ready CPU small server")
 
+    pairs = (
+        (config, first, tail)
+        for config in ("close-quiet", "far-moderate")
+        for first, tail in sentence_pairs(load_clips(manifest, config))
+    )
     trials = []
     with tempfile.TemporaryDirectory() as directory:
         audio = Path(directory) / "pair.wav"
-        for config in ("close-quiet", "far-moderate"):
-            for first, tail in sentence_pairs(load_clips(manifest, config)):
-                pair_id = f"{config}-{first['id']}+{tail['id']}"
-                write_sentence_pair(audio, first, tail)
+        for config, first, tail in pairs:
+            pair_id = f"{config}-{first['id']}+{tail['id']}"
+            write_sentence_pair(audio, first, tail)
+            try:
                 observation = await replay_trial(f"ws://127.0.0.1:{port}/transcribe", {"audio": audio},
                                                  timeout=120, connect=LOCAL_REPLAY_CONNECT)
-                hypothesis = observation["text"] or ""
-                reference = f"{first['reference']} {tail['reference']}"
-                split = len(normalize_text(first["reference"]).split())
-                end = split + len(normalize_text(tail["reference"]).split())
-                score = score_text({"reference": reference, "entities": [], "chunks": [(0, split), (split, end)]},
-                                   hypothesis)
-                # Keep the #289 length check for repeats with spelling differences.
-                doubled = (score["chunk_heuristic_repeated"] > 0
-                           or len(normalize_text(hypothesis).split()) > 1.3 * end)
-                row = {"id": pair_id, "dropped": score["chunk_heuristic_missing"], "doubled": doubled,
-                       "finalized": observation["outcome"] == "success"}
+            except REPLAY_ERRORS as error:
+                row = {"id": pair_id, "dropped": 0, "doubled": False, "finalized": False,
+                       "fixture_gap": type(error).__name__}
                 trials.append(row)
                 print(json.dumps(row), flush=True)
+                break
+            hypothesis = observation["text"] or ""
+            reference = f"{first['reference']} {tail['reference']}"
+            split = len(normalize_text(first["reference"]).split())
+            end = split + len(normalize_text(tail["reference"]).split())
+            score = score_text({"reference": reference, "entities": [], "chunks": [(0, split), (split, end)]},
+                               hypothesis)
+            # Keep the #289 length check for repeats with spelling differences.
+            doubled = (score["chunk_heuristic_repeated"] > 0
+                       or len(normalize_text(hypothesis).split()) > 1.3 * end)
+            row = {"id": pair_id, "dropped": score["chunk_heuristic_missing"], "doubled": doubled,
+                   "finalized": observation["outcome"] == "success"}
+            trials.append(row)
+            print(json.dumps(row), flush=True)
     summary = {"pairs": len(trials), "dropped": sum(row["dropped"] for row in trials),
                "doubled": sum(row["doubled"] for row in trials),
                "failed": sum(not row["finalized"] for row in trials)}

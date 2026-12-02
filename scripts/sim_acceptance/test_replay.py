@@ -74,6 +74,37 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["summary"],
                                      {"pairs": 4, "dropped": dropped, "doubled": doubled, "failed": 0})
 
+    def test_sentence_pair_gate_preserves_evidence_when_replay_raises(self):
+        health = {"status": "healthy", "engine": {"status": "ready", "info": {"model": "small"}},
+                  "runtime": {"effective_device": "cpu"}}
+        clips = [
+            {"id": "Q01", "mode": "quick", "duration_s": 8, "reference": "several words spoken first"},
+            {"id": "Q02", "mode": "quick", "duration_s": 8, "reference": "then another sentence"},
+        ]
+        complete = {"text": "several words spoken first then another sentence", "outcome": "success"}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "report.json"
+            argv = ["replay.py", "--sentence-pairs", "1234", "--manifest", str(root / "manifest.json"),
+                    "--output", str(output)]
+            for error in (TimeoutError(), ConnectionClosedError(None, None)):
+                output.write_text('{"summary": {"failed": 0}}', encoding="utf-8")
+                error_name = type(error).__name__
+                with (self.subTest(error=error_name), patch("sys.argv", argv),
+                      patch.object(replay, "get_json", return_value=health),
+                      patch.object(replay, "load_clips", return_value=clips),
+                      patch.object(replay, "write_sentence_pair"),
+                      patch.object(replay, "replay_trial", side_effect=[complete, error])):
+                    self.assertEqual(replay.main(), 1)
+                    self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {
+                        "summary": {"pairs": 2, "dropped": 0, "doubled": 0, "failed": 1},
+                        "trials": [
+                            {"id": "close-quiet-Q01+Q02", "dropped": 0, "doubled": False, "finalized": True},
+                            {"id": "close-quiet-Q02+Q01", "dropped": 0, "doubled": False, "finalized": False,
+                             "fixture_gap": error_name},
+                        ],
+                    })
+
     def test_replay_cli_selects_explicit_or_legacy_candidate(self):
         argv = ["replay.py", "--source", "candidate", "--manifest", "manifest.json", "--output", "evidence.json"]
         pins = [NEW_CANDIDATE["run_id"], NEW_CANDIDATE["artifact_id"],

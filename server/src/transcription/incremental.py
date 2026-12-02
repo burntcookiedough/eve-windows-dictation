@@ -20,8 +20,8 @@ FRAME_SAMPLES = AUDIO_SAMPLE_RATE // 50  # 20 ms energy frames
 # A pause must last this long before it may hold a seal; stop closures and
 # inter-word gaps inside one phrase are much shorter.
 MIN_SEAL_SILENCE_S = 0.4
-# Silero measured some 400 ms sentence gaps as short as 320 ms (#295).
-# Allow that margin when checking for text loss. A pause seal still needs 400 ms.
+# In #295, Silero measured a 400 ms join as short as 320 ms. Allow that
+# observed 80 ms contraction for recovery (Silero uses 32 ms windows).
 MIN_RECOVERY_SILENCE_S = 0.32
 QUIET_NOISE_RATIO = 3.0
 # Reusing a decode needs this much model-confirmed non-speech at its end.
