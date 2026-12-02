@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass
@@ -31,18 +32,18 @@ from transcription.errors import CudaLoadError, IncompleteTranscriptionError, Vr
 logger = logging.getLogger(__name__)
 
 _NETWORK_ERROR_MARKERS = ("TLS", "SSL", "certificate", "ConnectionError", "urlopen")
-_CUDA_DLL_LIBRARY_MARKERS = ("cublas", "cudart", "cufft", "cudnn")
-_CUDA_DLL_LOAD_MARKERS = (
-    ".dll",
-    "not found",
-    "cannot be loaded",
-    "cannot load",
-    "could not load",
-    "failed to load",
-    "missing",
-    "shared object",
+_CUDA_DLL_LOAD_ERROR = re.compile(
+    r"^(?:library |(?:cannot|could not|failed to) load library )"
+    r"['\"]?(?:lib)?(?:cublas|cudart|cufft|cudnn)[\w.-]*\.(?:dll|so(?:\.\d+)*)(?:['\"])?(?=\s|:|$)"
 )
-_CUDA_ERROR_MARKERS = ("cuda", *_CUDA_DLL_LIBRARY_MARKERS)
+_CUDA_LOAD_ERROR_PREFIXES = (
+    "cuda failed with error ",
+    "cuda driver ",
+    "cuda out of memory",
+    "cublas failed with status ",
+    "cudnn failed with status ",
+    "this ctranslate2 package was not compiled with cuda support",
+)
 _MODEL_REPO_PREFIX = "Systran/faster-whisper-"
 _PUBLIC_BUILTIN_MODELS = {
     str(item.model): item.repo_id for item in FASTER_WHISPER_CATALOG
@@ -77,26 +78,19 @@ def _is_network_error(exc: BaseException) -> bool:
     return False
 
 
-def _is_cuda_dll_error(exc: BaseException) -> bool:
-    """Detect missing CUDA DLL errors for clearer startup diagnostics."""
-    for e in iter_exception_chain(exc):
-        msg = str(e).lower()
-        if "cuda runtime dll" in msg:
-            return True
-        if any(marker in msg for marker in _CUDA_DLL_LIBRARY_MARKERS) and any(
-            marker in msg for marker in _CUDA_DLL_LOAD_MARKERS
-        ):
-            return True
-    return False
-
-
-def _is_cuda_error(exc: BaseException) -> bool:
-    """Detect general CUDA initialization failures during Whisper model loading."""
-    for e in iter_exception_chain(exc):
-        msg = str(e).lower()
-        if any(marker in msg for marker in _CUDA_ERROR_MARKERS):
-            return True
-    return False
+def _cuda_load_error(exc: Exception) -> CudaLoadError | None:
+    # Match native diagnostic prefixes and library basenames. Model paths
+    # embedded in file-open errors can contain any of these words.
+    for cause in iter_exception_chain(exc):
+        message = str(cause).lower()
+        if message.startswith("cuda runtime dlls are missing") or _CUDA_DLL_LOAD_ERROR.match(message):
+            return CudaLoadError(
+                "CUDA runtime DLLs are missing. Install/update the NVIDIA driver or switch to CPU mode.",
+                code="cuda_dll_missing",
+            )
+        if message.startswith(_CUDA_LOAD_ERROR_PREFIXES):
+            return CudaLoadError("The selected model could not initialize the CUDA runtime.")
+    return None
 
 
 def _resolve_repo_id(model: str) -> str | None:
@@ -271,17 +265,37 @@ class WhisperEngine:
             "Loading Whisper model: %s (device=%s, compute_type=%s)",
             model, device, compute_type,
         )
+
+        def load_model(source: str, *, local_files_only: bool = False) -> WhisperModel:
+            try:
+                return WhisperModel(
+                    source, device=device, compute_type=compute_type, local_files_only=local_files_only,
+                )
+            except Exception as exc:
+                cuda_error = _cuda_load_error(exc) if device != "cpu" else None
+                if cuda_error is None:
+                    raise
+                logger.error("CUDA runtime failed while loading Whisper.", exc_info=exc)
+                update_model_download_state(
+                    model=model,
+                    size_gb=model_size_gb,
+                    status="error",
+                    cached=preflight_cached,
+                    detail="model loading failed: CUDA runtime unavailable",
+                    repo_id=repo_id,
+                    phase="error",
+                )
+                raise cuda_error from exc
+
         load_start = time.perf_counter()
         try:
             if repo_id and preflight_cached is False:
                 with track_huggingface_download_progress():
                     model_source = _download_repo(repo_id)
                 mark_model_loading()
-            self._model = WhisperModel(
-                model_source,
-                device=device,
-                compute_type=compute_type,
-            )
+            self._model = load_model(model_source)
+        except CudaLoadError:
+            raise
         except Exception as exc:
             if _is_network_error(exc):
                 logger.warning(
@@ -289,10 +303,9 @@ class WhisperEngine:
                 )
                 try:
                     mark_model_loading()
-                    self._model = WhisperModel(
-                        model, device=device, compute_type=compute_type,
-                        local_files_only=True,
-                    )
+                    self._model = load_model(model, local_files_only=True)
+                except CudaLoadError:
+                    raise
                 except Exception as fallback_exc:
                     update_model_download_state(
                         model=model,
@@ -304,43 +317,6 @@ class WhisperEngine:
                         phase="error",
                     )
                     raise fallback_exc from exc
-            elif _is_cuda_dll_error(exc):
-                logger.error(
-                    "CUDA runtime DLLs missing while loading Whisper. "
-                    "Install/update the NVIDIA driver or switch to CPU mode.",
-                    exc_info=exc,
-                )
-                update_model_download_state(
-                    model=model,
-                    size_gb=model_size_gb,
-                    status="error",
-                    cached=preflight_cached,
-                    detail="model loading failed: CUDA runtime unavailable",
-                    repo_id=repo_id,
-                    phase="error",
-                )
-                raise CudaLoadError(
-                    "CUDA runtime DLLs are missing. Install/update the NVIDIA driver or switch to CPU mode.",
-                    code="cuda_dll_missing",
-                ) from exc
-            elif device != "cpu" and _is_cuda_error(exc):
-                logger.error(
-                    "CUDA runtime failed while loading Whisper.",
-                    exc_info=exc,
-                )
-                update_model_download_state(
-                    model=model,
-                    size_gb=model_size_gb,
-                    status="error",
-                    cached=preflight_cached,
-                    detail="model loading failed: CUDA runtime unavailable",
-                    repo_id=repo_id,
-                    phase="error",
-                )
-                raise CudaLoadError(
-                    "The selected model could not initialize the CUDA runtime.",
-                    code="cuda_unavailable",
-                ) from exc
             else:
                 update_model_download_state(
                     model=model,

@@ -602,11 +602,6 @@ def _public_error(exc: BaseException) -> PublicModelError:
             code="provider_unreachable",
             message="Eve could not reach the model provider.",
         )
-    if any(marker in text for marker in ("cuda", "cudnn", "cublas", "cudart")):
-        return PublicModelError(
-            code="cuda_unavailable",
-            message="The selected model could not initialize the CUDA runtime.",
-        )
     return PublicModelError(
         code="preparation_failed",
         message="The selected speech model could not be prepared.",

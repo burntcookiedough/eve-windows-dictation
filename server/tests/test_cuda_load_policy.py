@@ -104,33 +104,58 @@ def test_whisper_engine_classifies_cuda_load_failures_with_typed_error(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("raw_error", "expected_code", "expected_message_fragment"),
+    ("raw_error", "expected_code", "expected_message_fragment", "retry"),
     [
         (
             "Library cublas64_12.dll is not found or cannot be loaded at C:/secret/path",
             "cuda_dll_missing",
             "CUDA runtime DLLs are missing",
+            False,
         ),
         (
             "CUDA driver returned invalid argument on C:/secret/path",
             "cuda_unavailable",
             "could not initialize the CUDA runtime",
+            False,
+        ),
+        (
+            "Unable to open file 'model.bin' in model '{model}'",
+            "preparation_failed",
+            "could not be prepared",
+            False,
+        ),
+        (
+            "CUDA failed with error out of memory",
+            "cuda_unavailable",
+            "could not initialize the CUDA runtime",
+            True,
+        ),
+        (
+            "Library cublas64_12.dll is not found or cannot be loaded",
+            "cuda_dll_missing",
+            "CUDA runtime DLLs are missing",
+            True,
         ),
     ],
 )
-async def test_health_exposes_engine_error_code_for_cuda_load_failures(
+async def test_health_exposes_engine_error_code_for_model_load_failures(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     raw_error: str,
     expected_code: str,
     expected_message_fragment: str,
+    retry: bool,
 ) -> None:
-    model_dir = tmp_path / "cached-model"
+    model_dir = tmp_path / "cuda-model"
     model_dir.mkdir()
+    cache_only_calls: list[bool] = []
 
     class FailingWhisperModel:
-        def __init__(self, *_args, **_kwargs) -> None:
-            raise RuntimeError(raw_error)
+        def __init__(self, model: str, *, local_files_only: bool = False, **_kwargs) -> None:
+            cache_only_calls.append(local_files_only)
+            if retry and not local_files_only:
+                raise RuntimeError("TLS certificate verify failed")
+            raise RuntimeError(raw_error.format(model=model))
 
     monkeypatch.setattr(whisper, "WhisperModel", FailingWhisperModel)
     monkeypatch.setattr(
@@ -160,8 +185,10 @@ async def test_health_exposes_engine_error_code_for_cuda_load_failures(
     await shutdown_model_runtime()
     runtime = init_model_runtime(settings, adapter=FasterWhisperAdapter())
     try:
-        with pytest.raises(CudaLoadError):
+        with pytest.raises(RuntimeError) as failure:
             await runtime.start()
+        assert type(failure.value) is (CudaLoadError if expected_code.startswith("cuda_") else RuntimeError)
+        assert cache_only_calls == ([False, True] if retry else [False])
 
         engine_payload = runtime_status_to_engine_payload(runtime.status())
         assert engine_payload["status"] == "error"
@@ -169,6 +196,7 @@ async def test_health_exposes_engine_error_code_for_cuda_load_failures(
         assert engine_payload["pending"]["error_code"] == expected_code
         assert expected_message_fragment in engine_payload["message"]
         assert "secret/path" not in engine_payload["message"]
+        assert "cuda-model" not in engine_payload["message"]
 
         monkeypatch.setattr(app_module, "get_settings", lambda: settings)
         monkeypatch.setattr(app_module, "get_model_runtime", lambda: runtime)
@@ -311,7 +339,7 @@ async def test_disk_preflight_failure_reports_preparation_failed_not_cuda(
         whisper,
         "check_download_disk_space",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            DownloadDiskPreflightError("Not enough free space to prepare the selected model.")
+            DownloadDiskPreflightError("Not enough free space in C:/synthetic/cuda-model.")
         ),
     )
 

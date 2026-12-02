@@ -109,7 +109,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     expect(CPU_FALLBACK_MODEL).toBe('small');
   });
 
-  test('immediate GPU cuda_dll_missing restarts once CPU-only with small, releases lease exactly once, keeps saved settings, and shows notice only after CPU is ready', async () => {
+  test('a missing CUDA DLL falls back to CPU once, and a fresh Eve launch retries GPU', async () => {
     const savedSettingsPath = join(userDataDir, 'server-settings.json');
     const savedSettingsContent = JSON.stringify({
       whisper_model: 'large-v3-turbo',
@@ -126,7 +126,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         gpuChild.emit('exit', 0, sig);
       }
     });
-    const cpuChild = new MockChildProcess(31002);
+    const cpuChild = new MockChildProcess(31002, (signal) => {
+      alive.delete(31002);
+      cpuChild.emit('exit', 0, signal);
+    });
     const spawnEnvs: NodeJS.ProcessEnv[] = [];
     let spawnIndex = 0;
     let cpuReady = false;
@@ -266,6 +269,39 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       ]),
     );
     expect(state.diagnostics?.warnings[0].message).toContain('CUDA runtime DLLs are missing');
+
+    await manager.stop();
+    expect(manager.getState().status).toBe('stopped');
+
+    const freshGpuChild = new MockChildProcess(31003);
+    alive.add(freshGpuChild.pid);
+    const freshLaunch = new ServerManager(gpuPack.manager, {
+      ...deps,
+      spawn: ((_cmd: string, _args: readonly string[], options?: { env?: NodeJS.ProcessEnv }) => {
+        spawnEnvs.push({ ...(options?.env ?? {}) });
+        return freshGpuChild as unknown;
+      }) as ServerManagerDeps['spawn'],
+      waitForPidFile: async () => ({ pid: freshGpuChild.pid, port: 9603, startedAt: Date.now() }),
+      waitForHealth: async () => ({
+        healthy: true,
+        runtime: {
+          app_build: '0.9.0-beta.3',
+          server_build: '0.9.0-beta.3',
+          pack_id: gpuPack.runtime.packId,
+          effective_device: 'cuda',
+        },
+        engineStatus: { current: 'whisper', status: 'ready' },
+      }),
+    });
+    await freshLaunch.start();
+    stopPolling(freshLaunch);
+
+    expect(spawnEnvs).toHaveLength(3);
+    expect(spawnEnvs[2].MURMUR_GPU_PACK_ID).toBe(gpuPack.runtime.packId);
+    expect(spawnEnvs[2].MURMUR_WHISPER_DEVICE).toBeUndefined();
+    expect(spawnEnvs[2].MURMUR_WHISPER_MODEL).toBeUndefined();
+    expect(gpuPack.stats().acquireCount).toBe(2);
+    expect(freshLaunch.getState().runtime?.effective_device).toBe('cuda');
   });
 
   test('polled GPU cuda_unavailable restarts once CPU-only with small, releases lease once, and surfaces generic notice when ready', async () => {
@@ -536,12 +572,12 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     expect(cpuOnlyManager.getState().diagnostics).toBeUndefined();
   });
 
-  test('disk preflight (preparation_failed) and offline errors do not trigger CPU fallback, and next app start tries GPU again', async () => {
-    const gpuPack = createGpuPackStub('pack-next-start');
+  test('disk preflight and offline errors do not trigger CPU fallback', async () => {
+    const gpuPack = createGpuPackStub('pack-preparation-error');
     const child = new MockChildProcess(34001);
     const seenEnvs: NodeJS.ProcessEnv[] = [];
 
-    const makeDeps = (errorCode: string | null): ServerManagerDeps => ({
+    const makeDeps = (errorCode: string): ServerManagerDeps => ({
       isPackaged: true,
       appVersion: '0.9.0-beta.3',
       healthPollIntervalMs: 5000,
@@ -567,17 +603,15 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         runtime: {
           app_build: '0.9.0-beta.3',
           server_build: '0.9.0-beta.3',
-          pack_id: 'pack-next-start',
-          effective_device: errorCode ? null : 'cuda',
+          pack_id: gpuPack.runtime.packId,
+          effective_device: null,
         },
-        engineStatus: errorCode
-          ? {
-              current: 'whisper',
-              status: 'error',
-              error_code: errorCode,
-              message: 'The selected speech model could not be prepared.',
-            }
-          : { current: 'whisper', status: 'ready' },
+        engineStatus: {
+          current: 'whisper',
+          status: 'error',
+          error_code: errorCode,
+          message: 'The selected speech model could not be prepared.',
+        },
       }),
       getHealthState: async () => ({ healthy: true }),
     });
@@ -592,16 +626,6 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       expect(manager.getState().engineStatus?.status).toBe('error');
       expect(manager.getState().diagnostics).toBeUndefined();
     }
-
-    const nextLaunchManager = new ServerManager(gpuPack.manager, makeDeps(null));
-    await nextLaunchManager.start();
-    stopPolling(nextLaunchManager);
-
-    expect(seenEnvs).toHaveLength(3);
-    expect(seenEnvs[2].MURMUR_GPU_PACK_ID).toBe('pack-next-start');
-    expect(seenEnvs[2].MURMUR_WHISPER_DEVICE).toBeUndefined();
-    expect(seenEnvs[2].MURMUR_WHISPER_MODEL).toBeUndefined();
-    expect(nextLaunchManager.getState().runtime?.effective_device).toBe('cuda');
   });
 
   test('hotkey during the packaged no-URL switch gap shows transient overlay feedback instead of silently aborting', async () => {

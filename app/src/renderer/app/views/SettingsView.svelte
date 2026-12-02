@@ -1083,7 +1083,7 @@
                     : 'Installed · the speech server has not reported its active device.'
                 : gpuFallbackWarning
                   ? gpuFallbackWarning.message
-                  : 'Installed · restart the speech server to use GPU support.'}
+                  : 'Installed · restart Eve to use GPU support.'}
             {:else if gpuPackState.code === 'busy'}
               Another operation or running speech server is using GPU support. Stop the server through its owner, then retry.
             {:else if gpuPackState.code === 'insufficient_space'}

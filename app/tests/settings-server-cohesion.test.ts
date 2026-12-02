@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { compile } from 'svelte/compiler';
+import { render } from 'svelte/server';
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -13,6 +18,35 @@ const appCss = source('../src/renderer/app/app.css');
 const primaryPage = source('../src/renderer/app/components/PrimaryPage.svelte');
 
 describe('Settings server and diagnostics contracts', () => {
+  test('the GPU setup card tells users to restart Eve after CPU fallback fails', async () => {
+    // Render the production status paragraph with the failed replacement server's state.
+    const status = settingsView.match(/<p data-gpu-pack-status>[\s\S]*?<\/p>/)?.[0];
+    const { js } = compile(
+      `<script>let { gpuPackState, sharedServerState, gpuFallbackWarning } = $props();</script>${status}`,
+      { generate: 'server' },
+    );
+    const fixtureDir = mkdtempSync(join(tmpdir(), 'eve-settings-gpu-status-'));
+    try {
+      const fixture = join(fixtureDir, 'gpu-pack-status.mjs');
+      writeFileSync(fixture, js.code.replace('svelte/internal/server', import.meta.resolve('svelte/internal/server')));
+      const { default: GpuPackStatus } = await import(pathToFileURL(fixture).href);
+      const { body } = render(GpuPackStatus, {
+        props: {
+          gpuPackState: { status: 'ready', packId: 'installed-pack' },
+          sharedServerState: {
+            status: 'running',
+            runtime: { pack_id: null, effective_device: null },
+            engineStatus: { status: 'error' },
+          },
+          gpuFallbackWarning: null,
+        },
+      });
+      expect(body).toContain('restart Eve to use GPU support');
+    } finally {
+      rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
   test('keeps server status in Engine and nests full diagnostics under Advanced', () => {
     expect(settingsView).toContain('<SettingsSection title="Engine"');
     expect(settingsView).toContain('data-server-diagnostics');
