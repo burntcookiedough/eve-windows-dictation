@@ -128,12 +128,6 @@ export function updateSetting<K extends keyof Settings>(key: K, value: Settings[
   store.set(key, value);
 }
 
-export function updateSettings(settings: Partial<Settings>): void {
-  for (const [key, value] of Object.entries(settings)) {
-    store.set(key as keyof Settings, value);
-  }
-}
-
 // Window bounds persistence (internal, not user-facing)
 export function getMainWindowBounds(): WindowBounds | undefined {
   return internalStore.get('mainWindowBounds');

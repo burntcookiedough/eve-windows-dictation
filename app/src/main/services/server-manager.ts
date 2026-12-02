@@ -45,8 +45,15 @@ const HEALTH_POLL_INTERVAL_MS = 3000;
 const HEALTH_REQUEST_TIMEOUT_MS = 2500;
 const STOP_TIMEOUT_MS = 10000;
 const QUIT_SERVER_GRACE_MS = 2000;
+const FORCE_KILL_GRACE_MS = 5000;
 const FORCE_STOP_TIMEOUT_MS = 2000;
 const execFileAsync = promisify(execFile);
+
+interface TerminationTarget {
+  pid?: number;
+  signal: (sig: 'SIGTERM' | 'SIGKILL') => void;
+  canSignal?: () => Promise<boolean>;
+}
 
 export interface ServerManagerDeps {
   spawn?: typeof spawn;
@@ -817,18 +824,17 @@ export class ServerManager {
       log.warn('Existing owned Eve server is unhealthy or uses a different runtime; terminating it');
       if (adoptedLease) await this.replaceRuntimeLease(adoptedLease, [existingPid.pid], true);
       try {
-        try { process.kill(existingPid.pid, 'SIGTERM'); } catch {}
-        const exited = await this.waitForProcessExit(existingPid.pid, 5000);
-        if (this.cleaningUp) {
+        const result = await this.terminateProcesses(
+          [{ pid: existingPid.pid, signal: (sig) => process.kill(existingPid.pid, sig) }],
+          FORCE_KILL_GRACE_MS,
+          { abortIfCleaningUp: true },
+        );
+        if (result.aborted) {
           return;
         }
-        if (!exited) {
-          try { process.kill(existingPid.pid, 'SIGKILL'); } catch {}
-          const forceExited = await this.waitForProcessExit(existingPid.pid, 2000);
-          if (!forceExited) {
-            this.updateStatus('error', 'Existing server did not stop');
-            return;
-          }
+        if (!result.exited) {
+          this.updateStatus('error', 'Existing server did not stop');
+          return;
         }
       } catch {
         this.updateStatus('error', 'Existing server could not be stopped');
@@ -1110,12 +1116,7 @@ export class ServerManager {
           await safeBindServerPid(childPid, directRuntimeProcess ? 'server' : 'wrapper');
         } catch (bindErr) {
           log.error('Failed to bind child process PID to runtime lease; stopping child', { error: bindErr });
-          try { child.kill('SIGTERM'); } catch {}
-          const confirmedExited = await this.waitForProcessExit(childPid, 5000);
-          if (!confirmedExited) {
-            try { child.kill('SIGKILL'); } catch {}
-            await this.waitForProcessExit(childPid, 2000);
-          }
+          await this.terminateProcesses([{ pid: childPid, signal: (sig) => child.kill(sig) }]);
           throw new Error('Failed to bind runtime lease to server PID');
         }
       }
@@ -1144,20 +1145,11 @@ export class ServerManager {
           await safeBindServerPid(pidData.pid);
         } catch (bindErr) {
           log.error('Failed to bind PID file PID to runtime lease; stopping child', { error: bindErr });
-          try { child.kill('SIGTERM'); } catch {}
-          try { process.kill(pidData.pid, 'SIGTERM'); } catch {}
-          if (childPid) {
-            const confirmedChild = await this.waitForProcessExit(childPid, 5000);
-            if (!confirmedChild) {
-              try { child.kill('SIGKILL'); } catch {}
-              await this.waitForProcessExit(childPid, 2000);
-            }
+          const targets: TerminationTarget[] = [{ pid: childPid, signal: (sig) => child.kill(sig) }];
+          if (pidData.pid !== childPid) {
+            targets.push({ pid: pidData.pid, signal: (sig) => process.kill(pidData.pid, sig) });
           }
-          const confirmedServer = await this.waitForProcessExit(pidData.pid, 5000);
-          if (!confirmedServer) {
-            try { process.kill(pidData.pid, 'SIGKILL'); } catch {}
-            await this.waitForProcessExit(pidData.pid, 2000);
-          }
+          await this.terminateProcesses(targets);
           throw new Error('Failed to bind runtime lease to server PID');
         }
       }
@@ -1207,14 +1199,8 @@ export class ServerManager {
 
       // Kill the process if it's still running
       if (this.childProcess) {
-        try { this.childProcess.kill('SIGTERM'); } catch {}
-        if (childPid) {
-          const exited = await this.waitForProcessExit(childPid, 5000);
-          if (!exited) {
-            try { this.childProcess.kill('SIGKILL'); } catch {}
-            await this.waitForProcessExit(childPid, 2000);
-          }
-        }
+        const child = this.childProcess;
+        await this.terminateProcesses([{ pid: childPid, signal: (sig) => child.kill(sig) }]);
         if (!childPid || !this.isProcessAlive(childPid)) this.childProcess = null;
       }
 
@@ -1285,6 +1271,44 @@ export class ServerManager {
   }
 
   /**
+   * Send SIGTERM, wait up to graceMs, and escalate to SIGKILL if any tracked PID stays alive.
+   */
+  private async terminateProcesses(
+    targets: TerminationTarget[],
+    graceMs = FORCE_KILL_GRACE_MS,
+    options?: { abortIfCleaningUp?: boolean },
+  ): Promise<{ exited: boolean; remainingPids: number[]; aborted?: boolean }> {
+    for (const target of targets) {
+      if (target.canSignal && !(await target.canSignal())) continue;
+      try { target.signal('SIGTERM'); } catch {}
+    }
+
+    const tracked = targets.filter((target): target is TerminationTarget & { pid: number } => target.pid !== undefined);
+    const waitRemaining = async (candidates: Array<TerminationTarget & { pid: number }>, timeoutMs: number) => {
+      if (candidates.length === 0) return [];
+      const exited = await Promise.all(candidates.map((target) => this.waitForProcessExit(target.pid, timeoutMs)));
+      return candidates.filter((_, index) => !exited[index]);
+    };
+
+    let remaining = await waitRemaining(tracked, graceMs);
+    if (options?.abortIfCleaningUp && this.cleaningUp) {
+      return { exited: remaining.length === 0, remainingPids: remaining.map((t) => t.pid), aborted: true };
+    }
+    if (remaining.length === 0) {
+      return { exited: true, remainingPids: [] };
+    }
+
+    for (const target of remaining) {
+      if (!this.isProcessAlive(target.pid)) continue;
+      if (target.canSignal && !(await target.canSignal())) continue;
+      try { target.signal('SIGKILL'); } catch {}
+    }
+
+    remaining = await waitRemaining(remaining, FORCE_STOP_TIMEOUT_MS);
+    return { exited: remaining.length === 0, remainingPids: remaining.map((t) => t.pid) };
+  }
+
+  /**
    * Stop the server.
    */
   stop(): Promise<void> {
@@ -1312,10 +1336,6 @@ export class ServerManager {
     const daemonStartedAt = this.pidFile?.startedAt ?? 0;
     const lease = this.activeRuntimeLease;
     const pids = [...new Set([childPid, daemonPid])].filter((pid): pid is number => pid !== undefined);
-    const remainingAfter = async (candidates: number[], timeoutMs: number): Promise<number[]> => {
-      const exited = await Promise.all(candidates.map(pid => this.waitForProcessExit(pid, timeoutMs)));
-      return candidates.filter((_, index) => !exited[index]);
-    };
 
     let stoppedGracefully = false;
 
@@ -1328,7 +1348,8 @@ export class ServerManager {
             signal: AbortSignal.timeout(Math.min(graceMs, 5000)),
           });
           if (response.ok) {
-            stoppedGracefully = (await remainingAfter(pids, graceMs)).length === 0;
+            const exited = await Promise.all(pids.map((pid) => this.waitForProcessExit(pid, graceMs)));
+            stoppedGracefully = exited.every(Boolean);
           }
         } catch (error) {
           log.warn('Graceful shutdown failed', { error: error as Error });
@@ -1339,30 +1360,27 @@ export class ServerManager {
         // Force kill if graceful shutdown failed
         log.warn('Graceful server shutdown did not complete; force killing server process', { graceMs });
 
+        const targets: TerminationTarget[] = [];
         if (child) {
-          try { child.kill('SIGTERM'); } catch {}
+          targets.push({ pid: childPid, signal: (sig) => child.kill(sig) });
         }
-        if (daemonPid && daemonPid !== childPid && this.isProcessAlive(daemonPid)) {
-          if (await this.isOwnedServerProcess(daemonPid, daemonStartedAt)) {
-            try { process.kill(daemonPid, 'SIGTERM'); } catch {}
-          } else {
-            log.warn('Refusing to stop unverified PID', { pid: daemonPid });
-          }
-        }
-
-        const remaining = await remainingAfter(pids, FORCE_STOP_TIMEOUT_MS);
-        if (child && childPid && remaining.includes(childPid) && this.isProcessAlive(childPid)) {
-          try { child.kill('SIGKILL'); } catch {}
-        }
-        if (daemonPid && daemonPid !== childPid && remaining.includes(daemonPid) && this.isProcessAlive(daemonPid)) {
-          if (await this.isOwnedServerProcess(daemonPid, daemonStartedAt)) {
-            try { process.kill(daemonPid, 'SIGKILL'); } catch {}
-          }
+        if (daemonPid && daemonPid !== childPid) {
+          targets.push({
+            pid: daemonPid,
+            signal: (sig) => process.kill(daemonPid, sig),
+            // Re-verify before every signal: Windows can reuse the PID after SIGTERM.
+            canSignal: async () => {
+              if (!this.isProcessAlive(daemonPid)) return false;
+              const owned = await this.isOwnedServerProcess(daemonPid, daemonStartedAt);
+              if (!owned) log.warn('Refusing to stop unverified PID', { pid: daemonPid });
+              return owned;
+            },
+          });
         }
 
-        const stillRunning = await remainingAfter(remaining, FORCE_STOP_TIMEOUT_MS);
-        if (stillRunning.length > 0) {
-          log.error('Failed to stop: process is still running', { pids: stillRunning });
+        const result = await this.terminateProcesses(targets, FORCE_STOP_TIMEOUT_MS);
+        if (!result.exited) {
+          log.error('Failed to stop: process is still running', { pids: result.remainingPids });
           this.updateStatus('error', 'Failed to stop: server process is still running');
           return;
         }

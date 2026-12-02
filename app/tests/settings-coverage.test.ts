@@ -161,7 +161,7 @@ describe('Settings layout', () => {
   });
 
   test('keeps engine internals in Troubleshooting', () => {
-    for (const internal of ['label="Device"', 'label="Precision"', 'label="Server"', '<ServerView embedded />']) {
+    for (const internal of ['label="Device"', 'label="Precision"', 'label="Server"', '<ServerView />']) {
       expect(page).toContain(internal);
       expect(primary).not.toContain(internal);
     }
@@ -169,7 +169,7 @@ describe('Settings layout', () => {
     const advancedToTroubleshooting = page.slice(page.indexOf('title="Advanced"'), page.indexOf('title="Troubleshooting"'));
     expect(advancedToTroubleshooting).toContain('</SettingsGroup>');
     const troubleshooting = page.slice(page.indexOf('title="Troubleshooting"'));
-    for (const internal of ['label="Device"', 'label="Precision"', 'onclick={restartServer}', '<ServerView embedded />']) {
+    for (const internal of ['label="Device"', 'label="Precision"', 'onclick={restartServer}', '<ServerView />']) {
       expect(troubleshooting).toContain(internal);
     }
   });
