@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import collections
 import logging
-import os
 import unittest.mock as mock
 import pytest
 from pydantic import ValidationError
@@ -222,7 +220,7 @@ async def test_real_processor_traces_lock_and_worker_boundaries(monkeypatch):
         def close(self):
             pass
     session = SlowSession()
-    monkeypatch.setattr(processor_module, 'get_settings', lambda: SimpleNamespace(min_audio_for_transcription=.1, allow_overlapping_inference=False))
+    monkeypatch.setattr(processor_module, 'get_settings', lambda: SimpleNamespace(min_audio_for_transcription=.1))
     monkeypatch.setattr(processor_module, 'get_model_runtime', lambda: SimpleNamespace(open_session=lambda _: SimpleNamespace(session=session, close=lambda: None)))
     context = SessionContext(trace_id='correlated-trial')
     context.audio_buffer.append(0, np.zeros(16000, dtype=np.int16))

@@ -367,3 +367,31 @@ def test_migrate_persisted_settings_is_the_documented_alias() -> None:
 
     assert outcome.values["engine"] == "whisper"
     assert outcome.values["whisper_model"] == "large-v3-turbo"
+
+
+def test_retired_transcription_worker_settings_are_removed_without_resetting_preferences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings_file = tmp_path / "server-settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "allow_overlapping_inference": True,
+                "transcription_max_workers": 2,
+                "whisper_model": "medium",
+                "whisper_language": "fr",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MURMUR_SETTINGS_FILE", str(settings_file))
+
+    settings = config.get_settings()
+
+    assert settings.whisper_model == "medium"
+    assert settings.whisper_language == "fr"
+    rewritten = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert rewritten == {
+        "whisper_model": "medium",
+        "whisper_language": "fr",
+    }
