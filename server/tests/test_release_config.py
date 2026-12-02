@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import json
 from fnmatch import fnmatchcase
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tomllib
+
+from fastapi import FastAPI, WebSocket
+import pytest
+import uvicorn
+from websockets.asyncio.client import connect as ws_connect
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -193,6 +201,61 @@ def test_release_extra_is_cpu_whisper_closure() -> None:
     }
 
 
+def test_server_uses_plain_uvicorn_with_explicit_websockets_runtime() -> None:
+    pyproject = _load_server_pyproject()
+    deps = pyproject["project"]["dependencies"]
+    dev_deps = pyproject["dependency-groups"]["dev"]
+
+    assert "uvicorn>=0.32.0" in deps
+    assert not any(dep.startswith("uvicorn[") for dep in deps)
+    assert "websockets>=16.0" in deps
+    assert not any(dep.startswith("websockets") for dep in dev_deps)
+
+    lock = _load_server_lock()
+    murmur = next(pkg for pkg in lock["package"] if pkg["name"] == "murmur")
+    assert {"name": "uvicorn"} in murmur["dependencies"]
+    assert {"name": "websockets"} in murmur["dependencies"]
+    locked_names = {pkg["name"] for pkg in lock["package"]}
+    for unused in ("httptools", "uvloop", "watchfiles"):
+        assert unused not in locked_names
+        assert importlib.util.find_spec(unused) is None
+
+    cfg = uvicorn.Config(lambda scope, receive, send: None, host="127.0.0.1", port=0)
+    cfg.load()
+    assert cfg.http_protocol_class.__name__ == "H11Protocol"
+    assert cfg.ws_protocol_class.__name__ == "WebSocketProtocol"
+
+
+async def test_plain_uvicorn_serves_fastapi_websocket_loopback() -> None:
+    app = FastAPI()
+
+    @app.websocket("/ws/ping")
+    async def ws_ping(websocket: WebSocket) -> None:
+        await websocket.accept()
+        message = await websocket.receive_text()
+        await websocket.send_text(f"echo:{message}")
+        await websocket.close()
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(16)
+    port = sock.getsockname()[1]
+
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        while not server.started:
+            await asyncio.sleep(0.01)
+        async with ws_connect(f"ws://127.0.0.1:{port}/ws/ping") as client:
+            await client.send("hello")
+            assert await client.recv() == "echo:hello"
+    finally:
+        server.should_exit = True
+        await serve_task
+        sock.close()
+
+
 def test_release_verification_requires_only_the_shipped_model_closure() -> None:
     contents = (ROOT / "scripts" / "release-verify.ps1").read_text(
         encoding="utf-8"
@@ -325,6 +388,31 @@ def test_bundled_defaults_are_hardware_neutral() -> None:
     assert settings["engine"] == "whisper"
     assert settings["whisper_device"] == "auto"
     assert settings["whisper_compute_type"] == "auto"
+
+
+def test_packaged_build_omits_server_settings_json_and_code_defaults_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package_json = _load_package_json()
+    resources = package_json.get("build", {}).get("extraResources", [])
+    server_resource = next(
+        resource
+        for resource in resources
+        if isinstance(resource, dict)
+        and resource.get("from") == "../server"
+        and resource.get("to") == "server"
+    )
+    assert "settings.json" not in server_resource.get("filter", [])
+
+    import config
+
+    monkeypatch.setenv("MURMUR_SETTINGS_FILE", str(tmp_path / "absent-settings.json"))
+    dumped = config.Settings().model_dump()
+    assert dumped["engine"] == "whisper"
+    assert dumped["whisper_model"] == "large-v3-turbo"
+    assert dumped["whisper_device"] == "auto"
+    assert dumped["whisper_compute_type"] == "auto"
+    assert dumped["whisper_language"] == "en"
 
 
 def test_ci_runs_app_and_server_tests() -> None:

@@ -89,7 +89,6 @@
         "from": "../server",
         "to": "server",
         "filter": [
-          "settings.json",
           "src/**/*",
           ".runtime/**/*",
           ".venv/**/*",
