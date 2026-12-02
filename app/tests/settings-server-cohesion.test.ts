@@ -16,14 +16,15 @@ describe('Settings server and diagnostics contracts', () => {
   test('keeps server status in Engine and nests full diagnostics under Advanced', () => {
     expect(settingsView).toContain('<SettingsSection title="Engine"');
     expect(settingsView).toContain('data-server-diagnostics');
-    expect(settingsView).toContain('<ServerView embedded />');
+    expect(settingsView).toContain('<ServerView />');
     expect(settingsView).toContain('label="Server"');
     expect(settingsView).not.toContain('Auto-start server');
     expect(settingsView).toContain('title="Advanced"');
     expect(settingsView).not.toContain('<SettingsSection title="Server">');
     expect(serverView).not.toContain('<SettingsSection');
     expect(serverView).not.toContain('title="Settings"');
-    expect(serverView).toContain('const headingTag = $derived(embedded ? \'h3\' : \'h2\')');
+    expect(serverView).toContain('<h3 id={headingId(');
+    expect(serverView).not.toContain('embedded');
     expect(serverView).toContain('aria-labelledby={headingId(');
   });
 
@@ -54,7 +55,8 @@ describe('Settings server and diagnostics contracts', () => {
     expect(serverView).toContain('data-server-logs-loading role="status" aria-live="polite"');
     expect(serverView).not.toContain('aria-label={`Server status: ${statusDisplay.label}`}');
     expect(serverView).toContain('motion-safe:animate-ping');
-    expect(serverView).toContain('.server-settings-embedded');
+    expect(serverView).toContain('[data-server-view]');
+    expect(serverView).not.toContain(':global(');
     expect(serverView).toContain('var(--fg2, #9b9b9b) !important');
     expect(serverView).toContain('button:hover:not(:disabled)');
     expect(settingsRow).toContain(':global(:focus-visible)');

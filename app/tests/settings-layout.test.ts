@@ -139,7 +139,7 @@ describe('Settings redesign contracts', () => {
     expect(settings).toContain("'whisper_language'");
     expect(settings).toContain('data-gpu-pack-status');
     expect(settings).toContain('data-server-diagnostics');
-    expect(settings).toContain('<ServerView embedded />');
+    expect(settings).toContain('<ServerView />');
     expect(serverView).toContain('data-server-logs');
     expect(group).toContain('<details data-settings-group');
     expect(group).toContain('grid-template-rows: 0fr;');

@@ -1,7 +1,5 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import Toggle from '../components/Toggle.svelte';
-  import SettingsRow from '../components/SettingsRow.svelte';
   import ModelProgressCard from '../components/ModelProgressCard.svelte';
   import type { ServerStatePayload, ServerLogEntry } from '$shared/types';
   import { shouldShowModelProgress } from '$shared/model-progress';
@@ -14,13 +12,7 @@
     type ServerLogLoadState,
   } from '../server-log';
 
-  interface Props {
-    embedded?: boolean;
-  }
-
-  let { embedded = false }: Props = $props();
   const componentId = $props.id();
-  const headingTag = $derived(embedded ? 'h3' : 'h2');
 
   function headingId(slug: string): string {
     return `server-${slug}-${componentId}`;
@@ -268,10 +260,10 @@
   });
 </script>
 
-<div data-server-view class={embedded ? 'server-settings-embedded min-w-0 space-y-4' : 'h-full min-h-0 min-w-0 space-y-6 overflow-y-auto overscroll-contain p-4 pr-3'}>
+<div data-server-view class="min-w-0 space-y-4">
   <section data-server-section="diagnostics" class="min-w-0 space-y-2" aria-labelledby={headingId('diagnostics')}>
     <div class="min-w-0 px-1">
-      <svelte:element this={headingTag} id={headingId('diagnostics')} class="text-sm font-semibold text-zinc-200">Diagnostics</svelte:element>
+      <h3 id={headingId('diagnostics')} class="text-sm font-semibold text-zinc-200">Diagnostics</h3>
     </div>
     <div data-server-diagnostics-surface class="flex min-w-0 flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.025] p-4 sm:flex-row sm:items-center sm:justify-between">
       <p class="min-w-0 text-xs leading-5 text-zinc-400 [overflow-wrap:anywhere]">Copies an allowlisted summary; excludes logs, paths, history, and transcription text.</p>
@@ -296,10 +288,7 @@
 
   <section data-server-section="health" class="min-w-0 space-y-2" aria-labelledby={headingId('health')}>
     <div class="min-w-0 px-1">
-      <svelte:element this={headingTag} id={headingId('health')} class="text-sm font-semibold text-zinc-200">Health &amp; actions</svelte:element>
-      {#if !embedded}
-        <p class="mt-1 max-w-prose text-xs leading-5 text-zinc-500">Speech server status and controls.</p>
-      {/if}
+      <h3 id={headingId('health')} class="text-sm font-semibold text-zinc-200">Health &amp; actions</h3>
     </div>
     <div data-server-health-surface class="min-w-0 rounded-xl border border-white/10 bg-white/[0.025] p-4">
       <div data-server-health-status class="grid min-w-0 gap-4 md:grid-cols-[auto_minmax(0,1fr)_auto] md:items-center">
@@ -422,10 +411,7 @@
 
   <section data-server-section="logs" class="min-w-0 space-y-2" aria-labelledby={headingId('logs')}>
     <div class="min-w-0 px-1">
-      <svelte:element this={headingTag} id={headingId('logs')} class="text-sm font-semibold text-zinc-200">Logs</svelte:element>
-      {#if !embedded}
-        <p class="mt-1 max-w-prose text-xs leading-5 text-zinc-500">Inspect recent server output only when needed for troubleshooting.</p>
-      {/if}
+      <h3 id={headingId('logs')} class="text-sm font-semibold text-zinc-200">Logs</h3>
     </div>
     <div data-server-logs-surface class="min-w-0 rounded-xl border border-white/10 bg-white/[0.025] p-4">
       <button
@@ -507,20 +493,20 @@
 </div>
 
 <style>
-  .server-settings-embedded {
+  [data-server-view] {
     color: var(--fg, #ececec);
   }
 
-  .server-settings-embedded :global([data-server-section] + [data-server-section]) {
+  [data-server-section] + [data-server-section] {
     border-top: 1px solid var(--line, rgba(255, 255, 255, 0.07));
     padding-top: 12px;
   }
 
-  .server-settings-embedded :global([data-server-section] > div:first-child) {
+  [data-server-section] > div:first-child {
     padding: 0;
   }
 
-  .server-settings-embedded :global([data-server-section] h3) {
+  [data-server-section] h3 {
     color: var(--fg2, #9b9b9b);
     font-size: 10px;
     font-weight: 400;
@@ -528,9 +514,9 @@
     text-transform: uppercase;
   }
 
-  .server-settings-embedded :global([data-server-section="diagnostics"] h3),
-  .server-settings-embedded :global([data-server-section="health"] h3),
-  .server-settings-embedded :global([data-server-section="logs"] h3) {
+  [data-server-section="diagnostics"] h3,
+  [data-server-section="health"] h3,
+  [data-server-section="logs"] h3 {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -542,33 +528,33 @@
     border: 0;
   }
 
-  .server-settings-embedded :global([data-server-section] p) {
+  [data-server-section] p {
     color: var(--fg2, #9b9b9b);
   }
 
-  .server-settings-embedded :global([data-server-diagnostics-surface]) {
+  [data-server-diagnostics-surface] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
   }
 
-  .server-settings-embedded :global([data-server-diagnostics-surface] > p) {
+  [data-server-diagnostics-surface] > p {
     margin: 0;
   }
 
-  .server-settings-embedded :global([data-server-health-status]) {
+  [data-server-health-status] {
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px 12px;
   }
 
-  .server-settings-embedded :global([data-server-health-status] > div:first-child),
-  .server-settings-embedded :global([data-server-health-actions]) {
+  [data-server-health-status] > div:first-child,
+  [data-server-health-actions] {
     grid-row: 1;
   }
 
-  .server-settings-embedded :global([data-server-health-details]) {
+  [data-server-health-details] {
     grid-column: 1 / -1;
     grid-row: 2;
     padding-left: 18px;
@@ -576,85 +562,84 @@
     row-gap: 8px;
   }
 
-  .server-settings-embedded :global([data-server-status]) {
+  [data-server-status] {
     font-size: 13px;
     font-weight: 400;
     line-height: 1.4;
   }
 
-  .server-settings-embedded :global([data-server-health-actions]) {
+  [data-server-health-actions] {
     grid-column: 2;
     justify-content: flex-end;
   }
 
-  .server-settings-embedded :global([data-server-health-status] [aria-hidden="true"] > span:last-child) {
+  [data-server-health-status] [aria-hidden="true"] > span:last-child {
     width: 6px;
     height: 6px;
     background-color: var(--fg2, #9b9b9b) !important;
   }
 
-  .server-settings-embedded :global([data-server-health-status] [aria-hidden="true"]) {
+  [data-server-health-status] [aria-hidden="true"] {
     width: 6px;
     height: 6px;
   }
 
-  .server-settings-embedded :global([data-server-health-status] [aria-hidden="true"] > span.absolute) {
+  [data-server-health-status] [aria-hidden="true"] > span.absolute {
     display: none !important;
   }
 
-  .server-settings-embedded :global([data-server-diagnostics-surface]),
-  .server-settings-embedded :global([data-server-management-surface]),
-  .server-settings-embedded :global([data-server-health-surface]),
-  .server-settings-embedded :global([data-server-logs-surface]) {
+  [data-server-diagnostics-surface],
+  [data-server-health-surface],
+  [data-server-logs-surface] {
     border: 0 !important;
     border-radius: 0 !important;
     background: transparent !important;
     padding: 0 !important;
   }
 
-  .server-settings-embedded :global([class*="text-emerald-"]:not(button)),
-  .server-settings-embedded :global([class*="text-amber-"]:not(button)),
-  .server-settings-embedded :global([class*="text-red-"]:not(button)),
-  .server-settings-embedded :global([class*="text-sky-"]:not(button)) {
+  [class*="text-emerald-"]:not(button),
+  [class*="text-amber-"]:not(button),
+  [class*="text-red-"]:not(button),
+  [class*="text-sky-"]:not(button) {
     color: var(--fg2, #9b9b9b) !important;
   }
 
-  .server-settings-embedded :global([data-server-health-details] dd),
-  .server-settings-embedded :global([data-server-logs-toggle] > span:first-child),
-  .server-settings-embedded :global([data-server-log-output] span[class*="text-zinc-300"]) {
+  [data-server-health-details] dd,
+  [data-server-logs-toggle] > span:first-child,
+  [data-server-log-output] span[class*="text-zinc-300"] {
     color: var(--fg, #ececec) !important;
   }
 
-  .server-settings-embedded :global([data-server-logs-toggle] > span:first-child) {
+  [data-server-logs-toggle] > span:first-child {
     font-size: 13px;
     line-height: 1.4;
   }
 
-  .server-settings-embedded :global([data-server-health-details] dt),
-  .server-settings-embedded :global([data-server-log-output] > div > span:first-child) {
+  [data-server-health-details] dt,
+  [data-server-log-output] > div > span:first-child {
     color: var(--fg2, #9b9b9b) !important;
   }
 
-  .server-settings-embedded :global([class*="bg-emerald-"]:not(button)),
-  .server-settings-embedded :global([class*="bg-amber-"]:not(button)),
-  .server-settings-embedded :global([class*="bg-red-"]:not(button)),
-  .server-settings-embedded :global([class*="bg-sky-"]:not(button)) {
+  [class*="bg-emerald-"]:not(button),
+  [class*="bg-amber-"]:not(button),
+  [class*="bg-red-"]:not(button),
+  [class*="bg-sky-"]:not(button) {
     background-color: var(--fg2, #9b9b9b) !important;
   }
 
-  .server-settings-embedded :global([class*="border-emerald-"]),
-  .server-settings-embedded :global([class*="border-amber-"]),
-  .server-settings-embedded :global([class*="border-red-"]),
-  .server-settings-embedded :global([class*="border-sky-"]) {
+  [class*="border-emerald-"],
+  [class*="border-amber-"],
+  [class*="border-red-"],
+  [class*="border-sky-"] {
     border-color: var(--line2, rgba(255, 255, 255, 0.14)) !important;
   }
 
-  .server-settings-embedded :global([class*="bg-red-"]:not(button)),
-  .server-settings-embedded :global([class*="bg-amber-"]:not(button)) {
+  [class*="bg-red-"]:not(button),
+  [class*="bg-amber-"]:not(button) {
     background-color: transparent !important;
   }
 
-  .server-settings-embedded :global([data-server-logs-count]) {
+  [data-server-logs-count] {
     border: 0;
     border-radius: 0;
     background: transparent;
@@ -662,14 +647,14 @@
     font-family: "Geist Mono", ui-monospace, monospace;
   }
 
-  .server-settings-embedded :global([data-server-log-output]) {
+  [data-server-log-output] {
     border-color: var(--line, rgba(255, 255, 255, 0.07));
     border-radius: 0;
     background: transparent;
     color: var(--fg2, #9b9b9b);
   }
 
-  .server-settings-embedded :global(button) {
+  button {
     min-height: 30px;
     border: 0 !important;
     border-radius: 0 !important;
@@ -684,17 +669,17 @@
     box-shadow: none !important;
   }
 
-  .server-settings-embedded :global(button:hover:not(:disabled)) {
+  button:hover:not(:disabled) {
     color: var(--fg, #ececec) !important;
     text-decoration-color: currentColor;
   }
 
-  .server-settings-embedded :global(button:focus-visible) {
+  button:focus-visible {
     outline: 1px solid var(--fg, #ececec);
     outline-offset: 3px;
   }
 
-  .server-settings-embedded :global([data-server-diagnostics-copy]) {
+  [data-server-diagnostics-copy] {
     justify-self: end;
     min-height: 34px;
     color: var(--fg, #ececec) !important;
@@ -702,14 +687,14 @@
     white-space: nowrap;
   }
 
-  .server-settings-embedded :global([data-server-section] .rounded-xl),
-  .server-settings-embedded :global([data-server-section] .rounded-lg) {
+  [data-server-section] .rounded-xl,
+  [data-server-section] .rounded-lg {
     border-radius: 0 !important;
   }
 
-  .server-settings-embedded :global([data-server-section] .bg-white\/\[0\.025\]),
-  .server-settings-embedded :global([data-server-section] .bg-zinc-950),
-  .server-settings-embedded :global([data-server-section] .bg-zinc-950\/60) {
+  [data-server-section] .bg-white\/\[0\.025\],
+  [data-server-section] .bg-zinc-950,
+  [data-server-section] .bg-zinc-950\/60 {
     background: transparent !important;
   }
 </style>

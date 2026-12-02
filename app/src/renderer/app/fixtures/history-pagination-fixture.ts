@@ -1,7 +1,7 @@
 import '../app.css';
 import { mount, unmount } from 'svelte';
 import HistoryView from '../views/HistoryView.svelte';
-import type { HistoryFilters } from '$shared/types';
+import { DEFAULT_SETTINGS, type HistoryFilters } from '$shared/types';
 
 const entries = Array.from({ length: 65 }, (_, index) => ({
   id: `pagination-${index}`, timestamp: 1782900000000 - index * 1000,
@@ -29,6 +29,17 @@ Object.assign(window, {
       return { entries: matching.slice(offset, offset + limit), hasMore: offset + limit < matching.length };
     },
     onNewHistoryEntry: () => () => {},
+    getSettings: async () => structuredClone(DEFAULT_SETTINGS),
+    getHistoryRetentionStatus: async () => ({
+      retention: 'forever',
+      lastAutoCutoff: null,
+      lastAutoRunAt: null,
+      catchingUp: false,
+      paused: false,
+    }),
+    onSettingsChanged: () => () => {},
+    onHistoryRetentionStatus: () => () => {},
+    onHistoryRetentionPruned: () => () => {},
   },
 });
 const component = mount(HistoryView, { target: document.getElementById('fixture-root')! });
