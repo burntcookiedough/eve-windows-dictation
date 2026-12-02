@@ -1,0 +1,5 @@
+# Review only on request (`@coderabbitai review`). Automatic reviews on every push
+# used up the free hourly allowance before the PRs that needed a review got one.
+reviews:
+  auto_review:
+    enabled: false
