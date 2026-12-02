@@ -814,7 +814,7 @@ async def test_long_dictation_keeps_subsequent_seals_at_seal_after_fraction(engi
 
 
 def _first_pause(audio: np.ndarray) -> int:
-    """Middle of the first quiet stretch of at least 0.5 s between words."""
+    """Middle of the first quiet stretch of at least 0.4 s between words."""
     frame = RATE // 100
     count = len(audio) // frame
     loud = np.median(np.abs(audio[: count * frame].reshape(count, frame)), axis=1) * 32768.0 > 500
@@ -824,7 +824,7 @@ def _first_pause(audio: np.ndarray) -> int:
             if heard and quiet_start is None:
                 quiet_start = index
             continue
-        if quiet_start is not None and index - quiet_start >= 50:
+        if quiet_start is not None and index - quiet_start >= 40:
             return (quiet_start + index) // 2 * frame
         heard, quiet_start = True, None
     return len(audio)
@@ -856,9 +856,14 @@ def early_stop(monkeypatch, engine) -> _EarlyStopSession:
     return session
 
 
-@pytest.mark.parametrize("phrases", [[6, 5], [4, 5, 3], [7, 1]])
-async def test_final_decodes_speech_after_a_decode_that_stopped_at_a_pause(early_stop, phrases) -> None:
-    audio, expected = _speech(phrases)
+@pytest.mark.parametrize("phrases,pause_s", [
+    ([6, 5], PAUSE_S),
+    ([4, 5, 3], PAUSE_S),
+    ([7, 1], PAUSE_S),
+    ([4, 5], 0.4),  # The speech detector sees a 384 ms pause on its 32 ms windows.
+])
+async def test_final_decodes_speech_after_a_decode_that_stopped_at_a_pause(early_stop, phrases, pause_s) -> None:
+    audio, expected = _speech(phrases, pause_s=pause_s)
     context = _context()
     processor = processor_module.TranscriptionProcessor(context)
     try:
