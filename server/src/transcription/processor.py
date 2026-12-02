@@ -336,7 +336,7 @@ class TranscriptionProcessor:
         progress_callback: Callable[[int, int], Awaitable[None]] | None,
         perf_collector: dict[str, float] | None,
     ) -> TranscribeResult:
-        """Keep committed text and decode any uncommitted audio."""
+        """Committed text plus the uncommitted tail, decoded at most once more."""
         audio_buffer = self._context.audio_buffer
         total = audio_buffer.sample_count
         state = self._committed.copy()
@@ -375,7 +375,6 @@ class TranscriptionProcessor:
                 audio = audio_buffer.get_audio_range_float32(tail.start_sample, total)
                 if len(audio) == 0:
                     return state.to_result()
-                retrying_empty = False
                 while True:
                     result = await self._run_transcribe(
                         audio,
@@ -383,7 +382,6 @@ class TranscriptionProcessor:
                         options=self._tail_options(tail),
                         perf_collector=perf_collector,
                     )
-                    empty = not result.text.strip()
                     resume = uncovered_start(self._context.speech_activity, Decode(tail, result))
                     if resume is None:
                         state.append(Decode(tail, result))
@@ -396,32 +394,10 @@ class TranscriptionProcessor:
                         state.append(Decode(replace(tail, end_sample=resume, logical_end_sample=resume), result))
                         tail = AudioChunk(1, 1, resume, total, resume, total)
                     audio = audio_buffer.get_audio_range_float32(resume, total)
-                    if retrying_empty and empty:
-                        break
-                    retrying_empty = empty
-
-                # Decode the entire remainder once, retaining timestamps only for deduplication.
-                result = await self._run_transcribe(
-                    audio,
-                    loop=asyncio.get_running_loop(),
-                    options=_OVERLAP_CHUNK_OPTIONS if tail.start_sample < tail.logical_start_sample else None,
-                    perf_collector=perf_collector,
-                )
-                if result.text.strip():
-                    state.append(Decode(tail, result))
-                    return state.to_result()
-                if (
-                    cached is not None
-                    and cached.result.text.strip()
-                    and not any(state.texts[len(self._committed.texts):])
-                ):
-                    state = self._committed.copy()
-                    state.append(cached)
-                raise IncompleteTranscriptionError("Final transcription returned no text for the remaining audio.")
         except IncompleteTranscriptionError as error:
-            if state.text:
-                if error.last_result is not None:
-                    state.append(Decode(tail, error.last_result))
+            if state.texts:
+                recovered = error.last_result or TranscribeResult(text="", confidence=0.0, last_speech_end=None)
+                state.append(Decode(tail, recovered))
                 error.last_result = state.to_result()
             raise
         except Exception as error:
