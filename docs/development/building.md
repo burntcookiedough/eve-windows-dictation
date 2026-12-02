@@ -240,7 +240,7 @@ The gate uses the selected bytes for baseline schema initialization, fictional
 History seeding, renderer read/filter/render, designated deletion, relaunch
 persistence, and rollback via loopback CDP. It retains one aggregate evidence
 JSON file for seven days. Execution requires its own approved run. The
-[quality gates](alpha-quality-gates.md) cover physical and new-dictation acceptance.
+[release gates](release-gates.md) cover beta, RC, and stable acceptance.
 
 `installer-smoke.ps1` refuses to run over an active target installation; close
 that session explicitly. It never stops existing Eve/Python processes by name.
