@@ -358,8 +358,12 @@ function isAddressInUseError(message) {
   return /EADDRINUSE|address already in use|address-in-use|port \d+ is already in use/i.test(message);
 }
 
-async function startViteFixture(fixturePath, { cwd = appRoot, readyTimeoutMs = 30_000, maxAttempts = 5 } = {}) {
+export async function startViteFixture(
+  fixturePath,
+  { cwd = appRoot, readyTimeoutMs = 30_000, maxAttempts = 5 } = {},
+) {
   const viteBin = resolve(cwd, 'node_modules/vite/bin/vite.js');
+  const viteConfig = resolve(cwd, 'tests/support/vite-fixture.config.mjs');
   const normalizedPath = fixturePath.startsWith('/') ? fixturePath : `/${fixturePath}`;
   let lastAddressError = '';
 
@@ -368,7 +372,7 @@ async function startViteFixture(fixturePath, { cwd = appRoot, readyTimeoutMs = 3
     const fixtureUrl = `http://127.0.0.1:${port}${normalizedPath}`;
     let stderr = '';
     let spawnError = null;
-    const vite = spawnManagedProcess('node', [viteBin, '--host', '127.0.0.1'], {
+    const vite = spawnManagedProcess('node', [viteBin, '--config', viteConfig, '--host', '127.0.0.1'], {
       cwd,
       env: { ...process.env, MURMUR_DEV_PORT: String(port) },
       captureStdout: false,

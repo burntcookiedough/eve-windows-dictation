@@ -1,8 +1,8 @@
-import '../app.css';
+import '../../../src/renderer/app/app.css';
 import { mount } from 'svelte';
 import { DEFAULT_SETTINGS, type InsightsResponse, type RecordingStatePayload, type ServerStatePayload } from '$shared/types';
-import HomeView from '../views/HomeView.svelte';
-import { serverStatusState, type ServerStatusPhase } from '../server-status';
+import HomeView from '../../../src/renderer/app/views/HomeView.svelte';
+import { serverStatusState, type ServerStatusPhase } from '../../../src/renderer/app/server-status';
 
 const params = new URLSearchParams(location.search);
 const phase = (params.get('phase') ?? 'ready') as ServerStatusPhase;

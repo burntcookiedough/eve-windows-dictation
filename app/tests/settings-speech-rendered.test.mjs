@@ -14,7 +14,7 @@ const screenshotDir = resolve(tmpdir(), 'eve-phase2-settings-screenshots');
 const electronAllowed = isElectronLaunchAllowed();
 const result = electronAllowed
   ? await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/settings-speech-fixture.html',
+      fixturePath: '/tests/fixtures/ui/settings-speech-fixture.html',
       runnerPath: resolve(appRoot, 'tests/fixtures/settings-speech-electron.cjs'),
       env: { EVE_PHASE2_SCREENSHOT_DIR: screenshotDir },
       userDataPrefix: 'eve-settings-speech-',

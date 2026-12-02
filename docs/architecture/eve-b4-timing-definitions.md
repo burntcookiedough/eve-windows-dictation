@@ -185,8 +185,8 @@ foreground helper are `focus_changed`, `tracker_unready`,
 the failing preflight step, such as `paste_helper_not_ready`,
 `clipboard_sequence_unavailable`, or `clipboard_ownership_changed`.
 The field contains only a reason code or null.
-For the explicit editor, from `app/` run `bun run dev:vite` and open
-`http://127.0.0.1:5173/app/fixtures/isolated-editor-observer.html` (use the configured
+For the explicit editor, from `app/` run `bunx vite --config tests/support/vite-fixture.config.mjs` and open
+`http://127.0.0.1:5173/tests/fixtures/ui/isolated-editor-observer.html` (use the configured
 port if different). Focus its empty textarea before the scripted dictation paste.
 It observes only that element; it never reads a clipboard or other window.
 A trusted insertion with changed value is observed; typing also counts as insertion,

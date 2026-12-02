@@ -9,7 +9,7 @@ import {
 const electronAllowed = isElectronLaunchAllowed();
 const result = electronAllowed
   ? await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/settings-layout-fixture.html',
+      fixturePath: '/tests/fixtures/ui/settings-layout-fixture.html',
       runnerPath: resolve(appRoot, 'tests/fixtures/settings-layout-electron.cjs'),
       userDataPrefix: 'eve-settings-layout-',
       label: 'Electron layout fixture',

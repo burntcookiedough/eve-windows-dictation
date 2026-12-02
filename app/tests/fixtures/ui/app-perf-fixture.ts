@@ -8,7 +8,7 @@ import {
   type InsightsTrendPoint,
   type ServerStatePayload,
 } from '$shared/types';
-import { LAUNCH_INTRO_SEEN_KEY } from '../launch-intro';
+import { LAUNCH_INTRO_SEEN_KEY } from '../../../src/renderer/app/launch-intro';
 
 const params = new URLSearchParams(location.search);
 const entryCount = Math.max(0, Number(params.get('entries') ?? 600));
@@ -163,4 +163,4 @@ try {
   // The intro then plays; the trace script waits for it.
 }
 
-await import('../main');
+await import('../../../src/renderer/app/main');
