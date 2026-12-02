@@ -3,8 +3,9 @@ import { execFile, spawn, ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import fs from 'fs';
 import path from 'path';
-import { IPC_CHANNELS } from '../../shared/constants.js';
+import { GPU_FALLBACK_WARNING_PREFIX, IPC_CHANNELS } from '../../shared/constants.js';
 import type {
+  DiagnosticWarning,
   ServerStatus,
   ServerPidFile,
   PasteReadiness,
@@ -26,6 +27,7 @@ import {
   type ServerProcessSnapshot,
 } from './server-health.js';
 import {
+  CPU_FALLBACK_MODEL,
   START_HEALTH_TIMEOUT_MS,
   START_PID_TIMEOUT_MS,
   waitForPidFile,
@@ -48,6 +50,14 @@ const QUIT_SERVER_GRACE_MS = 2000;
 const FORCE_KILL_GRACE_MS = 5000;
 const FORCE_STOP_TIMEOUT_MS = 2000;
 const execFileAsync = promisify(execFile);
+
+interface GpuFallbackNotice {
+  code: 'cuda_dll_missing' | 'cuda_unavailable';
+  reason: string;
+  at: string;
+}
+
+type LifecycleRequestKind = 'start' | 'stop' | 'restart' | 'gpu-fallback' | 'cleanup';
 
 interface TerminationTarget {
   pid?: number;
@@ -75,6 +85,7 @@ export interface ServerManagerDeps {
   waitForHealth?: (port: number, timeoutMs: number) => Promise<HealthState | null>;
   waitForProcessExit?: (pid: number, timeoutMs: number) => Promise<boolean>;
   readPidFile?: (requireCurrentApp?: boolean) => ServerPidFile | null;
+  healthPollIntervalMs?: number;
   appVersion?: string;
   isPackaged?: boolean;
 }
@@ -90,10 +101,11 @@ export class ServerManager {
   private activeRuntimeLease: RuntimeLease | null = null;
   private activeRuntimeConsumers: { pids: number[]; identified: boolean } = { pids: [], identified: false };
   private retainedRuntimeLeases = new Map<RuntimeLease, { pids: number[]; identified: boolean }>();
+  private runtimeLeaseReleases = new WeakMap<RuntimeLease, Promise<void>>();
   private processGeneration = 0;
   private startInFlight: Promise<void> | null = null;
   private lifecycleTail: Promise<void> = Promise.resolve();
-  private lastLifecycleRequest: { kind: 'start' | 'stop' | 'restart' | 'cleanup'; promise: Promise<void> } | null = null;
+  private lastLifecycleRequest: { kind: LifecycleRequestKind; promise: Promise<void> } | null = null;
   private cleaningUp = false;
   private childProcess: ChildProcess | null = null;
   private pidFile: ServerPidFile | null = null;
@@ -112,12 +124,15 @@ export class ServerManager {
   private runtime: ServerRuntimeFingerprint | null = null;
   private runningRuntimeIdentity: ExpectedRuntimeIdentity | null = null;
   private pasteReadiness: PasteReadiness | undefined;
+  private gpuFallbackNotice: GpuFallbackNotice | null = null;
 
   private async expectedRuntime(): Promise<{
     identity: ExpectedRuntimeIdentity;
     gpuRuntime: ValidatedGpuRuntime | null;
   }> {
-    const gpuRuntime = await this.gpuPackManager?.getValidatedRuntime() ?? null;
+    const gpuRuntime = this.gpuFallbackNotice
+      ? null
+      : (await this.gpuPackManager?.getValidatedRuntime() ?? null);
     const build = this.deps?.appVersion ?? app.getVersion();
     return {
       identity: { app_build: build, server_build: build, pack_id: gpuRuntime?.packId ?? null },
@@ -177,6 +192,19 @@ export class ServerManager {
     }
   }
 
+  private releaseRuntimeLease(lease: RuntimeLease): Promise<void> {
+    const pending = this.runtimeLeaseReleases.get(lease);
+    if (pending) return pending;
+
+    const release = Promise.resolve().then(() => lease.release()).finally(() => {
+      if (this.runtimeLeaseReleases.get(lease) === release) {
+        this.runtimeLeaseReleases.delete(lease);
+      }
+    });
+    this.runtimeLeaseReleases.set(lease, release);
+    return release;
+  }
+
   private async replaceRuntimeLease(next: RuntimeLease | null, pids: number[], identified: boolean): Promise<void> {
     const previous = this.activeRuntimeLease;
     if (previous && previous !== next) this.retainedRuntimeLeases.set(previous, this.activeRuntimeConsumers);
@@ -185,7 +213,7 @@ export class ServerManager {
     for (const [lease, consumers] of this.retainedRuntimeLeases) {
       if (consumers.identified && consumers.pids.length > 0 && consumers.pids.every((pid) => !this.isProcessAlive(pid))) {
         try {
-          await lease.release();
+          await this.releaseRuntimeLease(lease);
           this.retainedRuntimeLeases.delete(lease);
         } catch (error) { log.warn('Failed to release prior runtime lease', { error }); }
       }
@@ -222,73 +250,158 @@ export class ServerManager {
   /**
    * Start health polling for a running server.
    */
-  private startHealthPolling(port: number): void {
+  private startHealthPolling(port: number, watchGpuStartup = false): void {
     this.stopHealthPolling();
     const generation = this.healthPollGeneration;
     const serverPid = this.pidFile?.pid;
     const childPid = this.childProcess?.pid;
-    const lease = this.activeRuntimeLease;
+    const pollIntervalMs = this.deps?.healthPollIntervalMs ?? HEALTH_POLL_INTERVAL_MS;
+    let pollInFlight = false;
     this.healthPollInterval = setInterval(async () => {
-      const health = await this.getHealthState(port);
-      if (generation !== this.healthPollGeneration) return;
-      if (serverPid && !this.isProcessAlive(serverPid) && (!childPid || !this.isProcessAlive(childPid))) {
-        this.stopHealthPolling();
-        this.childProcess = null;
-        this.pidFile = null;
-        this.setRuntime(undefined);
-        this.setEngineStatus(undefined);
-        this.setModelDownload(undefined);
-        this.setDiagnostics(undefined);
-        this.updateStatus('error', 'Server process exited unexpectedly');
-        if (lease && this.activeRuntimeLease === lease) {
-          this.activeRuntimeLease = null;
-          try { await lease.release(); } catch (error) { log.warn('Failed to release terminated runtime lease', { error }); }
-        }
-        await this.replaceRuntimeLease(null, [], false);
-        return;
-      }
-      if (!health.healthy) {
-        if (this.status === 'running') {
-          log.warn('Server health check failed');
-          this.setDiagnostics(undefined);
-          this.setModelDownload(undefined);
-          this.setEngineStatus(undefined);
+      if (pollInFlight || generation !== this.healthPollGeneration) return;
+      pollInFlight = true;
+      try {
+        const health = await this.getHealthState(port);
+        if (generation !== this.healthPollGeneration) return;
+        if (serverPid && !this.isProcessAlive(serverPid) && (!childPid || !this.isProcessAlive(childPid))) {
+          this.stopHealthPolling();
+          this.childProcess = null;
+          this.pidFile = null;
           this.setRuntime(undefined);
-          this.updateStatus('error', 'Health check failed');
+          this.setEngineStatus(undefined);
+          this.setModelDownload(undefined);
+          this.setDiagnostics(undefined);
+          this.updateStatus('error', 'Server process exited unexpectedly');
+          await this.replaceRuntimeLease(null, [], false);
+          return;
         }
-        return;
-      }
+        if (!health.healthy) {
+          if (this.status === 'running') {
+            log.warn('Server health check failed');
+            this.setDiagnostics(undefined);
+            this.setModelDownload(undefined);
+            this.setEngineStatus(undefined);
+            this.setRuntime(undefined);
+            this.updateStatus('error', 'Health check failed');
+          }
+          return;
+        }
 
-      if (
-        (this.deps?.isPackaged ?? app.isPackaged)
-        && this.runningRuntimeIdentity
-        && !matchesExpectedRuntime(health.runtime, this.runningRuntimeIdentity)
-      ) {
-        log.warn('Server runtime identity changed during health polling');
-        this.updateStatus('error', 'Server runtime identity changed');
-        return;
-      }
+        if (
+          (this.deps?.isPackaged ?? app.isPackaged)
+          && this.runningRuntimeIdentity
+          && !matchesExpectedRuntime(health.runtime, this.runningRuntimeIdentity)
+        ) {
+          log.warn('Server runtime identity changed during health polling');
+          this.updateStatus('error', 'Server runtime identity changed');
+          return;
+        }
 
-      const recovered = this.status === 'error';
-      if (recovered) {
-        this.status = 'running';
-        this.currentError = null;
-      }
-      const diagnosticsChanged = this.setDiagnostics(health.diagnostics);
-      const downloadChanged = this.setModelDownload(health.modelDownload);
-      const engineChanged = this.setEngineStatus(health.engineStatus);
-      const runtimeChanged = this.setRuntime(health.runtime);
-      let shouldBroadcast = recovered || diagnosticsChanged || downloadChanged || engineChanged || runtimeChanged;
+        if (watchGpuStartup) {
+          const fallback = this.classifyGpuModelError(health);
+          if (fallback) {
+            watchGpuStartup = false;
+            await this.enqueueLifecycle('gpu-fallback', async () => {
+              if (generation === this.healthPollGeneration) await this.restartWithoutGpu(fallback);
+            });
+            return;
+          }
+          if (health.engineStatus?.status === 'ready' || health.engineStatus?.status === 'error'
+            || health.runtime?.effective_device === 'cpu') {
+            watchGpuStartup = false;
+          }
+        }
 
-      if (health.version && health.version !== this.serverVersion) {
-        this.serverVersion = health.version;
-        shouldBroadcast = true;
-      }
+        const recovered = this.status === 'error';
+        if (recovered) {
+          this.status = 'running';
+          this.currentError = null;
+        }
+        const diagnosticsChanged = this.setDiagnostics(health.diagnostics);
+        const downloadChanged = this.setModelDownload(health.modelDownload);
+        const engineChanged = this.setEngineStatus(health.engineStatus);
+        const runtimeChanged = this.setRuntime(health.runtime);
+        let shouldBroadcast = recovered || diagnosticsChanged || downloadChanged || engineChanged || runtimeChanged;
 
-      if (shouldBroadcast) {
-        this.broadcastState();
+        if (health.version && health.version !== this.serverVersion) {
+          this.serverVersion = health.version;
+          shouldBroadcast = true;
+        }
+
+        if (shouldBroadcast) {
+          this.broadcastState();
+        }
+      } finally {
+        pollInFlight = false;
       }
-    }, HEALTH_POLL_INTERVAL_MS);
+    }, pollIntervalMs);
+  }
+
+  private classifyGpuModelError({ engineStatus, runtime }: HealthState): GpuFallbackNotice | null {
+    if (runtime?.effective_device === 'cpu' || engineStatus?.status !== 'error' || engineStatus.info) return null;
+
+    const code = engineStatus.error_code;
+    if (code !== 'cuda_dll_missing' && code !== 'cuda_unavailable') return null;
+
+    const reason = engineStatus.message?.trim() || (
+      code === 'cuda_dll_missing'
+        ? 'CUDA runtime DLLs are missing.'
+        : 'The selected model could not initialize the CUDA runtime.'
+    );
+    return {
+      code,
+      reason,
+      at: new Date().toISOString(),
+    };
+  }
+
+  private async restartWithoutGpu(notice: GpuFallbackNotice): Promise<void> {
+    if (this.cleaningUp || this.gpuFallbackNotice) return;
+
+    log.warn('GPU model initialization failed; restarting once in CPU-only mode', {
+      code: notice.code,
+    });
+    this.gpuFallbackNotice = notice;
+    await this.stopOnce();
+    if (!this.cleaningUp && this.status === 'stopped') {
+      await this.startOnce();
+    }
+  }
+
+  private effectiveDiagnostics(): ServerDiagnostics | null {
+    const notice = this.gpuFallbackNotice;
+    if (!notice || this.status !== 'running' || this.engineStatus?.status !== 'ready'
+      || this.runtime?.effective_device !== 'cpu') {
+      return this.diagnostics;
+    }
+    const warning: DiagnosticWarning = {
+      code: notice.code,
+      message: `${GPU_FALLBACK_WARNING_PREFIX} ${notice.reason}`,
+      action: 'Your saved model and device settings are unchanged. Restart Eve to retry GPU.',
+      severity: 'warning',
+    };
+    if (!this.diagnostics) {
+      return {
+        generated_at: notice.at,
+        cuda: { available: false, device: 'cpu', reason: notice.reason },
+        cuda_dlls: {
+          available: notice.code !== 'cuda_dll_missing',
+          detail: notice.code === 'cuda_dll_missing' ? notice.reason : null,
+        },
+        nvidia_driver: { available: false },
+        vc_redist: { required: false },
+        warnings: [warning],
+      };
+    }
+    const existing = this.diagnostics.warnings ?? [];
+    const filtered = existing.filter((item) => item.code !== warning.code);
+    return {
+      ...this.diagnostics,
+      cuda_dlls: notice.code === 'cuda_dll_missing'
+        ? { available: false, detail: notice.reason }
+        : this.diagnostics.cuda_dlls,
+      warnings: [warning, ...filtered],
+    };
   }
 
   private setDiagnostics(next?: ServerDiagnostics): boolean {
@@ -490,7 +603,7 @@ export class ServerManager {
         : undefined,
       managed: this.managed,
       engineStatus: this.engineStatus ?? undefined,
-      diagnostics: this.diagnostics ?? undefined,
+      diagnostics: this.effectiveDiagnostics() ?? undefined,
       modelDownload: this.modelDownload ?? undefined,
       runtime: this.runtime ?? undefined,
       pasteReadiness: this.pasteReadiness,
@@ -586,7 +699,7 @@ export class ServerManager {
       }
       if (adoptedLease.runtime.packId !== health.runtime.pack_id) {
         log.warn('Acquired lease packId does not match detected server packId; releasing and refusing adoption');
-        try { await adoptedLease.release(); } catch {}
+        try { await this.releaseRuntimeLease(adoptedLease); } catch {}
         this.updateStatus('error', 'GPU runtime mismatch for existing server');
         return false;
       }
@@ -728,7 +841,7 @@ export class ServerManager {
   }
 
   private enqueueLifecycle(
-    kind: 'start' | 'stop' | 'restart' | 'cleanup',
+    kind: LifecycleRequestKind,
     action: () => Promise<void>,
   ): Promise<void> {
     if (kind !== 'cleanup' && this.lastLifecycleRequest?.kind === kind) {
@@ -841,7 +954,7 @@ export class ServerManager {
         return;
       } finally {
         if (adoptedLease && !this.isProcessAlive(existingPid.pid)) {
-          try { await adoptedLease.release(); } catch {}
+          try { await this.releaseRuntimeLease(adoptedLease); } catch {}
           if (this.activeRuntimeLease === adoptedLease) this.activeRuntimeLease = null;
         }
       }
@@ -856,7 +969,7 @@ export class ServerManager {
 
     let processLease: RuntimeLease | null = null;
     let effectiveGpuRuntime: ValidatedGpuRuntime | null = null;
-    if (this.gpuPackManager && typeof this.gpuPackManager.acquireRuntime === 'function') {
+    if (!this.gpuFallbackNotice && this.gpuPackManager && typeof this.gpuPackManager.acquireRuntime === 'function') {
       try {
         processLease = await this.gpuPackManager.acquireRuntime();
         if (processLease) {
@@ -873,7 +986,7 @@ export class ServerManager {
 
     if (this.cleaningUp) {
       if (processLease) {
-        try { await processLease.release(); } catch {}
+        try { await this.releaseRuntimeLease(processLease); } catch {}
       }
       return;
     }
@@ -884,7 +997,7 @@ export class ServerManager {
       : null;
     if (!serverCmd) {
       if (processLease) {
-        try { await processLease.release(); } catch {}
+        try { await this.releaseRuntimeLease(processLease); } catch {}
       }
       this.updateStatus('error', 'Cannot find server executable');
       return;
@@ -902,7 +1015,7 @@ export class ServerManager {
     this.logs = []; // Clear logs for new session
     await this.replaceRuntimeLease(processLease, [], false);
     if (this.cleaningUp) {
-      if (processLease) await processLease.release();
+      if (processLease) await this.releaseRuntimeLease(processLease);
       if (this.activeRuntimeLease === processLease) this.activeRuntimeLease = null;
       return;
     }
@@ -914,19 +1027,29 @@ export class ServerManager {
     // venv launchers may leave an undiscovered interpreter alive after exit.
     const directRuntimeProcess = serverCmd.directRuntimeProcess === true;
     let releaseStartupLease: (() => Promise<void>) | undefined;
+    let immediateGpuFallback: GpuFallbackNotice | null = null;
     const processGeneration = ++this.processGeneration;
     try {
       const spawnStartedAt = Date.now();
-      const childEnv = buildChildEnvironment(process.env, serverCmd.env, {
+      const sessionOverrides: NodeJS.ProcessEnv = {
         MURMUR_PID_FILE: this.getPidFilePath(),
         MURMUR_SETTINGS_FILE: path.join(app.getPath('userData'), 'server-settings.json'),
         MURMUR_HOST: '127.0.0.1',
         MURMUR_PORT: '0',
-      });
+      };
+      if (this.gpuFallbackNotice) {
+        sessionOverrides.MURMUR_WHISPER_DEVICE = 'cpu';
+        sessionOverrides.MURMUR_WHISPER_MODEL = CPU_FALLBACK_MODEL;
+      }
+      const childEnv = buildChildEnvironment(process.env, serverCmd.env, sessionOverrides);
       if (!effectiveGpuRuntime) {
         // Never inherit a user-supplied DLL path or pack ID into the CPU server.
-        delete childEnv.MURMUR_GPU_RUNTIME_DIR;
-        delete childEnv.MURMUR_GPU_PACK_ID;
+        for (const key of Object.keys(childEnv)) {
+          const upper = key.toUpperCase();
+          if (upper === 'MURMUR_GPU_RUNTIME_DIR' || upper === 'MURMUR_GPU_PACK_ID') {
+            delete childEnv[key];
+          }
+        }
       }
       // Transformers v5 removes this deprecated variable. HF_HOME and the
       // standard Hugging Face cache discovery continue to work normally.
@@ -1015,7 +1138,7 @@ export class ServerManager {
             this.activeRuntimeLease = null;
           }
           try {
-            await processLease.release();
+            await this.releaseRuntimeLease(processLease);
           } catch (leaseErr) {
             log.warn('Failed to release runtime lease on process exit', { error: leaseErr });
           }
@@ -1168,18 +1291,27 @@ export class ServerManager {
         throw new Error('Server process exited before startup completed');
       }
 
-      this.pidFile = pidData;
-      this.startedAt = pidData.startedAt;
-      this.serverVersion = health.version ?? null;
-      this.setDiagnostics(health.diagnostics);
-      this.setModelDownload(health.modelDownload);
-      this.setEngineStatus(health.engineStatus);
-      this.setRuntime(health.runtime);
-      this.runningRuntimeIdentity = effectiveExpectedIdentity;
-      this.updateStatus('running');
-      this.startHealthPolling(pidData.port);
+      if (effectiveGpuRuntime) {
+        immediateGpuFallback = this.classifyGpuModelError(health);
+      }
 
-      log.info('Server started successfully', { pid: pidData.pid, port: pidData.port });
+      if (!immediateGpuFallback) {
+        this.pidFile = pidData;
+        this.startedAt = pidData.startedAt;
+        this.serverVersion = health.version ?? null;
+        this.setDiagnostics(health.diagnostics);
+        this.setModelDownload(health.modelDownload);
+        this.setEngineStatus(health.engineStatus);
+        this.setRuntime(health.runtime);
+        this.runningRuntimeIdentity = effectiveExpectedIdentity;
+        this.updateStatus('running');
+        this.startHealthPolling(pidData.port, effectiveGpuRuntime !== null
+          && health.engineStatus?.status !== 'ready'
+          && health.engineStatus?.status !== 'error'
+          && health.runtime?.effective_device !== 'cpu');
+
+        log.info('Server started successfully', { pid: pidData.pid, port: pidData.port });
+      }
     } catch (error) {
       log.error('Failed to start server', { error: error as Error });
       const rawMsg = (error as Error)?.message ?? '';
@@ -1212,11 +1344,13 @@ export class ServerManager {
           await releaseStartupLease();
         } else {
           // spawn() failed before process callbacks and their release queue exist.
-          try { await processLease.release(); } catch {}
+          try { await this.releaseRuntimeLease(processLease); } catch {}
           if (this.activeRuntimeLease === processLease) this.activeRuntimeLease = null;
         }
       }
     }
+
+    if (immediateGpuFallback) await this.restartWithoutGpu(immediateGpuFallback);
   }
 
   /**
@@ -1402,7 +1536,7 @@ export class ServerManager {
 
       if (lease) {
         try {
-          await lease.release();
+          await this.releaseRuntimeLease(lease);
         } catch (leaseErr) {
           log.warn('Failed to release runtime lease on stop', { error: leaseErr });
         }
