@@ -1,4 +1,6 @@
 """Exercise extracted lifecycle sequencing with synthetic files, never installers."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -9,9 +11,13 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows lifecycle harness')
 
 
+def ps_literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 @pytest.mark.parametrize('mode', [
     'success', 'existing-profile', 'existing-install', 'launch-failure',
-    'earlier-profile-removed', 'earlier-profile-changed',
+    'earlier-profile-removed', 'earlier-profile-changed', 'gpu-pack-removed',
     'cleanup-failure', 'baseline-download-failure',
 ])
 def test_candidate_clean_install_is_isolated_and_fail_closed(tmp_path, mode):
@@ -41,3 +47,140 @@ def test_collision_proof_rejects_an_unrelated_failure(tmp_path, mode):
     )
     assert result.returncode != 0, 'An unrelated failure was accepted as collision proof.'
     assert 'Expected collision rejection' in result.stderr
+
+
+def test_upgrade_baselines_pin_alpha5_and_beta3():
+    command = (
+        f"$ErrorActionPreference='Stop'; . {ps_literal(ROOT / 'scripts/installer-candidate-artifacts.ps1')}; "
+        "Get-UpgradeBaselines | ConvertTo-Json -Depth 6"
+    )
+    result = subprocess.run(['pwsh', '-NoProfile', '-Command', command],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    baselines = json.loads(result.stdout)
+    assert [b['Tag'] for b in baselines] == ['v0.8.2-alpha.5', 'v0.9.0-beta.3']
+    beta3 = baselines[1]
+    assert beta3['ReleaseId'] == '464495873'
+    assert beta3['Commit'] == '23f123f7a2823e07e409013cdaa2312ec5e8c25b'
+    by_name = {a['Name']: a for a in beta3['Assets']}
+    assert by_name['Eve.Web.Setup.0.9.0-beta.3.exe']['Digest'] == (
+        'sha256:0eeca408cbe17ed2380871d848e23b27de3f14cb02fb757c49d637fc798d2c3d'
+    )
+    assert by_name['murmur-0.9.0-beta.3-x64.nsis.7z']['Digest'] == (
+        'sha256:a4bbefae3912e0e44da88334b0cd40b0faac92d6faad3d921c4fa0c91691740f'
+    )
+
+
+@pytest.mark.parametrize('has_manifest,defect,expected', [
+    (True, None, 'DOWNLOAD_VERIFIED'),
+    (True, 'commit', 'tag commit differs from the pinned baseline'),
+    (True, 'digest', 'asset metadata differs from its pin'),
+    (True, 'tamper', 'failed size or digest validation'),
+    (False, None, 'DOWNLOAD_VERIFIED'),
+    (False, 'checksum', 'checksum does not agree with its pin'),
+])
+def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, has_manifest, defect, expected):
+    version = '0.9.0-beta.4'
+    tag = f'v{version}'
+    commit = 'b' * 40
+    repo = 'burntcookiedough/eve-windows-dictation'
+    installer_name = f'Eve.Web.Setup.{version}.exe'
+    payload_name = f'murmur-{version}-x64.nsis.7z'
+    manifest_name = f'eve-{tag}-artifact-manifest.json' if has_manifest else ''
+
+    fixtures = {
+        installer_name: b'fictional-installer-bytes',
+        payload_name: b'fictional-payload-bytes',
+    }
+    sha256_of = lambda data: hashlib.sha256(data).hexdigest()
+    sha512_of = lambda data: hashlib.sha512(data).hexdigest()
+    checksum_lines = [
+        f"{'0' * 64 if defect == 'checksum' else sha256_of(fixtures[installer_name])} *{installer_name}",
+        f"{sha256_of(fixtures[payload_name])} *{payload_name}",
+    ]
+    fixtures['SHA256SUMS.txt'] = ('\n'.join(checksum_lines) + '\n').encode('ascii')
+    if has_manifest:
+        manifest_obj = {
+            'schema': 1, 'tag': tag, 'commit': commit, 'version': version,
+            'assets': [
+                {'name': name, 'bytes': len(data), 'sha256': sha256_of(data), 'sha512': sha512_of(data)}
+                for name, data in fixtures.items()
+            ],
+        }
+        fixtures[manifest_name] = json.dumps(manifest_obj).encode('utf-8')
+
+    src_dir = tmp_path / 'src'
+    dst_dir = tmp_path / 'dst'
+    src_dir.mkdir()
+    dst_dir.mkdir()
+    assets_pin = []
+    release_assets = []
+    for idx, (name, data) in enumerate(fixtures.items(), start=1001):
+        (src_dir / name).write_bytes(data)
+        digest = f'sha256:{sha256_of(data)}'
+        assets_pin.append({'Name': name, 'Id': str(idx), 'Bytes': len(data), 'Digest': digest})
+        release_assets.append({
+            'name': name, 'id': idx, 'size': len(data), 'state': 'uploaded',
+            'digest': 'sha256:' + '0' * 64 if (defect == 'digest' and name == payload_name) else digest,
+            'url': f'https://api.github.com/repos/{repo}/releases/assets/{idx}',
+        })
+
+    baseline_pin = {
+        'Id': 'beta4', 'Tag': tag, 'Version': version, 'Commit': commit,
+        'ReleaseId': '999999', 'Prerelease': True,
+        'ManifestName': manifest_name, 'ManifestAssetCount': 3 if has_manifest else 0,
+        'Assets': assets_pin,
+    }
+    pin_path = tmp_path / 'pin.json'
+    pin_path.write_text(json.dumps(baseline_pin), encoding='utf-8')
+    tag_ref_path = tmp_path / 'tag_ref.json'
+    tag_ref_path.write_text(json.dumps({
+        'object': {'type': 'commit', 'sha': '0' * 40 if defect == 'commit' else commit},
+    }), encoding='utf-8')
+    release_path = tmp_path / 'release.json'
+    release_path.write_text(json.dumps({
+        'id': 999999, 'draft': False, 'prerelease': True, 'tag_name': tag,
+        'target_commitish': commit, 'assets': release_assets,
+    }), encoding='utf-8')
+
+    command = f"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$ast = [System.Management.Automation.Language.Parser]::ParseFile({ps_literal(ROOT / 'scripts/installer-lifecycle-ci.ps1')}, [ref]$null, [ref]$null)
+foreach ($fnName in @('Write-Step', 'Invoke-GhJson', 'Resolve-TagCommit', 'Download-VerifiedBaseline')) {{
+    $fn = $ast.Find({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }}, $true)
+    Invoke-Expression $fn.Extent.Text
+}}
+$script:Repository = '{repo}'
+$env:GH_TOKEN = 'fixture-token'
+function gh {{
+    $global:LASTEXITCODE = 0
+    switch ($args[1]) {{
+        'repos/{repo}/git/ref/tags/{tag}' {{ Get-Content -LiteralPath {ps_literal(tag_ref_path)} -Raw }}
+        'repos/{repo}/releases/999999' {{ Get-Content -LiteralPath {ps_literal(release_path)} -Raw }}
+        default {{ throw "Unexpected gh api endpoint: $($args[1])" }}
+    }}
+}}
+function curl.exe {{
+    $global:LASTEXITCODE = 0
+    $out = $args[[array]::IndexOf($args, '--output') + 1]
+    $name = Split-Path -Leaf $out
+    Copy-Item -LiteralPath (Join-Path {ps_literal(src_dir)} $name) -Destination $out
+    if ({ps_literal(defect or '')} -eq 'tamper' -and $name -eq '{payload_name}') {{
+        [System.IO.File]::WriteAllBytes($out, [byte[]](1,2,3))
+    }}
+}}
+$baseline = Get-Content -LiteralPath {ps_literal(pin_path)} -Raw | ConvertFrom-Json
+Download-VerifiedBaseline -Baseline $baseline -Destination {ps_literal(dst_dir)}
+Write-Output 'DOWNLOAD_VERIFIED'
+"""
+    result = subprocess.run(['pwsh', '-NoProfile', '-Command', command],
+                            capture_output=True, text=True, timeout=20)
+    if defect:
+        assert result.returncode != 0
+        assert expected in result.stderr, result.stdout + result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert expected in result.stdout
+        assert (dst_dir / installer_name).exists()
+        assert (dst_dir / payload_name).exists()
