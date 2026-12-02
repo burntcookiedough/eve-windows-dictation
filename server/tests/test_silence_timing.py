@@ -171,3 +171,130 @@ async def test_streamed_speech_clock_survives_continuous_input_and_stops_at_conf
         assert frames[-1]["reason"] == "silence_timeout"
     finally:
         context.audio_buffer.close()
+
+
+@pytest.mark.asyncio
+async def test_disabled_silence_timeout_keeps_session_active_past_quick_pause(
+    monkeypatch,
+) -> None:
+    """Long/hold sessions (silence_timeout=None) survive >15s pauses, while Quick toggle (15s) stops."""
+    class Detector:
+        def probabilities(self, frames):
+            return np.where(np.any(frames != 0, axis=1), 0.51, 0.02)
+
+    monkeypatch.setattr(activity_module, "_SileroStream", Detector)
+    now = 100.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(handler, "time", clock)
+    monkeypatch.setattr(buffer_module, "time", clock)
+
+    ticks = 0
+
+    async def next_tick(delay):
+        nonlocal ticks
+        assert delay == 0.5
+        ticks += 1
+        if ticks > 1:
+            raise _TickComplete
+
+    monkeypatch.setattr(handler, "asyncio", SimpleNamespace(
+        sleep=next_tick, wait_for=asyncio.wait_for,
+    ))
+
+    long_context = SessionContext(silence_timeout=None, started_at=now)
+    long_context.state_machine.transition_to(SessionState.STARTED)
+    long_socket = SimpleNamespace(send_json=AsyncMock(), close=AsyncMock())
+    long_sender = FrameSender(long_socket, long_context.session_id)
+    long_processor = SimpleNamespace(transcribe_final=AsyncMock())
+
+    quick_context = SessionContext(silence_timeout=15.0, started_at=now)
+    quick_context.state_machine.transition_to(SessionState.STARTED)
+    quick_socket = SimpleNamespace(send_json=AsyncMock(), close=AsyncMock())
+    quick_sender = FrameSender(quick_socket, quick_context.session_id)
+    quick_processor = SimpleNamespace(transcribe_final=AsyncMock(return_value=SimpleNamespace(
+        text="", confidence=0.0, transcription_time=0.0, audio_duration=0.0,
+    )))
+
+    try:
+        speech = np.full(3200, 50, dtype=np.int16)
+        silence = np.zeros(3200, dtype=np.int16)
+        seq = 0
+        for samples in (speech, silence):
+            pcm = struct.pack(">HHB", seq, len(samples), 0) + samples.astype("<i2").tobytes()
+            assert not await handler._handle_audio_frame(pcm, long_sender, long_context)
+            assert not await handler._handle_audio_frame(pcm, quick_sender, quick_context)
+            seq += 1
+
+        # Advance 20s (>15s Quick default) and 400s (>300s legacy hold timeout) while silent PCM keeps streaming.
+        for pause_s in (20.0, 400.0):
+            now = long_context.last_speech_time + pause_s
+            pcm = struct.pack(">HHB", seq, len(silence), 0) + silence.astype("<i2").tobytes()
+            assert not await handler._handle_audio_frame(pcm, long_sender, long_context)
+            seq += 1
+            ticks = 0
+            with pytest.raises(_TickComplete):
+                await handler._silence_monitor_loop(
+                    long_socket, long_sender, long_context, long_processor,
+                )
+            assert long_context.state_machine.is_accepting_audio()
+            long_processor.transcribe_final.assert_not_awaited()
+            long_socket.send_json.assert_not_awaited()
+            long_socket.close.assert_not_awaited()
+
+        # Quick toggle with silence_timeout=15s auto-stops once 15s of speech silence elapses.
+        now = quick_context.last_speech_time + 15.0
+        pcm = struct.pack(">HHB", seq, len(silence), 0) + silence.astype("<i2").tobytes()
+        assert not await handler._handle_audio_frame(pcm, quick_sender, quick_context)
+        ticks = 0
+        await handler._silence_monitor_loop(
+            quick_socket, quick_sender, quick_context, quick_processor,
+        )
+        quick_processor.transcribe_final.assert_awaited_once()
+        frames = [call.args[0] for call in quick_socket.send_json.await_args_list]
+        assert frames[-1]["reason"] == "silence_timeout"
+        quick_socket.close.assert_awaited_once()
+    finally:
+        long_context.audio_buffer.close()
+        quick_context.audio_buffer.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent_audio", [False, True])
+async def test_disabled_silence_timeout_still_enforces_audio_reception_timeouts(
+    monkeypatch, sent_audio: bool,
+) -> None:
+    """When silence_timeout is None, missing initial audio and stalled streams still time out."""
+    now = 100.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(handler, "time", clock)
+    monkeypatch.setattr(buffer_module, "time", clock)
+
+    async def sleep_once(delay):
+        assert delay == 0.5
+
+    monkeypatch.setattr(handler, "asyncio", SimpleNamespace(
+        sleep=sleep_once, wait_for=asyncio.wait_for,
+    ))
+
+    context = SessionContext(silence_timeout=None, started_at=now)
+    context.state_machine.transition_to(SessionState.STARTED)
+    socket = SimpleNamespace(send_json=AsyncMock(), close=AsyncMock())
+    sender = FrameSender(socket, context.session_id)
+    processor = SimpleNamespace(transcribe_final=AsyncMock(return_value=SimpleNamespace(
+        text="", confidence=0.0, transcription_time=0.0, audio_duration=0.0,
+    )))
+
+    try:
+        if sent_audio:
+            samples = np.zeros(3200, dtype=np.int16)
+            pcm = struct.pack(">HHB", 0, len(samples), 0) + samples.astype("<i2").tobytes()
+            assert not await handler._handle_audio_frame(pcm, sender, context)
+
+        now = 100.0 + handler.FIRST_AUDIO_TIMEOUT_SECONDS
+        await handler._silence_monitor_loop(socket, sender, context, processor)
+        assert context.state_machine.state == SessionState.CLOSED
+        frames = [call.args[0] for call in socket.send_json.await_args_list]
+        assert frames[-1]["reason"] == "silence_timeout"
+        socket.close.assert_awaited_once()
+    finally:
+        context.audio_buffer.close()

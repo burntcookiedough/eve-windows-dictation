@@ -34,7 +34,7 @@ export class TranscriptionConnectionCancelledError extends Error {
 export class TranscriptionService {
   private ws: WebSocket | null = null;
   private serverUrl: string;
-  private silenceTimeout: number;
+  private silenceTimeout: number | null;
   private hotwords: string | undefined;
   private sessionMode: DictationSessionMode;
   private overlayWindow: BrowserWindow;
@@ -57,7 +57,7 @@ export class TranscriptionService {
 
   constructor(
     serverUrl: string,
-    silenceTimeout: number,
+    silenceTimeout: number | null,
     overlayWindow: BrowserWindow,
     hotwords?: string,
     sessionMode: DictationSessionMode = 'quick',

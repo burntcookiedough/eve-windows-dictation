@@ -208,9 +208,9 @@ async def _wait_for_start(
 
     await sender.send_ready()
     logger.info(
-        "[%s] Session started (silence_timeout=%.1fs, hotwords=%s)",
+        "[%s] Session started (silence_timeout=%s, hotwords=%s)",
         context.session_id,
-        context.silence_timeout,
+        f"{context.silence_timeout:.1f}s" if context.silence_timeout is not None else "disabled",
         "enabled" if context.hotwords else "disabled",
     )
 
@@ -457,8 +457,9 @@ async def _silence_monitor_loop(
 
     Three timeout conditions are checked:
     1. The client sent start but never sent its first audio frame
-    2. Speech-based silence: No speech detected for silence_timeout seconds
+    2. Speech-based silence: No speech detected for silence_timeout seconds (when enabled)
     3. Audio reception: No audio frames received for silence_timeout seconds
+       (or FIRST_AUDIO_TIMEOUT_SECONDS when silence_timeout is disabled)
     """
     # The managed client waits for server readiness before asking the renderer
     # to open the microphone, which can include a first-use permission prompt.
@@ -475,8 +476,13 @@ async def _silence_monitor_loop(
         # Check 1: Audio reception timeout (client stopped sending audio)
         # This uses the existing seconds_since_last_audio from the buffer
         if context.audio_buffer.has_audio():
+            audio_reception_timeout = (
+                context.silence_timeout
+                if context.silence_timeout is not None
+                else first_audio_timeout
+            )
             audio_gap = context.audio_buffer.seconds_since_last_audio
-            if audio_gap >= context.silence_timeout:
+            if audio_gap >= audio_reception_timeout:
                 logger.info(
                     "[%s] Audio reception timeout (no audio for %.1fs)",
                     context.session_id,
@@ -521,6 +527,9 @@ async def _silence_monitor_loop(
                             context.session_id,
                         )
                 return
+            continue
+
+        if context.silence_timeout is None:
             continue
 
         # Calculate silence duration based on speech detection

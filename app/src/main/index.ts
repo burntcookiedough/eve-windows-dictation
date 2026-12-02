@@ -271,11 +271,12 @@ async function startRecording(
   showOverlay(overlayWindow);
 
   // Initialize transcription service
-  // Only use silence timeout in toggle mode; in hold mode use a very long timeout (user releases key to stop)
+  // Silence auto-stop applies only to toggle-mode Quick dictation; hold-mode
+  // Quick stops on key release and Long stops on its hotkey.
   const isHoldMode = getSetting('holdToTalk');
-  const silenceTimeout = sessionMode === 'quick' && isHoldMode
-    ? 300
-    : getSetting('silenceTimeout');
+  const silenceTimeout = sessionMode === 'quick' && !isHoldMode
+    ? getSetting('silenceTimeout')
+    : null;
   const hotwords = hotwordsEnabled ? buildHotwordsPrompt(hotwordsCsl) : undefined;
 
   // Development can connect to a separately started localhost server.

@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import type { BrowserWindow } from 'electron';
+import ts from 'typescript';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { CaptureSession } from '../src/main/services/capture-session';
 import { perfTraceManager } from '../src/main/services/perf-trace';
@@ -22,9 +25,9 @@ function deferred<T>() {
 
 describe('TranscriptionService protocol readiness', () => {
   const sources = [
-    { name: 'hold-to-talk Quick', source: 'normal', mode: 'quick', timeout: 300 },
+    { name: 'hold-to-talk Quick', source: 'normal', mode: 'quick', timeout: null },
     { name: 'toggle Quick', source: 'normal', mode: 'quick', timeout: 5 },
-    { name: 'Long', source: 'normal', mode: 'long', timeout: 5 },
+    { name: 'Long', source: 'normal', mode: 'long', timeout: null },
     { name: 'Lab', source: 'lab', mode: 'quick', timeout: 5 },
   ] as const;
 
@@ -47,7 +50,7 @@ describe('TranscriptionService protocol readiness', () => {
       );
       const states: string[] = [];
       const finals: string[] = [];
-      let start: { silence_timeout: number; speculative_partials?: boolean } | undefined;
+      let start: { silence_timeout: number | null; speculative_partials?: boolean } | undefined;
       service.onRecordingState(payload => states.push(payload.state));
       service.onTranscription(payload => {
         if (payload.type === 'partial') draftReceived.resolve();
@@ -390,4 +393,106 @@ describe('TranscriptionService protocol readiness', () => {
       server.close();
     }
   });
+
+  for (const { mode, holdToTalk, expectedTimeout } of [
+    { mode: 'quick', holdToTalk: false, expectedTimeout: 15 },
+    { mode: 'quick', holdToTalk: true, expectedTimeout: null },
+    { mode: 'long', holdToTalk: false, expectedTimeout: null },
+    { mode: 'long', holdToTalk: true, expectedTimeout: null },
+  ] as const) {
+    test(`startRecording sends silence_timeout=${expectedTimeout} (mode=${mode}, holdToTalk=${holdToTalk})`, async () => {
+    const source = ts.createSourceFile(
+      'index.ts',
+      readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const startFn = source.statements.find(
+      node => ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording',
+    );
+    if (!startFn) throw new Error('startRecording not found');
+    const script = ts.transpileModule(startFn.getText(source), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+
+    const server = new WebSocketServer({ port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No test address');
+
+    const startReceived = deferred<{ silence_timeout: number | null }>();
+    server.on('connection', socket => {
+      socket.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        const frame = JSON.parse(data.toString()) as { type?: string; silence_timeout: number | null };
+        if (frame.type === 'start') {
+          startReceived.resolve(frame);
+          socket.send(JSON.stringify({ frame: 'control', type: 'ready' }));
+        } else if (frame.type === 'stop') {
+          socket.send(JSON.stringify({ frame: 'control', type: 'closing', reason: 'stop_received' }));
+          socket.close();
+        }
+      });
+    });
+
+    const context: Record<string, unknown> = {
+      IPC_CHANNELS,
+      app: { isPackaged: false },
+      serverManager: null,
+      mainWindow: null,
+      overlayWindow: { isDestroyed: () => false, webContents: { send: () => {} } },
+      isRecording: false,
+      isStopping: false,
+      startLongAfterStop: null,
+      recordingTerminalOverride: null,
+      recordingSource: null,
+      recordingSessionMode: 'quick',
+      currentRecordingState: { state: 'processing' },
+      recordingPerfTraceId: undefined,
+      transcriptionService: null,
+      captureSession: null,
+      latestTranscription: null,
+      latestStatus: null,
+      historyService: null,
+      LOCAL_SERVER_URL: `ws://127.0.0.1:${address.port}`,
+      autoPasteEnabled: false,
+      deliveryMode: 'copy_only',
+      beginOverlaySession: () => 1,
+      isPerfTraceEnabled: () => false,
+      perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
+      getSettings: () => ({ hotwordsEnabled: false, hotwordsCsl: '', delivery: 'copy_only' }),
+      getSetting: (key: string) => {
+        if (key === 'holdToTalk') return holdToTalk;
+        if (key === 'silenceTimeout') return 15;
+        return undefined;
+      },
+      updateConnectionState: () => {},
+      sendOverlayRecordingState: () => {},
+      updateRecordingState: () => {},
+      updateTranscription: () => {},
+      updateStatus: () => {},
+      positionOverlayOnActiveDisplay: () => {},
+      showOverlay: () => {},
+      scheduleOverlayDismiss: () => {},
+      TranscriptionService,
+      TranscriptionConnectionCancelledError,
+      CaptureSession,
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    };
+
+    try {
+      await runInNewContext(`${script}\nstartRecording('normal', '${mode}');`, context);
+      const startFrame = await startReceived.promise;
+      expect(startFrame.silence_timeout).toBe(expectedTimeout);
+      const service = context.transcriptionService as TranscriptionService | null;
+      const closed = deferred<void>();
+      service?.onClose(() => closed.resolve());
+      service?.stop();
+      await closed.promise;
+    } finally {
+      for (const client of server.clients) client.terminate();
+      server.close();
+    }
+    });
+  }
 });

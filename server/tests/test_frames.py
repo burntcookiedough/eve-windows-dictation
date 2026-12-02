@@ -72,6 +72,15 @@ class TestStartFrame:
         with pytest.raises(ValidationError):
             StartFrame(silence_timeout=-1.0)
 
+    def test_start_frame_null_timeout_disables_silence_autostop(self) -> None:
+        """Start frame accepts null silence_timeout to disable silence auto-stop."""
+        frame = StartFrame.model_validate(
+            {"frame": "control", "type": "start", "silence_timeout": None}
+        )
+
+        assert frame.silence_timeout is None
+        assert frame.model_dump()["silence_timeout"] is None
+
     def test_start_frame_serialization(self) -> None:
         """Start frame serializes correctly."""
         frame = StartFrame(silence_timeout=5.0)

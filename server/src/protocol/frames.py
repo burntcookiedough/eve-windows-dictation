@@ -24,7 +24,11 @@ class StartFrame(ControlFrameBase):
     type: Literal["start"] = "start"
     trace_id: Annotated[str | None, Field(pattern=r"^[a-zA-Z0-9_.-]{1,64}$", strict=True, exclude_if=lambda value: value is None)] = None
     silence_timeout: Annotated[
-        float, Field(gt=0, description="Seconds of silence before auto-stop")
+        float | None,
+        Field(
+            gt=0,
+            description="Seconds of silence before auto-stop, or null to disable",
+        ),
     ]
     speculative_partials: Annotated[
         bool, Field(strict=True, description="Enable speculative live text for the developer Lab")
