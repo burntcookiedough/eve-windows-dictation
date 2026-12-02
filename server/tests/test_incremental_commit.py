@@ -831,6 +831,29 @@ async def test_final_decodes_speech_after_a_decode_that_stopped_at_a_pause(early
         context.audio_buffer.close()
 
 
+async def test_always_empty_final_terminates_after_the_last_pause(monkeypatch) -> None:
+    phrases = [5] * 9
+    empty = TranscribeResult("", 0.0, None)
+    # Each retry starts after a distinct pause, so at most one call per phrase fits.
+    session = _scripted(monkeypatch, [empty] * len(phrases) + [
+        AssertionError("Final decode retried past the last pause"),
+    ])
+    audio, _ = _speech(phrases, trailing_s=0.68)  # 25 s with eight pauses.
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        _append(context, 0, audio)
+
+        result = await processor.transcribe_final()
+
+        assert result.text == ""
+        assert result.is_empty
+        assert session.calls == len(phrases)
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
 async def test_final_never_reuses_a_lab_draft_that_stopped_at_a_pause(early_stop) -> None:
     audio, expected = _speech([6, 5], trailing_s=1.0)
     context = _context(lab=True)
@@ -848,13 +871,18 @@ async def test_final_never_reuses_a_lab_draft_that_stopped_at_a_pause(early_stop
         context.audio_buffer.close()
 
 
-async def test_commit_that_stopped_at_a_pause_leaves_the_rest_uncommitted(early_stop) -> None:
+async def test_commit_that_stopped_at_a_pause_leaves_the_rest_uncommitted(engine, early_stop) -> None:
+    engine.configure(long_dictation_chunk_s=12.0)
     audio, expected = _speech([5, 6, 4, 7, 5, 6, 5, 4])
     context = _context()
     processor = processor_module.TranscriptionProcessor(context)
     try:
-        await _record(processor, context, audio)
-        assert processor._committed.texts
+        _append(context, 0, audio)
+        chunk, overlap = processor._plan_seal(context.audio_buffer.sample_count)
+        assert overlap > 0  # A forced seal had requested overlap before the decode stopped early.
+        await processor._commit(chunk, overlap)
+        assert 0 < processor._committed.end_sample < chunk.end_sample
+        assert processor._committed.overlap_samples == 0
 
         result = await processor.transcribe_final()
 
@@ -888,46 +916,46 @@ async def test_complete_final_decode_runs_once(engine, phrases, timed) -> None:
         context.audio_buffer.close()
 
 
-# w3 ends phrase 1 and lies inside the overlap; w0-w3 were committed earlier.
+# w0-w3 were committed earlier. The overlap starts in or before w3.
 OVERLAP_CASES = [
-    (0.36, 0.75, "w3 w4 w5 w6"),  # The pause midpoint lies past the committed end.
-    (0.60, 0.75, "w4 w5 w6"),  # The pause straddles the committed end; w3 is cut.
-    (1.20, 1.60, "w4 w5 w6"),  # The whole pause lies in the overlap: decode again from it.
+    (0.36, 0.75),  # The pause midpoint lies past the committed end and dedupe removes w3.
+    (0.60, 0.75),  # The pause straddles the committed end; w3 is cut.
+    (1.16, 1.60),  # The whole pause lies in the overlap: decode again from it.
 ]
 
 
-@pytest.mark.parametrize("committed_after_s,overlap_s,tail_text", OVERLAP_CASES)
+@pytest.mark.parametrize("committed_after_s,overlap_s", OVERLAP_CASES)
 async def test_pause_that_starts_in_the_overlap_is_still_recovered(
-    early_stop, committed_after_s, overlap_s, tail_text,
+    early_stop, committed_after_s, overlap_s,
 ) -> None:
     # A forced seal left overlap. Speech in that overlap ends before or near
     # the committed end, then a pause, then new speech: a decode that stops
     # after the overlap speech must not hide the new speech.
-    audio, _ = _speech([4, 3], pause_s=0.96)
+    audio, expected = _speech([4, 3], pause_s=0.96)
     phrase_end = int((EDGE_QUIET_S + 4 * WORD_S + 3 * WORD_GAP_S) * RATE)
     committed_end = phrase_end + int(committed_after_s * RATE)
     context = _context()
     processor = processor_module.TranscriptionProcessor(context)
     try:
         _append(context, 0, audio)
-        processor._committed = CommittedTranscript(
-            end_sample=committed_end, overlap_samples=int(overlap_s * RATE), texts=["committed words"],
-        )
+        await processor._commit(AudioChunk(1, 1, 0, committed_end, 0, committed_end), int(overlap_s * RATE))
+        assert processor._committed.end_sample == committed_end
+        assert processor._committed.text == "w0 w1 w2 w3"
 
         result = await processor.transcribe_final()
 
-        assert result.text == f"committed words {tail_text}"
-        assert len(early_stop.calls) == 2
+        assert result.text == expected
+        assert len(early_stop.calls) == 3
     finally:
         processor.close()
         context.audio_buffer.close()
 
 
-@pytest.mark.parametrize("committed_after_s,overlap_s,tail_text", OVERLAP_CASES)
+@pytest.mark.parametrize("committed_after_s,overlap_s", OVERLAP_CASES)
 async def test_commit_that_heard_only_overlap_speech_keeps_later_speech(
-    early_stop, committed_after_s, overlap_s, tail_text,
+    early_stop, committed_after_s, overlap_s,
 ) -> None:
-    audio, _ = _speech([4, 3], pause_s=0.96, trailing_s=0.6)
+    audio, expected = _speech([4, 3], pause_s=0.96, trailing_s=0.6)
     phrase_end = int((EDGE_QUIET_S + 4 * WORD_S + 3 * WORD_GAP_S) * RATE)
     committed_end = phrase_end + int(committed_after_s * RATE)
     overlap = int(overlap_s * RATE)
@@ -935,16 +963,16 @@ async def test_commit_that_heard_only_overlap_speech_keeps_later_speech(
     processor = processor_module.TranscriptionProcessor(context)
     try:
         _append(context, 0, audio)
-        processor._committed = CommittedTranscript(
-            end_sample=committed_end, overlap_samples=overlap, texts=["committed words"],
-        )
+        await processor._commit(AudioChunk(1, 1, 0, committed_end, 0, committed_end), overlap)
+        assert processor._committed.end_sample == committed_end
+        assert processor._committed.text == "w0 w1 w2 w3"
         boundary = len(audio) - int(0.3 * RATE)  # A pause seal after the new speech.
         await processor._commit(AudioChunk(1, 1, committed_end - overlap, boundary, committed_end, boundary), 0)
         assert processor._committed.end_sample >= committed_end
 
         result = await processor.transcribe_final()
 
-        assert result.text == f"committed words {tail_text}"
+        assert result.text == expected
     finally:
         processor.close()
         context.audio_buffer.close()
