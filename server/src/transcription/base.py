@@ -22,3 +22,6 @@ class EngineInfo:
     load_time_s: float | None = None
     last_transcription_latency_s: float | None = None
     vram_used_gb: float | None = None
+    fallback_code: str | None = None
+    fallback_reason: str | None = None
+    fallback_warning_code: str | None = None

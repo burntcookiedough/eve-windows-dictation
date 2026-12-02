@@ -126,7 +126,7 @@ def model_info_to_engine_payload(info: ModelInfo) -> dict[str, Any]:
     also consume ``size_gb``; all measured telemetry remains present.
     """
 
-    return {
+    payload: dict[str, Any] = {
         "id": SUPPORTED_ENGINE_ID,
         "name": SUPPORTED_ENGINE_NAME,
         "model": str(info.model),
@@ -146,6 +146,11 @@ def model_info_to_engine_payload(info: ModelInfo) -> dict[str, Any]:
         "last_transcription_latency_s": info.last_transcription_latency_s,
         "vram_used_gb": info.vram_used_gb,
     }
+    if info.fallback_code is not None:
+        payload["fallback_code"] = info.fallback_code
+    if info.fallback_reason is not None:
+        payload["fallback_reason"] = info.fallback_reason
+    return payload
 
 
 def _progress_payload(progress: Any) -> dict[str, Any] | None:
