@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import psutil
 from websockets.exceptions import ConnectionClosedError
 
-from scripts.sim_acceptance import replay, score
+from scripts.sim_acceptance import hosted, replay, score
 from scripts.sim_acceptance.owned_process import launch_owned_process
 
 
@@ -504,3 +504,53 @@ with boundary, (root / "launcher.log").open("wb") as out:
         self.assertNotEqual(first["instance_id"], second["instance_id"])
         self.assertEqual((first["minute5_bytes"], first["minute30_bytes"]), (25, None))
         self.assertEqual((second["minute5_bytes"], second["minute30_bytes"]), (None, 125))
+
+    def test_long_rss_growth_ignores_transient_decode_spike_at_minute30(self):
+        self.assertIs(hosted.ProcessSamples, replay.ProcessSamples)
+        app = sample_process(1, 300)
+        server = sample_process(2, 400)
+        sampler = replay.ProcessSamples(app, server_identity=(2, 1.0))
+
+        with (patch.object(replay.time, "perf_counter", side_effect=range(1802)),
+              patch.object(replay.psutil, "Process", side_effect={2: server}.__getitem__),
+              patch.object(replay.psutil, "_ppid_map", return_value={2: 1})):
+            for second in range(1802):
+                server.rss = 640 if 1797 <= second <= 1800 else 400
+                sampler.sample()
+
+        summary = sampler.long(0, 1800, 1801)
+        self.assertTrue(summary["long_rss_window_covered"])
+        self.assertEqual(summary["long_rss_growth_pct"], 0.0)
+        self.assertEqual(summary["long_peak_rss_gib"], 940 / replay.GIB)
+        self.assertEqual(summary["long_rss_breakdown"]["server"]["peak_bytes"], 640)
+        self.assertEqual(summary["long_rss_breakdown"]["server"]["minute5_bytes"], 400)
+        self.assertEqual(summary["long_rss_breakdown"]["server"]["minute30_bytes"], 400)
+        gates = {row[1]: row for row in score.assess("far-quiet", {"resources": summary})}
+        self.assertEqual(gates["Long RSS growth, minute 5 → 30"][4], "PASS")
+        self.assertEqual(gates["Long peak RSS"][4], "PASS")
+
+    def test_long_rss_growth_catches_sustained_leak_despite_minute5_spike(self):
+        app = sample_process(1, 300)
+        server = sample_process(2, 400)
+        sampler = replay.ProcessSamples(app, server_identity=(2, 1.0))
+
+        with (patch.object(replay.time, "perf_counter", side_effect=range(1802)),
+              patch.object(replay.psutil, "Process", side_effect={2: server}.__getitem__),
+              patch.object(replay.psutil, "_ppid_map", return_value={2: 1})):
+            for second in range(1802):
+                if 297 <= second <= 300:
+                    server.rss = 640  # Transient decode spike at minute 5.
+                elif second >= 1700:
+                    server.rss = 540  # Sustained +20% combined growth (700 -> 840).
+                else:
+                    server.rss = 400
+                sampler.sample()
+
+        summary = sampler.long(0, 1800, 1801)
+        self.assertTrue(summary["long_rss_window_covered"])
+        self.assertAlmostEqual(summary["long_rss_growth_pct"], 20.0)
+        self.assertEqual(summary["long_peak_rss_gib"], 940 / replay.GIB)
+        self.assertEqual(summary["long_rss_breakdown"]["server"]["minute5_bytes"], 400)
+        self.assertEqual(summary["long_rss_breakdown"]["server"]["minute30_bytes"], 540)
+        gates = {row[1]: row for row in score.assess("far-quiet", {"resources": summary})}
+        self.assertEqual(gates["Long RSS growth, minute 5 → 30"][4], "FAIL")
