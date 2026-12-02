@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import type { BrowserWindow } from 'electron';
+import ts from 'typescript';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { CaptureSession } from '../src/main/services/capture-session';
 import { perfTraceManager } from '../src/main/services/perf-trace';
-import { IPC_CHANNELS } from '../src/shared/constants';
-import { createAudioFrame } from '../src/shared/protocol';
+import { IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../src/shared/constants';
+import { createAudioFrame, type ControlFrameStart } from '../src/shared/protocol';
+import { DEFAULT_SETTINGS } from '../src/shared/types';
 import type { RecordingDelivery, RecordingStatePayload } from '../src/shared/types';
 import {
   TranscriptionConnectionCancelledError,
@@ -19,6 +23,75 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+describe('Recording start silence timeout', () => {
+  const source = ts.createSourceFile('index.ts',
+    readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+  const startRecording = source.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording');
+  if (!startRecording) throw new Error('Missing startRecording');
+  const script = ts.transpileModule(startRecording.getText(source), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+
+  const cases = [
+    ['Long', 'long', false, 15, 600],
+    ['Long with hold-to-talk enabled', 'long', true, 15, 600],
+    ['hold-to-talk Quick', 'quick', true, 15, 300],
+    ['toggle Quick with default settings', 'quick', false, DEFAULT_SETTINGS.silenceTimeout, 15],
+    ['toggle Quick with a valid custom timeout', 'quick', false, 23.5, 23.5],
+    ...[null, '20', true, 0, -1, Infinity, NaN].map(value =>
+      [`toggle Quick with invalid timeout ${String(value)}`, 'quick', false, value, 15] as const),
+  ] as const;
+
+  for (const [label, mode, holdToTalk, storedTimeout, expectedTimeout] of cases) {
+    test(`${label} sends a ${expectedTimeout}s silence timeout`, async () => {
+      const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await once(server, 'listening');
+      let startFrame: ControlFrameStart | undefined;
+      server.on('connection', socket => {
+        socket.on('message', data => {
+          const frame = JSON.parse(data.toString());
+          if (frame.type !== 'start') return;
+          startFrame = frame;
+          socket.send(JSON.stringify({ frame: 'control', type: 'ready' }));
+        });
+      });
+
+      try {
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('No test address');
+        const settings = { ...DEFAULT_SETTINGS, holdToTalk, silenceTimeout: storedTimeout };
+        const noop = () => {};
+        await runInNewContext(`${script}\nstartRecording('normal', '${mode}');`, {
+          IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
+          app: { isPackaged: false }, serverManager: null,
+          overlayWindow: { isDestroyed: () => false, webContents: { send: noop } },
+          isRecording: false, isStopping: false, startLongAfterStop: null,
+          recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+          currentRecordingState: { state: 'processing' }, recordingPerfTraceId: undefined,
+          transcriptionService: null, captureSession: null, latestTranscription: null,
+          LOCAL_SERVER_URL: `ws://127.0.0.1:${address.port}`,
+          autoPasteEnabled: false, deliveryMode: 'copy_only',
+          beginOverlaySession: () => 1, isPerfTraceEnabled: () => false,
+          perfTraceManager: { startTrace: () => null, mark: noop, completeTrace: noop },
+          getSettings: () => settings,
+          getSetting: (key: keyof typeof settings) => settings[key],
+          updateConnectionState: noop, sendOverlayRecordingState: noop,
+          updateRecordingState: noop, updateTranscription: noop,
+          positionOverlayOnActiveDisplay: noop, showOverlay: noop, scheduleOverlayDismiss: noop,
+          TranscriptionService, TranscriptionConnectionCancelledError, CaptureSession, log: console,
+        });
+        expect(startFrame?.silence_timeout).toBe(expectedTimeout);
+      } finally {
+        const closed = once(server, 'close');
+        for (const client of server.clients) client.terminate();
+        server.close();
+        await closed;
+      }
+    });
+  }
+});
 
 describe('TranscriptionService protocol readiness', () => {
   const sources = [

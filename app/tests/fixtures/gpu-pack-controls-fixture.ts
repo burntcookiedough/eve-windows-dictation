@@ -30,6 +30,7 @@ const electronMock = {
     isPackaged: true,
     on: () => {},
   },
+  powerMonitor: new EventEmitter(),
   BrowserWindow: class {
     static fromWebContents() {
       return null;

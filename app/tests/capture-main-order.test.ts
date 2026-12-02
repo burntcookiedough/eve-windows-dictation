@@ -4,8 +4,8 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { CaptureSession } from '../src/main/services/capture-session';
 import { isPasteWarmingUp } from '../src/main/services/paste-helper';
-import { IPC_CHANNELS } from '../src/shared/constants';
-import { finalDelivery } from '../src/shared/types';
+import { IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../src/shared/constants';
+import { DEFAULT_SETTINGS, finalDelivery } from '../src/shared/types';
 import { recordingDelivery } from '../src/main/services/delivery-status';
 
 for (const startupAutoPaste of [true, false]) {
@@ -112,7 +112,8 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
     let onTranscription!: (payload: { type: 'final'; text: string }) => void;
     const timedOut = Promise.withResolvers<void>();
     const context = {
-      IPC_CHANNELS, app: { isPackaged: false }, serverManager: null, mainWindow: null,
+      IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
+      app: { isPackaged: false }, serverManager: null, mainWindow: null,
       overlayWindow: {
         isDestroyed: () => false,
         webContents: { send: (channel: string, payload: unknown) => {

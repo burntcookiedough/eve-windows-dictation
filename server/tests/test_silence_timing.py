@@ -2,6 +2,7 @@
 
 import asyncio
 import struct
+from math import inf, nextafter
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -90,9 +91,13 @@ async def test_silence_monitor_clock_boundaries(
         context.audio_buffer.close()
 
 
-@pytest.mark.parametrize("timeout", [5.0, 300.0])
+@pytest.mark.parametrize(
+    "timeout,pause",
+    [(5.0, None), (15.0, None), (300.0, None), (600.0, 400.0)],
+    ids=["5s", "toggle-quick", "hold-quick", "long"],
+)
 async def test_streamed_speech_clock_survives_continuous_input_and_stops_at_configured_timeout(
-    monkeypatch, timeout,
+    monkeypatch, timeout, pause,
 ):
     class Detector:
         def probabilities(self, frames):
@@ -109,7 +114,7 @@ async def test_streamed_speech_clock_survives_continuous_input_and_stops_at_conf
     socket = SimpleNamespace(send_json=AsyncMock(), close=AsyncMock())
     sender = FrameSender(socket, context.session_id)
     processor = SimpleNamespace(transcribe_final=AsyncMock(return_value=SimpleNamespace(
-        text="", confidence=0.0, transcription_time=0.0, audio_duration=0.0,
+        text="fixture words", confidence=0.9, transcription_time=0.1, audio_duration=1.0,
     )))
     ticks = 0
 
@@ -136,6 +141,7 @@ async def test_streamed_speech_clock_survives_continuous_input_and_stops_at_conf
         ticks = 0
         with pytest.raises(_TickComplete):
             await handler._silence_monitor_loop(socket, sender, context, processor)
+        assert context.state_machine.is_accepting_audio()
         processor.transcribe_final.assert_not_awaited()
 
     try:
@@ -157,17 +163,26 @@ async def test_streamed_speech_clock_survives_continuous_input_and_stops_at_conf
         assert endpoint == pytest.approx(
             context.audio_start_time + context.speech_activity.last_speech_sample / 16000,
         )
+        if pause is not None:
+            now = endpoint + pause
+            await send(silence)
+            await assert_still_streaming()
         now = endpoint + timeout - 0.001
         await send(silence)  # Keep the transport timeout independent.
         await assert_still_streaming()
         assert context.last_speech_time == endpoint
-        now = endpoint + timeout
+        # Advance one float step so subtracting the fractional endpoint cannot
+        # leave the clock just below the timeout due to rounding.
+        now = nextafter(endpoint + timeout, inf)
         ticks = 0
         await handler._silence_monitor_loop(socket, sender, context, processor)
 
         processor.transcribe_final.assert_awaited_once()
+        assert context.state_machine.state == SessionState.CLOSED
+        socket.close.assert_awaited_once()
         frames = [call.args[0] for call in socket.send_json.await_args_list]
         assert [frame["type"] for frame in frames[-2:]] == ["final", "closing"]
+        assert frames[-2]["text"] == "fixture words"
         assert frames[-1]["reason"] == "silence_timeout"
     finally:
         context.audio_buffer.close()
