@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,7 +15,7 @@ import audio.speech_activity as activity_module
 from session.context import SessionContext
 import transcription.processor as processor_module
 from transcription.errors import IncompleteTranscriptionError, VramExhaustedError
-from transcription.incremental import CommittedTranscript, Decode, is_settled, plan_seal
+from transcription.incremental import CommittedTranscript, Decode, is_settled, plan_seal, uncovered_start
 from transcription.long_dictation import AudioChunk
 from transcription.types import TranscribeOptions, TranscribeResult, TranscribeSegment, TranscribeWord
 
@@ -767,6 +768,220 @@ async def test_hotwords_reach_commit_partial_and_final_decodes(engine) -> None:
     finally:
         processor.close()
         context.audio_buffer.close()
+
+
+def _first_pause(audio: np.ndarray) -> int:
+    """Middle of the first quiet stretch of at least 0.5 s between words."""
+    frame = RATE // 100
+    count = len(audio) // frame
+    loud = np.median(np.abs(audio[: count * frame].reshape(count, frame)), axis=1) * 32768.0 > 500
+    heard, quiet_start = False, None
+    for index, is_loud in enumerate(loud):
+        if not is_loud:
+            if heard and quiet_start is None:
+                quiet_start = index
+            continue
+        if quiet_start is not None and index - quiet_start >= 50:
+            return (quiet_start + index) // 2 * frame
+        heard, quiet_start = True, None
+    return len(audio)
+
+
+class _EarlyStopSession(_WordSession):
+    """Whisper ending a decode at a sentence pause although speech follows (#289).
+
+    Like faster-whisper, a decode without timestamps reports its whole window
+    as heard, so only a timed decode shows where it stopped.
+    """
+
+    def transcribe(self, audio, *, hotwords=None, options=None) -> TranscribeResult:
+        self.calls.append((len(audio), options, hotwords))
+        heard = _recognize(audio[: _first_pause(audio)], options)
+        timed = options is not None and options.without_timestamps is False
+        if timed or heard.last_speech_end is None:
+            return heard
+        return replace(heard, last_speech_end=len(audio) / RATE)
+
+
+@pytest.fixture
+def early_stop(monkeypatch, engine) -> _EarlyStopSession:
+    session = _EarlyStopSession()
+    runtime = SimpleNamespace(
+        open_session=lambda _id: SimpleNamespace(session=session, close=lambda: None),
+    )
+    monkeypatch.setattr(processor_module, "get_model_runtime", lambda: runtime)
+    return session
+
+
+@pytest.mark.parametrize("phrases", [[6, 5], [4, 5, 3], [7, 1]])
+async def test_final_decodes_speech_after_a_decode_that_stopped_at_a_pause(early_stop, phrases) -> None:
+    audio, expected = _speech(phrases)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio)
+        assert early_stop.calls == []  # Too short to seal: one decode at stop.
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+        assert len(early_stop.calls) == len(phrases)
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_final_never_reuses_a_lab_draft_that_stopped_at_a_pause(early_stop) -> None:
+    audio, expected = _speech([6, 5], trailing_s=1.0)
+    context = _context(lab=True)
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio)
+        assert processor._tail is not None
+        assert is_settled(context.audio_buffer, processor._tail, len(audio))
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_commit_that_stopped_at_a_pause_leaves_the_rest_uncommitted(early_stop) -> None:
+    audio, expected = _speech([5, 6, 4, 7, 5, 6, 5, 4])
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio)
+        assert processor._committed.texts
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+@pytest.mark.parametrize("phrases,timed", [
+    ([12], False),  # No pause: the fast untimed decode cannot stop early.
+    ([6, 5], True),
+])
+async def test_complete_final_decode_runs_once(engine, phrases, timed) -> None:
+    audio, expected = _speech(phrases)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio)
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+        asked_for_timestamps = [
+            options is not None and options.without_timestamps is False
+            for _, options, _ in engine.calls
+        ]
+        assert asked_for_timestamps == [timed]
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+# w3 ends phrase 1 and lies inside the overlap; w0-w3 were committed earlier.
+OVERLAP_CASES = [
+    (0.36, 0.75, "w3 w4 w5 w6"),  # The pause midpoint lies past the committed end.
+    (0.60, 0.75, "w4 w5 w6"),  # The pause straddles the committed end; w3 is cut.
+    (1.20, 1.60, "w4 w5 w6"),  # The whole pause lies in the overlap: decode again from it.
+]
+
+
+@pytest.mark.parametrize("committed_after_s,overlap_s,tail_text", OVERLAP_CASES)
+async def test_pause_that_starts_in_the_overlap_is_still_recovered(
+    early_stop, committed_after_s, overlap_s, tail_text,
+) -> None:
+    # A forced seal left overlap. Speech in that overlap ends before or near
+    # the committed end, then a pause, then new speech: a decode that stops
+    # after the overlap speech must not hide the new speech.
+    audio, _ = _speech([4, 3], pause_s=0.96)
+    phrase_end = int((EDGE_QUIET_S + 4 * WORD_S + 3 * WORD_GAP_S) * RATE)
+    committed_end = phrase_end + int(committed_after_s * RATE)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        _append(context, 0, audio)
+        processor._committed = CommittedTranscript(
+            end_sample=committed_end, overlap_samples=int(overlap_s * RATE), texts=["committed words"],
+        )
+
+        result = await processor.transcribe_final()
+
+        assert result.text == f"committed words {tail_text}"
+        assert len(early_stop.calls) == 2
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+@pytest.mark.parametrize("committed_after_s,overlap_s,tail_text", OVERLAP_CASES)
+async def test_commit_that_heard_only_overlap_speech_keeps_later_speech(
+    early_stop, committed_after_s, overlap_s, tail_text,
+) -> None:
+    audio, _ = _speech([4, 3], pause_s=0.96, trailing_s=0.6)
+    phrase_end = int((EDGE_QUIET_S + 4 * WORD_S + 3 * WORD_GAP_S) * RATE)
+    committed_end = phrase_end + int(committed_after_s * RATE)
+    overlap = int(overlap_s * RATE)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        _append(context, 0, audio)
+        processor._committed = CommittedTranscript(
+            end_sample=committed_end, overlap_samples=overlap, texts=["committed words"],
+        )
+        boundary = len(audio) - int(0.3 * RATE)  # A pause seal after the new speech.
+        await processor._commit(AudioChunk(1, 1, committed_end - overlap, boundary, committed_end, boundary), 0)
+        assert processor._committed.end_sample >= committed_end
+
+        result = await processor.transcribe_final()
+
+        assert result.text == f"committed words {tail_text}"
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+WINDOW_S = activity_module.WINDOW_SAMPLES / RATE
+
+
+def _resume(speech_windows: list[tuple[int, int]], *, covered_w: int | None, floor_w: int) -> float | None:
+    """``uncovered_start`` for speech in 32 ms windows, in windows from the chunk start."""
+    audio = np.zeros(activity_module.WINDOW_SAMPLES * 100, dtype=np.int16)
+    for first, last in speech_windows:
+        audio[first * activity_module.WINDOW_SAMPLES:last * activity_module.WINDOW_SAMPLES] = 3000
+    activity = activity_module.SpeechActivity()
+    activity.append(audio)
+    floor = floor_w * activity_module.WINDOW_SAMPLES
+    chunk = AudioChunk(1, 1, 0, len(audio), floor, len(audio))
+    result = TranscribeResult("heard", 0.9, None if covered_w is None else covered_w * WINDOW_S)
+    cut = uncovered_start(activity, Decode(chunk, result))
+    return None if cut is None else cut / activity_module.WINDOW_SAMPLES
+
+
+# Speech in windows 10-20, a 0.512 s pause (windows 20-36), speech in 36-60.
+@pytest.mark.parametrize("speech,covered_w,floor_w,expected", [
+    ([(10, 20), (36, 60)], 22, 0, 28),  # Stopped in the pause: cut at its middle.
+    ([(10, 20), (36, 60)], 36, 0, 36),  # Stopped exactly where speech resumes.
+    ([(10, 20), (36, 60)], 40, 0, None),  # Reached the later speech.
+    ([(10, 20), (26, 60)], 22, 0, None),  # 0.19 s is no real pause.
+    ([(10, 20), (36, 43)], 22, 0, None),  # 0.22 s of later speech is too little.
+    ([(10, 20), (36, 60)], 22, 30, 30 + 1 / activity_module.WINDOW_SAMPLES),  # Pause straddles the floor.
+    ([(10, 20), (36, 60)], 22, 40, 28),  # Whole pause before the floor: decode again from it.
+    ([(10, 20), (36, 45)], 22, 50, None),  # Later speech is all overlap.
+    ([(10, 20), (36, 60)], None, 0, 28),  # Heard nothing: speech after the pause is uncovered.
+    ([(10, 60)], None, 0, None),  # Heard nothing and no pause: a second decode cannot help.
+])
+def test_uncovered_start_boundaries(speech, covered_w, floor_w, expected) -> None:
+    assert _resume(speech, covered_w=covered_w, floor_w=floor_w) == expected
 
 
 def _buffer(samples: np.ndarray) -> AudioBuffer:

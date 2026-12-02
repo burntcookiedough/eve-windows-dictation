@@ -14,7 +14,9 @@ from protocol.constants import AUDIO_SAMPLE_RATE
 from transcription.contracts import ModelSession, SessionId
 from transcription.errors import IncompleteTranscriptionError, VramExhaustedError
 from transcription.factory import get_model_runtime
-from transcription.incremental import CommittedTranscript, Decode, is_settled, plan_seal
+from transcription.incremental import (
+    CommittedTranscript, Decode, holds_pause, is_settled, plan_seal, uncovered_start,
+)
 from transcription.long_dictation import AudioChunk, plan_chunks, stitch_text
 from transcription.types import TranscribeOptions, TranscribeResult
 
@@ -45,6 +47,8 @@ _RETRY_OPTIONS: Final = TranscribeOptions(
 )
 _OVERLAP_CHUNK_OPTIONS: Final = replace(_LONG_CHUNK_OPTIONS, word_timestamps=True)
 _OVERLAP_RETRY_OPTIONS: Final = replace(_RETRY_OPTIONS, word_timestamps=True)
+# Timestamps show where a tail decode stopped, so a stop at a pause is caught.
+_TIMED_TAIL_OPTIONS: Final = TranscribeOptions(without_timestamps=False)
 
 # Shared single-worker thread pool and lock for serialized inference
 _executor: ThreadPoolExecutor | None = None
@@ -230,13 +234,26 @@ class TranscriptionProcessor:
             raise
         if result is None:
             return  # Stop arrived before a needed retry; the final owns this audio.
+        resume = uncovered_start(self._context.speech_activity, Decode(chunk, result))
+        if resume is not None and resume <= chunk.logical_start_sample:
+            # The decode heard only overlap; the next decode starts at the pause.
+            self._committed.overlap_samples = chunk.logical_start_sample - resume
+            self._tail = None
+            return
+        if resume is not None:
+            # The decode stopped at a pause; later speech stays in the tail.
+            chunk = replace(chunk, end_sample=resume, logical_end_sample=resume)
+            next_overlap = 0
         self._committed.append(Decode(chunk, result))
         self._committed.overlap_samples = next_overlap
         self._tail = None
 
-    @staticmethod
-    def _tail_options(tail: AudioChunk) -> TranscribeOptions | None:
-        return _OVERLAP_CHUNK_OPTIONS if tail.start_sample < tail.logical_start_sample else None
+    def _tail_options(self, tail: AudioChunk) -> TranscribeOptions | None:
+        if tail.start_sample < tail.logical_start_sample:
+            return _OVERLAP_CHUNK_OPTIONS
+        if holds_pause(self._context.speech_activity, tail):
+            return _TIMED_TAIL_OPTIONS
+        return None
 
     async def transcribe_final(
         self,
@@ -341,6 +358,7 @@ class TranscriptionProcessor:
                 > tail.logical_start_sample
                 and cached.chunk.start_sample == tail.start_sample
                 and is_settled(audio_buffer, cached, total)
+                and uncovered_start(self._context.speech_activity, cached) is None
             ):
                 state.append(cached)
                 return state.to_result()
@@ -357,14 +375,25 @@ class TranscriptionProcessor:
                 audio = audio_buffer.get_audio_range_float32(tail.start_sample, total)
                 if len(audio) == 0:
                     return state.to_result()
-                result = await self._run_transcribe(
-                    audio,
-                    loop=asyncio.get_running_loop(),
-                    options=self._tail_options(tail),
-                    perf_collector=perf_collector,
-                )
-                state.append(Decode(tail, result))
-                return state.to_result()
+                while True:
+                    result = await self._run_transcribe(
+                        audio,
+                        loop=asyncio.get_running_loop(),
+                        options=self._tail_options(tail),
+                        perf_collector=perf_collector,
+                    )
+                    resume = uncovered_start(self._context.speech_activity, Decode(tail, result))
+                    if resume is None:
+                        state.append(Decode(tail, result))
+                        return state.to_result()
+                    if resume <= tail.logical_start_sample:
+                        # The decode heard only overlap; decode again from the pause.
+                        tail = replace(tail, start_sample=resume)
+                    else:
+                        # The decode stopped at a pause; decode the speech after it.
+                        state.append(Decode(replace(tail, end_sample=resume, logical_end_sample=resume), result))
+                        tail = AudioChunk(1, 1, resume, total, resume, total)
+                    audio = audio_buffer.get_audio_range_float32(resume, total)
         except IncompleteTranscriptionError as error:
             if state.texts:
                 recovered = error.last_result or TranscribeResult(text="", confidence=0.0, last_speech_end=None)
