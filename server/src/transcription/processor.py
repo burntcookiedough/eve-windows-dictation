@@ -14,7 +14,9 @@ from protocol.constants import AUDIO_SAMPLE_RATE
 from transcription.contracts import ModelSession, SessionId
 from transcription.errors import IncompleteTranscriptionError, VramExhaustedError
 from transcription.factory import get_model_runtime
-from transcription.incremental import CommittedTranscript, Decode, is_settled, plan_seal
+from transcription.incremental import (
+    CommittedTranscript, Decode, holds_pause, is_settled, plan_seal, uncovered_start,
+)
 from transcription.long_dictation import AudioChunk, plan_chunks, stitch_text
 from transcription.types import TranscribeOptions, TranscribeResult
 
@@ -31,7 +33,8 @@ MIN_LONG_DICTATION_CHUNK_S: Final[float] = 1.0
 # Look for a pause to seal once this fraction of a long chunk is uncommitted.
 SEAL_AFTER_FRACTION: Final[float] = 0.4
 # Wait past typical Quick dictations before the first commit so short
-# utterances decode once at stop without stalling on a mid-recording seal.
+# utterances decode once at stop without stalling on a mid-recording seal
+# (scales with chunk_s: 20 s at the default 25 s).
 INITIAL_SEAL_AFTER_FRACTION: Final[float] = 0.8
 
 _LONG_CHUNK_OPTIONS: Final = TranscribeOptions(
@@ -48,39 +51,22 @@ _RETRY_OPTIONS: Final = TranscribeOptions(
 )
 _OVERLAP_CHUNK_OPTIONS: Final = replace(_LONG_CHUNK_OPTIONS, word_timestamps=True)
 _OVERLAP_RETRY_OPTIONS: Final = replace(_RETRY_OPTIONS, word_timestamps=True)
+# Timestamps show where a tail decode stopped, so a stop at a pause is caught.
+_TIMED_TAIL_OPTIONS: Final = TranscribeOptions(without_timestamps=False)
 
-# Shared thread pool for transcription
+# Shared single-worker thread pool and lock for serialized inference
 _executor: ThreadPoolExecutor | None = None
-_executor_workers: int | None = None
 _inference_lock: asyncio.Lock | None = None
-_executor_config_lock: asyncio.Lock | None = None
 
 
-def get_executor_config_lock() -> asyncio.Lock:
-    global _executor_config_lock
-    if _executor_config_lock is None:
-        _executor_config_lock = asyncio.Lock()
-    return _executor_config_lock
-
-
-async def get_executor(max_workers: int) -> ThreadPoolExecutor:
-    global _executor, _executor_workers
-    async with get_executor_config_lock():
-        if _executor is None or _executor_workers != max_workers:
-            previous = _executor
-            _executor = None
-            _executor_workers = None
-            if previous is not None:
-                # Draining active native inference can take seconds. Keep that
-                # wait off the event loop so health and WebSocket cleanup stay
-                # responsive while settings from old/new sessions differ.
-                await asyncio.to_thread(previous.shutdown, wait=True)
-            _executor = ThreadPoolExecutor(
-                max_workers=max_workers,
-                thread_name_prefix="transcribe",
-            )
-            _executor_workers = max_workers
-        return _executor
+def get_executor() -> ThreadPoolExecutor:
+    global _executor
+    if _executor is None:
+        _executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="transcribe",
+        )
+    return _executor
 
 
 def get_inference_lock() -> asyncio.Lock:
@@ -121,14 +107,6 @@ class TranscriptionProcessor:
         self._tail: Decode | None = None  # latest decode of the uncommitted tail
         self._last_job_committed = False
         self._commit_disabled = False
-
-    @property
-    def _allow_overlapping_inference(self) -> bool:
-        return bool(getattr(self._settings, "allow_overlapping_inference", False))
-
-    @property
-    def _transcription_max_workers(self) -> int:
-        return int(getattr(self._settings, "transcription_max_workers", 1))
 
     @property
     def _long_dictation_threshold_s(self) -> float:
@@ -265,13 +243,26 @@ class TranscriptionProcessor:
             raise
         if result is None:
             return  # Stop arrived before a needed retry; the final owns this audio.
+        resume = uncovered_start(self._context.speech_activity, Decode(chunk, result))
+        if resume is not None and resume <= chunk.logical_start_sample:
+            # The decode heard only overlap; the next decode starts at the pause.
+            self._committed.overlap_samples = chunk.logical_start_sample - resume
+            self._tail = None
+            return
+        if resume is not None:
+            # The decode stopped at a pause; later speech stays in the tail.
+            chunk = replace(chunk, end_sample=resume, logical_end_sample=resume)
+            next_overlap = 0
         self._committed.append(Decode(chunk, result))
         self._committed.overlap_samples = next_overlap
         self._tail = None
 
-    @staticmethod
-    def _tail_options(tail: AudioChunk) -> TranscribeOptions | None:
-        return _OVERLAP_CHUNK_OPTIONS if tail.start_sample < tail.logical_start_sample else None
+    def _tail_options(self, tail: AudioChunk) -> TranscribeOptions | None:
+        if tail.start_sample < tail.logical_start_sample:
+            return _OVERLAP_CHUNK_OPTIONS
+        if holds_pause(self._context.speech_activity, tail):
+            return _TIMED_TAIL_OPTIONS
+        return None
 
     async def transcribe_final(
         self,
@@ -376,6 +367,7 @@ class TranscriptionProcessor:
                 > tail.logical_start_sample
                 and cached.chunk.start_sample == tail.start_sample
                 and is_settled(audio_buffer, cached, total)
+                and uncovered_start(self._context.speech_activity, cached) is None
             ):
                 state.append(cached)
                 return state.to_result()
@@ -392,14 +384,25 @@ class TranscriptionProcessor:
                 audio = audio_buffer.get_audio_range_float32(tail.start_sample, total)
                 if len(audio) == 0:
                     return state.to_result()
-                result = await self._run_transcribe(
-                    audio,
-                    loop=asyncio.get_running_loop(),
-                    options=self._tail_options(tail),
-                    perf_collector=perf_collector,
-                )
-                state.append(Decode(tail, result))
-                return state.to_result()
+                while True:
+                    result = await self._run_transcribe(
+                        audio,
+                        loop=asyncio.get_running_loop(),
+                        options=self._tail_options(tail),
+                        perf_collector=perf_collector,
+                    )
+                    resume = uncovered_start(self._context.speech_activity, Decode(tail, result))
+                    if resume is None:
+                        state.append(Decode(tail, result))
+                        return state.to_result()
+                    if resume <= tail.logical_start_sample:
+                        # The decode heard only overlap; decode again from the pause.
+                        tail = replace(tail, start_sample=resume)
+                    else:
+                        # The decode stopped at a pause; decode the speech after it.
+                        state.append(Decode(replace(tail, end_sample=resume, logical_end_sample=resume), result))
+                        tail = AudioChunk(1, 1, resume, total, resume, total)
+                    audio = audio_buffer.get_audio_range_float32(resume, total)
         except IncompleteTranscriptionError as error:
             if state.texts:
                 recovered = error.last_result or TranscribeResult(text="", confidence=0.0, last_speech_end=None)
@@ -532,29 +535,6 @@ class TranscriptionProcessor:
         options: TranscribeOptions | None = None,
         perf_collector: dict[str, float] | None = None,
     ) -> TranscribeResult:
-        if self._allow_overlapping_inference:
-            executor = await get_executor(self._transcription_max_workers)
-            if perf_collector is not None:
-                t_q_start = time.perf_counter()
-                def _worker_overlap():
-                    t_exec = time.perf_counter()
-                    q_wait = (t_exec - t_q_start) * 1000.0
-                    t_inf = time.perf_counter()
-                    res = self._call_session_transcribe(audio, options=options)
-                    t_end = time.perf_counter()
-                    perf_collector.setdefault("inference_started_at", t_inf)
-                    perf_collector["inference_ended_at"] = t_end
-                    return res, q_wait, (t_end - t_inf) * 1000.0
-                res, q_wait, inf_ms = await self._submit_inference(executor, _worker_overlap, loop=loop)
-                perf_collector["executor_queue_wait_ms"] = perf_collector.get("executor_queue_wait_ms", 0.0) + q_wait
-                perf_collector["model_inference_ms"] = perf_collector.get("model_inference_ms", 0.0) + inf_ms
-                return res
-            return await self._submit_inference(
-                executor,
-                lambda: self._call_session_transcribe(audio, options=options),
-                loop=loop,
-            )
-
         t_lock_start = time.perf_counter() if perf_collector is not None else None
         if perf_collector is not None and self._context.stop_received_at is not None:
             perf_collector.setdefault("stop_to_lock_wait_ms", (t_lock_start - self._context.stop_received_at) * 1000)
@@ -563,10 +543,11 @@ class TranscriptionProcessor:
                 lock_wait = (time.perf_counter() - t_lock_start) * 1000.0
                 perf_collector["lock_wait_ms"] = perf_collector.get("lock_wait_ms", 0.0) + lock_wait
 
-            executor = await get_executor(1)
+            executor = get_executor()
             if perf_collector is not None:
                 t_q_start = time.perf_counter()
-                def _worker_exclusive():
+
+                def _worker():
                     t_exec = time.perf_counter()
                     q_wait = (t_exec - t_q_start) * 1000.0
                     t_inf = time.perf_counter()
@@ -575,7 +556,8 @@ class TranscriptionProcessor:
                     perf_collector.setdefault("inference_started_at", t_inf)
                     perf_collector["inference_ended_at"] = t_end
                     return res, q_wait, (t_end - t_inf) * 1000.0
-                res, q_wait, inf_ms = await self._submit_inference(executor, _worker_exclusive, loop=loop)
+
+                res, q_wait, inf_ms = await self._submit_inference(executor, _worker, loop=loop)
                 perf_collector["executor_queue_wait_ms"] = perf_collector.get("executor_queue_wait_ms", 0.0) + q_wait
                 perf_collector["model_inference_ms"] = perf_collector.get("model_inference_ms", 0.0) + inf_ms
                 return res
@@ -661,10 +643,8 @@ class TranscriptionProcessor:
 
 
 def shutdown_executor() -> None:
-    global _executor, _executor_workers, _inference_lock, _executor_config_lock
+    global _executor, _inference_lock
     if _executor is not None:
         _executor.shutdown(wait=True)
         _executor = None
-        _executor_workers = None
     _inference_lock = None
-    _executor_config_lock = None

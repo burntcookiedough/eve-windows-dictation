@@ -23,8 +23,6 @@ import { applyMainWindowAppearance } from '../windows/main.js';
 import {
   getServerSettings,
   updateServerSettings,
-  getEngineStatus,
-  getAvailableEngines,
 } from '../services/server-settings.js';
 import { startHotkeyCapture, cancelHotkeyCapture } from '../services/hotkey.js';
 import { formatHotkey } from '../services/keycodes.js';
@@ -429,14 +427,6 @@ export function setupIpcHandlers(
       return updateServerSettings(patch, getServerApiUrl());
     }
   );
-
-  ipcMain.handle(IPC_CHANNELS.GET_ENGINE_STATUS, async () => {
-    return getEngineStatus(getServerApiUrl());
-  });
-
-  ipcMain.handle(IPC_CHANNELS.GET_AVAILABLE_ENGINES, async () => {
-    return getAvailableEngines(getServerApiUrl());
-  });
 
   // Notify-only release update check
   ipcMain.handle(IPC_CHANNELS.RELEASE_UPDATE_GET, () => {

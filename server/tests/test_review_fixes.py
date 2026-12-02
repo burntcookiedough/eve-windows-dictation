@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 import app as server_app
 from audio.buffer import AudioBuffer
+from audio.speech_activity import SpeechActivity
 from transcription.types import TranscribeResult
 import transcription.processor as processor_module
 
@@ -77,6 +78,7 @@ async def test_duplicate_lab_draft_leaves_the_vad_clock_intact(
         last_partial_text="",
         audio_start_time=audio_start,
         last_speech_time=audio_start + 3.0,
+        speech_activity=SpeechActivity(),
     )
     processor = processor_module.TranscriptionProcessor(context)
 

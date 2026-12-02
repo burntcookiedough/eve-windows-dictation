@@ -29,6 +29,10 @@ _ENGINE_KEY: Final[str] = "engine"
 _LEGACY_ENGINE_PREFERENCE_KEY: Final[str] = "engine_preference_mode"
 _LEGACY_UNLOAD_KEY: Final[str] = "unload_before_swap"
 _LEGACY_COMPUTE_TYPE: Final[str] = "int16"
+_RETIRED_TRANSCRIPTION_KEYS: Final[tuple[str, ...]] = (
+    "allow_overlapping_inference",
+    "transcription_max_workers",
+)
 
 # Pydantic's OS environment source only returns fields that still exist on the
 # strict Settings model.  Keep the legacy aliases here so MURMUR_* values remain
@@ -39,6 +43,8 @@ LEGACY_ENVIRONMENT_FIELDS: Final[dict[str, str]] = {
     "MURMUR_NEMOTRON_MODEL": _LEGACY_MODEL_KEY,
     "MURMUR_NEMOTRON_DEVICE": _LEGACY_DEVICE_KEY,
     "MURMUR_UNLOAD_BEFORE_SWAP": _LEGACY_UNLOAD_KEY,
+    "MURMUR_ALLOW_OVERLAPPING_INFERENCE": "allow_overlapping_inference",
+    "MURMUR_TRANSCRIPTION_MAX_WORKERS": "transcription_max_workers",
 }
 
 _LEGACY_ENGINE_NAMES: Final[frozenset[str]] = frozenset(
@@ -72,6 +78,7 @@ def _normalise_key(key: object) -> object:
             "whisper_model",
             "whisper_device",
             "whisper_compute_type",
+            *_RETIRED_TRANSCRIPTION_KEYS,
         )
     }
     aliases.update(
@@ -129,6 +136,8 @@ def _bounded_diagnostic(kind: str) -> str:
         return "Legacy Whisper precision setting migrated to auto."
     if kind == "stale-field":
         return "Removed Nemotron settings ignored; existing Whisper preferences kept."
+    if kind == "retired-transcription":
+        return "Removed retired transcription worker settings; existing preferences kept."
     return "Legacy Nemotron settings migrated to Faster-Whisper large-v3-turbo."
 
 
@@ -167,6 +176,7 @@ def migrate_raw_settings(raw: Mapping[str, Any]) -> MigrationOutcome:
             _LEGACY_UNLOAD_KEY,
         }
     )
+    retired_transcription_seen = bool(original_keys & set(_RETIRED_TRANSCRIPTION_KEYS))
     legacy_model = values.get(_LEGACY_MODEL_KEY)
     migration_kind: str | None = None
 
@@ -177,6 +187,7 @@ def migrate_raw_settings(raw: Mapping[str, Any]) -> MigrationOutcome:
         _LEGACY_DEVICE_KEY,
         _LEGACY_ENGINE_PREFERENCE_KEY,
         _LEGACY_UNLOAD_KEY,
+        *_RETIRED_TRANSCRIPTION_KEYS,
     ):
         values.pop(key, None)
 
@@ -237,7 +248,10 @@ def migrate_raw_settings(raw: Mapping[str, Any]) -> MigrationOutcome:
         values["whisper_compute_type"] = "auto"
         migration_kind = migration_kind or "precision"
 
-    migrated = bool(migration_kind) or removed_fields_seen
+    if retired_transcription_seen:
+        migration_kind = migration_kind or "retired-transcription"
+
+    migrated = bool(migration_kind) or removed_fields_seen or retired_transcription_seen
     diagnostic = _bounded_diagnostic(migration_kind) if migrated else None
     return MigrationOutcome(values=values, migrated=migrated, diagnostic=diagnostic)
 

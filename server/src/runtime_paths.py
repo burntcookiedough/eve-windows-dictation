@@ -20,12 +20,6 @@ _ACTIVE_GPU_RUNTIME_DIR: Path | None = None
 _ACTIVE_GPU_PACK_ID: str | None = None
 
 
-def packaged_torch_lib(server_dir: Path | None = None) -> Path:
-    """Return the development PyTorch DLL directory when one is installed."""
-    root = server_dir or Path(__file__).resolve().parent.parent
-    return root / ".venv" / "Lib" / "site-packages" / "torch" / "lib"
-
-
 def _normalized_directory(path: Path) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
@@ -94,19 +88,13 @@ def _register_windows_dll_directory(directory: Path, *, required: bool) -> None:
         os.environ["PATH"] = os.pathsep.join([str(directory), *path_entries])
 
 
-def configure_windows_cuda_dll_search(
-    server_dir: Path | None = None,
-) -> Path | None:
+def configure_windows_cuda_dll_search() -> Path | None:
     """Register the selected CUDA DLL directory before native imports.
 
     The Electron main process passes ``MURMUR_GPU_RUNTIME_DIR`` only after it
     validates an installed optional pack. The server still verifies that the
     value is absolute and names an existing directory. Invalid explicit values
     fail startup instead of falling back to an unrelated DLL directory.
-
-    A checkout with no explicit pack keeps the historical development-only
-    ``torch/lib`` lookup. The CPU release runtime has no Torch package, so this
-    compatibility lookup is simply absent there.
     """
     global _ACTIVE_GPU_RUNTIME_DIR, _ACTIVE_GPU_PACK_ID
 
@@ -115,26 +103,18 @@ def configure_windows_cuda_dll_search(
         _ACTIVE_GPU_RUNTIME_DIR = None
         _ACTIVE_GPU_PACK_ID = None
 
-    if raw_gpu_runtime_dir is not None:
-        if sys.platform != "win32":
-            raise RuntimeError("The optional GPU runtime is supported only on Windows.")
-
-        gpu_runtime_dir = _validated_gpu_runtime_dir(raw_gpu_runtime_dir)
-        _register_windows_dll_directory(gpu_runtime_dir, required=True)
-        with _REGISTRATION_LOCK:
-            _ACTIVE_GPU_RUNTIME_DIR = gpu_runtime_dir
-            _ACTIVE_GPU_PACK_ID = _safe_pack_id(os.environ.get(GPU_PACK_ID_ENV))
-        return gpu_runtime_dir
+    if raw_gpu_runtime_dir is None:
+        return None
 
     if sys.platform != "win32":
-        return None
+        raise RuntimeError("The optional GPU runtime is supported only on Windows.")
 
-    torch_lib = packaged_torch_lib(server_dir)
-    if not torch_lib.is_dir():
-        return None
-
-    _register_windows_dll_directory(torch_lib, required=False)
-    return torch_lib
+    gpu_runtime_dir = _validated_gpu_runtime_dir(raw_gpu_runtime_dir)
+    _register_windows_dll_directory(gpu_runtime_dir, required=True)
+    with _REGISTRATION_LOCK:
+        _ACTIVE_GPU_RUNTIME_DIR = gpu_runtime_dir
+        _ACTIVE_GPU_PACK_ID = _safe_pack_id(os.environ.get(GPU_PACK_ID_ENV))
+    return gpu_runtime_dir
 
 
 def registered_gpu_pack_id() -> str | None:

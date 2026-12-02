@@ -559,22 +559,10 @@ export interface ServerSettingsResponse {
   settings: Record<string, ServerSetting<unknown>>;
   engine_status: EngineStatus;
   model_catalog?: ModelCatalogItem[];
-  available_engines?: string[];
   reload_required?: boolean;
   reload_started?: boolean;
   active_sessions?: number;
   note?: string;
-}
-
-export interface AvailableEngine {
-  id: string;
-  name: string;
-  available: boolean;
-  description: string;
-  model_size_gb: number;
-  languages: string[];
-  features: string[];
-  install_hint?: string;
 }
 
 // Window bounds for position/size persistence

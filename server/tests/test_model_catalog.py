@@ -15,6 +15,7 @@ from transcription.catalog import (
     model_setting_options,
 )
 from transcription.contracts import ModelId, ModelInfo, Ready
+from transcription import factory as factory_module
 
 
 def _get_route_endpoint(app, path: str, method: str):
@@ -27,6 +28,9 @@ def _get_route_endpoint(app, path: str, method: str):
 class _Runtime:
     def status(self):
         return Ready(model=ModelInfo(model=ModelId("large-v3-turbo")))
+
+    def snapshot(self, read_settings):
+        return self.status(), read_settings()
 
 
 @pytest.fixture(autouse=True)
@@ -82,9 +86,9 @@ async def test_settings_endpoint_exposes_catalog_without_engine_discovery(
     monkeypatch.setattr(app_module, "get_settings", lambda: Settings())
     monkeypatch.setattr(app_module, "get_settings_with_metadata", lambda _settings: {})
     monkeypatch.setattr(
-        app_module,
-        "discover_engines",
-        lambda: (_ for _ in ()).throw(AssertionError("new settings path must not discover engines")),
+        factory_module,
+        "discover_models",
+        lambda: (_ for _ in ()).throw(AssertionError("new settings path must not discover models")),
     )
 
     endpoint = _get_route_endpoint(app_module.create_app(), "/settings", "GET")

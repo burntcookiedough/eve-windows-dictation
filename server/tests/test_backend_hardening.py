@@ -22,7 +22,6 @@ from protocol.frames import ClosingReason
 from session.context import SessionContext
 from session.state import SessionState
 import transcription.factory as factory
-import transcription.processor as processor_module
 from transcription.model_download import get_model_download_state
 from transcription.processor import TranscriptionResult
 from websocket.handler import _finalize_session, _silence_monitor_loop
@@ -163,7 +162,7 @@ def test_engine_discovery_uses_lightweight_top_level_specs(
     before = set(sys.modules)
     monkeypatch.setattr(factory.importlib.util, "find_spec", fake_find_spec)
 
-    discovered = {entry["id"]: entry for entry in factory.discover_engines()}
+    discovered = {entry["id"]: entry for entry in factory.discover_models()}
 
     assert calls == ["faster_whisper"]
     assert discovered["whisper"]["available"] is True
@@ -401,30 +400,6 @@ def test_standalone_launch_command_cleanup(
     if failure:
         assert "synthetic serving failure" in result.stderr
     assert list(tmp_path.rglob("server.pid")) == []
-
-
-@pytest.mark.asyncio
-async def test_executor_resize_does_not_block_event_loop(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class SlowExecutor:
-        def shutdown(self, *, wait: bool) -> None:
-            assert wait is True
-            time.sleep(0.15)
-
-    monkeypatch.setattr(processor_module, "_executor", SlowExecutor())
-    monkeypatch.setattr(processor_module, "_executor_workers", 1)
-    monkeypatch.setattr(processor_module, "_executor_config_lock", None)
-
-    resize_task = asyncio.create_task(processor_module.get_executor(2))
-    heartbeat_count = 0
-    while not resize_task.done():
-        heartbeat_count += 1
-        await asyncio.sleep(0.01)
-
-    await resize_task
-    assert heartbeat_count >= 5
-    processor_module.shutdown_executor()
 
 
 class _FinalProcessor:

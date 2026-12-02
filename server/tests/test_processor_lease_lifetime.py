@@ -13,11 +13,10 @@ import transcription.processor as module
 from transcription.types import TranscribeResult
 
 
-@pytest.mark.parametrize("overlap", [False, True])
 @pytest.mark.parametrize("traced", [False, True])
 @pytest.mark.parametrize("partial", [False, True])
 async def test_cancelled_inference_keeps_lease_until_worker_finishes(
-    monkeypatch, overlap, traced, partial,
+    monkeypatch, traced, partial,
 ):
     entered, release, closed = threading.Event(), threading.Event(), threading.Event()
     close_observations = []
@@ -35,7 +34,6 @@ async def test_cancelled_inference_keeps_lease_until_worker_finishes(
     lease = SimpleNamespace(session=Session(), close=close)
     monkeypatch.setattr(module, "get_model_runtime", lambda: SimpleNamespace(open_session=lambda _: lease))
     monkeypatch.setattr(module, "get_settings", lambda: SimpleNamespace(
-        allow_overlapping_inference=overlap, transcription_max_workers=2,
         min_audio_for_transcription=0.01,
     ))
     context = SessionContext(speculative_partials=partial)
@@ -93,11 +91,11 @@ async def test_close_with_queued_inference_releases_exactly_once(monkeypatch, ca
         calls.append("close")
         closed.set()
 
-    async def get_executor(_):
+    def get_executor():
         return executor
 
     monkeypatch.setattr(module, "get_executor", get_executor)
-    monkeypatch.setattr(module, "get_settings", lambda: SimpleNamespace(allow_overlapping_inference=True))
+    monkeypatch.setattr(module, "get_settings", lambda: SimpleNamespace())
     monkeypatch.setattr(module, "get_model_runtime", lambda: SimpleNamespace(
         open_session=lambda _: SimpleNamespace(session=Session(), close=close),
     ))
@@ -140,11 +138,11 @@ async def test_submission_failure_does_not_strand_a_lease(monkeypatch):
             processor.close()  # Exercise close racing with a reserved submission.
             raise RuntimeError("executor unavailable")
 
-    async def get_executor(_):
+    def get_executor():
         return Executor()
 
     monkeypatch.setattr(module, "get_executor", get_executor)
-    monkeypatch.setattr(module, "get_settings", lambda: SimpleNamespace(allow_overlapping_inference=True))
+    monkeypatch.setattr(module, "get_settings", lambda: SimpleNamespace())
     monkeypatch.setattr(module, "get_model_runtime", lambda: SimpleNamespace(
         open_session=lambda _: SimpleNamespace(session=object(), close=close),
     ))
