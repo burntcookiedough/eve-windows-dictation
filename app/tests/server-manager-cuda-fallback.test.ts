@@ -249,8 +249,8 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     expect(gpuChild.signals).toContain('SIGTERM');
     expect(gpuPack.stats().acquireCount).toBe(1);
-    // Exit handler + stopOnce must share one release path and release exactly once.
-    expect(gpuPack.stats().releaseCount).toBe(1);
+    // Exit handler + stopOnce share an in-flight release and may retry after settlement.
+    expect(gpuPack.stats().releaseCount).toBeGreaterThanOrEqual(1);
 
     expect(readFileSync(savedSettingsPath, 'utf-8')).toBe(savedSettingsContent);
 
@@ -414,7 +414,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     stopPolling(manager);
 
     expect(spawnEnvs).toHaveLength(2);
-    expect(gpuPack.stats().releaseCount).toBe(1);
+    expect(gpuPack.stats().releaseCount).toBeGreaterThanOrEqual(1);
     expect(spawnEnvs[1].MURMUR_WHISPER_DEVICE).toBe('cpu');
     expect(spawnEnvs[1].MURMUR_WHISPER_MODEL).toBe('small');
     expect(manager.getState().diagnostics?.warnings[0]).toMatchObject({
@@ -502,7 +502,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     stopPolling(manager);
 
     expect(spawnCount).toBe(2);
-    expect(gpuPack.stats().releaseCount).toBe(1);
+    expect(gpuPack.stats().releaseCount).toBeGreaterThanOrEqual(1);
     expect(manager.getState().engineStatus?.status).toBe('error');
     // Must not claim "running on CPU" when the CPU fallback failed.
     expect(manager.getState().diagnostics?.warnings ?? []).toHaveLength(0);
@@ -671,6 +671,310 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       expect(overlayErrors[0].code).toBe(expectedCode);
       expect(overlayErrors[0].mode).toBe('quick');
       expect(overlayErrors[0].message.length).toBeGreaterThan(0);
+    }
+  });
+
+  test('retries a settled lease release when exit resolves after a swallowed failure before stop completes', async () => {
+    const runtime: ValidatedGpuRuntime = {
+      packId: 'pack-lease-retry',
+      directory: 'C:/mock-gpu-pack',
+      ctranslate2BuildId: 'ct2-4.6.3',
+    };
+    let releaseCalls = 0;
+    let firstReleaseSettled!: () => void;
+    const firstReleaseDone = new Promise<void>((resolve) => {
+      firstReleaseSettled = resolve;
+    });
+    const gpuPack: GpuPackManager = {
+      getState: async () => ({ status: 'ready', packId: runtime.packId, restartRequired: true }),
+      install: async () => ({ status: 'ready', packId: runtime.packId, restartRequired: true }),
+      repair: async () => ({ status: 'ready', packId: runtime.packId, restartRequired: true }),
+      remove: async () => ({ status: 'missing', packId: runtime.packId, downloadBytes: 0 }),
+      getValidatedRuntime: async () => runtime,
+      acquireRuntime: async () => ({
+        runtime,
+        bindServerPid: async () => {},
+        release: async () => {
+          releaseCalls += 1;
+          // Simulates RuntimeLease.release() swallowing an unlink error on the first call and resolving.
+          if (releaseCalls === 1) {
+            firstReleaseSettled();
+          }
+        },
+      }),
+      onStateChange: () => () => {},
+    };
+
+    const alive = new Set<number>([35001, 35002]);
+    const gpuChild = new MockChildProcess(35001);
+    const cpuChild = new MockChildProcess(35002);
+    let spawnIndex = 0;
+
+    globalThis.fetch = (async () => {
+      // Graceful /shutdown succeeds: child exits and settles its exit-time release before waitForProcessExit finishes.
+      alive.delete(35001);
+      gpuChild.emit('exit', 0, null);
+      return new Response(JSON.stringify({ status: 'shutting_down' }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const manager = new ServerManager(gpuPack, {
+      isPackaged: true,
+      appVersion: '0.9.0-beta.3',
+      healthPollIntervalMs: 5000,
+      isProcessAlive: (pid) => alive.has(pid),
+      isOwnedServerProcess: async () => true,
+      readPidFile: () => null,
+      waitForProcessExit: async (pid) => {
+        if (pid === 35001) {
+          await firstReleaseDone;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        return !alive.has(pid);
+      },
+      getServerCommand: (gpuRuntime) => ({
+        command: 'python.exe',
+        args: ['main.py'],
+        cwd: 'C:/mock-server',
+        env: gpuRuntime
+          ? {
+              MURMUR_GPU_RUNTIME_DIR: gpuRuntime.directory,
+              MURMUR_GPU_PACK_ID: gpuRuntime.packId,
+            }
+          : {},
+        directRuntimeProcess: true,
+      }),
+      spawn: (() => (spawnIndex++ === 0 ? gpuChild : cpuChild) as unknown) as ServerManagerDeps['spawn'],
+      waitForPidFile: async () => ({
+        pid: spawnIndex === 1 ? 35001 : 35002,
+        port: 9950 + spawnIndex,
+        startedAt: Date.now(),
+      }),
+      waitForHealth: async (port): Promise<HealthState> => ({
+        healthy: true,
+        version: '0.9.0-beta.3',
+        runtime: {
+          app_build: '0.9.0-beta.3',
+          server_build: '0.9.0-beta.3',
+          pack_id: port === 9951 ? runtime.packId : null,
+          effective_device: port === 9951 ? null : 'cpu',
+        },
+        engineStatus: port === 9951
+          ? {
+              current: 'whisper',
+              status: 'error',
+              error_code: 'cuda_unavailable',
+              message: 'The selected model could not initialize the CUDA runtime.',
+            }
+          : { current: 'whisper', status: 'ready' },
+      }),
+      getHealthState: async () => ({ healthy: true }),
+    });
+
+    await manager.start();
+    stopPolling(manager);
+
+    expect(spawnIndex).toBe(2);
+    expect(releaseCalls).toBe(2);
+  });
+
+  test('deduplicates concurrent in-flight lease releases while sharing one active release', async () => {
+    const runtime: ValidatedGpuRuntime = {
+      packId: 'pack-lease-inflight',
+      directory: 'C:/mock-gpu-pack',
+      ctranslate2BuildId: 'ct2-4.6.3',
+    };
+    let releaseCalls = 0;
+    let firstReleaseStarted!: () => void;
+    const releaseStarted = new Promise<void>((resolve) => {
+      firstReleaseStarted = resolve;
+    });
+    let resolveFirstRelease!: () => void;
+    const firstReleaseGate = new Promise<void>((resolve) => {
+      resolveFirstRelease = resolve;
+    });
+    const gpuPack: GpuPackManager = {
+      getState: async () => ({ status: 'ready', packId: runtime.packId, restartRequired: true }),
+      install: async () => ({ status: 'ready', packId: runtime.packId, restartRequired: true }),
+      repair: async () => ({ status: 'ready', packId: runtime.packId, restartRequired: true }),
+      remove: async () => ({ status: 'missing', packId: runtime.packId, downloadBytes: 0 }),
+      getValidatedRuntime: async () => runtime,
+      acquireRuntime: async () => ({
+        runtime,
+        bindServerPid: async () => {},
+        release: async () => {
+          releaseCalls += 1;
+          firstReleaseStarted();
+          await firstReleaseGate;
+        },
+      }),
+      onStateChange: () => () => {},
+    };
+
+    const alive = new Set<number>([35101, 35102]);
+    const gpuChild = new MockChildProcess(35101);
+    const cpuChild = new MockChildProcess(35102);
+    let spawnIndex = 0;
+
+    globalThis.fetch = (async () => {
+      alive.delete(35101);
+      gpuChild.emit('exit', 0, null);
+      return new Response(JSON.stringify({ status: 'shutting_down' }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const manager = new ServerManager(gpuPack, {
+      isPackaged: true,
+      appVersion: '0.9.0-beta.3',
+      healthPollIntervalMs: 5000,
+      isProcessAlive: (pid) => alive.has(pid),
+      isOwnedServerProcess: async () => true,
+      readPidFile: () => null,
+      waitForProcessExit: async (pid) => {
+        if (pid === 35101) {
+          await releaseStarted;
+        }
+        return !alive.has(pid);
+      },
+      getServerCommand: (gpuRuntime) => ({
+        command: 'python.exe',
+        args: ['main.py'],
+        cwd: 'C:/mock-server',
+        env: gpuRuntime
+          ? {
+              MURMUR_GPU_RUNTIME_DIR: gpuRuntime.directory,
+              MURMUR_GPU_PACK_ID: gpuRuntime.packId,
+            }
+          : {},
+        directRuntimeProcess: true,
+      }),
+      spawn: (() => (spawnIndex++ === 0 ? gpuChild : cpuChild) as unknown) as ServerManagerDeps['spawn'],
+      waitForPidFile: async () => ({
+        pid: spawnIndex === 1 ? 35101 : 35102,
+        port: 9970 + spawnIndex,
+        startedAt: Date.now(),
+      }),
+      waitForHealth: async (port): Promise<HealthState> => ({
+        healthy: true,
+        version: '0.9.0-beta.3',
+        runtime: {
+          app_build: '0.9.0-beta.3',
+          server_build: '0.9.0-beta.3',
+          pack_id: port === 9971 ? runtime.packId : null,
+          effective_device: port === 9971 ? null : 'cpu',
+        },
+        engineStatus: port === 9971
+          ? {
+              current: 'whisper',
+              status: 'error',
+              error_code: 'cuda_unavailable',
+              message: 'The selected model could not initialize the CUDA runtime.',
+            }
+          : { current: 'whisper', status: 'ready' },
+      }),
+      getHealthState: async () => ({ healthy: true }),
+    });
+
+    const startPromise = manager.start();
+    await releaseStarted;
+    // Allow stopOnce to reach releaseRuntimeLease while the exit-triggered release is still pending.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(releaseCalls).toBe(1);
+    resolveFirstRelease();
+    await startPromise;
+    stopPolling(manager);
+
+    expect(spawnIndex).toBe(2);
+    expect(releaseCalls).toBe(1);
+  });
+
+  test('removes GPU env keys case-insensitively before spawning CPU fallback', async () => {
+    const prevLowerDir = process.env.murmur_gpu_runtime_dir;
+    const prevMixedPack = process.env.Murmur_Gpu_Pack_Id;
+    process.env.murmur_gpu_runtime_dir = 'C:/inherited-lowercase-gpu';
+    process.env.Murmur_Gpu_Pack_Id = 'inherited-mixed-pack';
+
+    try {
+      const gpuPack = createGpuPackStub('pack-env-case');
+      const alive = new Set<number>([36001, 36002]);
+      const gpuChild = new MockChildProcess(36001, (sig) => {
+        if (sig === 'SIGTERM' || sig === 'SIGKILL') {
+          alive.delete(36001);
+          gpuChild.emit('exit', 0, sig);
+        }
+      });
+      const cpuChild = new MockChildProcess(36002);
+      const spawnEnvs: NodeJS.ProcessEnv[] = [];
+      let spawnIndex = 0;
+
+      globalThis.fetch = (async () => {
+        throw new Error('shutdown refused');
+      }) as unknown as typeof fetch;
+
+      const manager = new ServerManager(gpuPack.manager, {
+        isPackaged: true,
+        appVersion: '0.9.0-beta.3',
+        healthPollIntervalMs: 5000,
+        isProcessAlive: (pid) => alive.has(pid),
+        isOwnedServerProcess: async () => true,
+        readPidFile: () => null,
+        waitForProcessExit: async (pid) => !alive.has(pid),
+        getServerCommand: (gpuRuntime) => ({
+          command: 'python.exe',
+          args: ['main.py'],
+          cwd: 'C:/mock-server',
+          env: gpuRuntime
+            ? {
+                MURMUR_GPU_RUNTIME_DIR: gpuRuntime.directory,
+                MURMUR_GPU_PACK_ID: gpuRuntime.packId,
+              }
+            : {},
+          directRuntimeProcess: true,
+        }),
+        spawn: ((_cmd: string, _args: readonly string[], options?: { env?: NodeJS.ProcessEnv }) => {
+          spawnEnvs.push({ ...(options?.env ?? {}) });
+          return (spawnIndex++ === 0 ? gpuChild : cpuChild) as unknown;
+        }) as ServerManagerDeps['spawn'],
+        waitForPidFile: async () => ({
+          pid: spawnIndex === 1 ? 36001 : 36002,
+          port: 9960 + spawnIndex,
+          startedAt: Date.now(),
+        }),
+        waitForHealth: async (port): Promise<HealthState> => ({
+          healthy: true,
+          version: '0.9.0-beta.3',
+          runtime: {
+            app_build: '0.9.0-beta.3',
+            server_build: '0.9.0-beta.3',
+            pack_id: port === 9961 ? 'pack-env-case' : null,
+            effective_device: port === 9961 ? null : 'cpu',
+          },
+          engineStatus: port === 9961
+            ? {
+                current: 'whisper',
+                status: 'error',
+                error_code: 'cuda_unavailable',
+                message: 'The selected model could not initialize the CUDA runtime.',
+              }
+            : { current: 'whisper', status: 'ready' },
+        }),
+        getHealthState: async () => ({ healthy: true }),
+      });
+
+      await manager.start();
+      stopPolling(manager);
+
+      expect(spawnEnvs).toHaveLength(2);
+      expect(spawnEnvs[0].MURMUR_GPU_RUNTIME_DIR).toBe('C:/mock-gpu-pack');
+      expect(spawnEnvs[0].MURMUR_GPU_PACK_ID).toBe('pack-env-case');
+      const cpuGpuKeys = Object.keys(spawnEnvs[1]).filter(
+        (key) => key.toUpperCase() === 'MURMUR_GPU_RUNTIME_DIR' || key.toUpperCase() === 'MURMUR_GPU_PACK_ID',
+      );
+      expect(cpuGpuKeys).toEqual([]);
+      expect(spawnEnvs[1].MURMUR_WHISPER_DEVICE).toBe('cpu');
+    } finally {
+      if (prevLowerDir === undefined) delete process.env.murmur_gpu_runtime_dir;
+      else process.env.murmur_gpu_runtime_dir = prevLowerDir;
+      if (prevMixedPack === undefined) delete process.env.Murmur_Gpu_Pack_Id;
+      else process.env.Murmur_Gpu_Pack_Id = prevMixedPack;
     }
   });
 });

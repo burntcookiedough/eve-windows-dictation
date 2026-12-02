@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
+import { selectGpuFallbackWarning } from '../src/renderer/app/server-status';
+import type { ServerStatePayload } from '../src/shared/types';
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -42,6 +44,94 @@ describe('Settings server and diagnostics contracts', () => {
         },
       });
       expect(body).toContain('restart Eve to use GPU support');
+    } finally {
+      rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  test('GPU setup card ignores pre-pack cuda_unavailable/cuda_dll_missing warnings and keeps restart instruction', async () => {
+    const status = settingsView.match(/<p data-gpu-pack-status>[\s\S]*?<\/p>/)?.[0];
+    const { js } = compile(
+      `<script>let { gpuPackState, sharedServerState, gpuFallbackWarning } = $props();</script>${status}`,
+      { generate: 'server' },
+    );
+    const fixtureDir = mkdtempSync(join(tmpdir(), 'eve-settings-gpu-guidance-'));
+    try {
+      const fixture = join(fixtureDir, 'gpu-pack-status.mjs');
+      writeFileSync(fixture, js.code.replace('svelte/internal/server', import.meta.resolve('svelte/internal/server')));
+      const { default: GpuPackStatus } = await import(pathToFileURL(fixture).href);
+
+      for (const serverWarning of [
+        {
+          code: 'cuda_unavailable',
+          message: 'CUDA was requested but is not available: The optional GPU runtime is not installed.',
+          action: 'Install a compatible NVIDIA driver or switch to CPU mode in Settings > Server.',
+          severity: 'warning' as const,
+        },
+        {
+          code: 'cuda_dll_missing',
+          message: 'CTranslate2 did not confirm CUDA runtime support.',
+          action: 'Check the CTranslate2 CUDA runtime and compatible NVIDIA driver, or switch to CPU mode in Settings > Server.',
+          severity: 'warning' as const,
+        },
+      ]) {
+        const sharedServerState: ServerStatePayload = {
+          status: 'running',
+          managed: true,
+          runtime: { app_build: '0.9.0-beta.3', server_build: '0.9.0-beta.3', pack_id: null, effective_device: 'cpu' },
+          engineStatus: { current: 'whisper', status: 'ready' },
+          diagnostics: {
+            generated_at: '2026-12-02T00:00:00Z',
+            cuda: { available: false, device: 'cpu' },
+            cuda_dlls: { available: false },
+            nvidia_driver: { available: true },
+            vc_redist: { required: false },
+            warnings: [serverWarning],
+          },
+        };
+        const selected = selectGpuFallbackWarning(sharedServerState);
+        expect(selected).toBeNull();
+        const { body } = render(GpuPackStatus, {
+          props: {
+            gpuPackState: { status: 'ready', packId: 'installed-pack', restartRequired: true },
+            sharedServerState,
+            gpuFallbackWarning: selected,
+          },
+        });
+        expect(body).toContain('Installed · restart Eve to use GPU support.');
+        expect(body).not.toContain('NVIDIA driver');
+        expect(body).not.toContain('CTranslate2');
+      }
+
+      // Actual ServerManager GPU->CPU fallback notice still surfaces when CPU server is ready.
+      const fallbackState: ServerStatePayload = {
+        status: 'running',
+        managed: true,
+        runtime: { app_build: '0.9.0-beta.3', server_build: '0.9.0-beta.3', pack_id: null, effective_device: 'cpu' },
+        engineStatus: { current: 'whisper', status: 'ready' },
+        diagnostics: {
+          generated_at: '2026-12-02T00:00:00Z',
+          cuda: { available: false, device: 'cpu' },
+          cuda_dlls: { available: true },
+          nvidia_driver: { available: false },
+          vc_redist: { required: false },
+          warnings: [{
+            code: 'cuda_unavailable',
+            message: 'GPU unavailable — running on CPU: The selected model could not initialize the CUDA runtime.',
+            severity: 'warning',
+          }],
+        },
+      };
+      const fallbackSelected = selectGpuFallbackWarning(fallbackState);
+      expect(fallbackSelected?.code).toBe('cuda_unavailable');
+      const { body: fallbackBody } = render(GpuPackStatus, {
+        props: {
+          gpuPackState: { status: 'ready', packId: 'installed-pack', restartRequired: true },
+          sharedServerState: fallbackState,
+          gpuFallbackWarning: fallbackSelected,
+        },
+      });
+      expect(fallbackBody).toContain('GPU unavailable — running on CPU');
     } finally {
       rmSync(fixtureDir, { recursive: true, force: true });
     }

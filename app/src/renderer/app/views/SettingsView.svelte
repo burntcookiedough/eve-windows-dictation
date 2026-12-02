@@ -12,7 +12,7 @@
   import SpeechModelSelectionSheet from '../components/SpeechModelSelectionSheet.svelte';
   import ServerView from './ServerView.svelte';
   import { hasPendingCompatibilityChanges, presetMatchesReadyEngine, presetPatch, speechModelPresetsFromCatalog, stagedPresetFromPending, type SpeechModelPreset } from '../speech-model-presets';
-  import { serverStatusState } from '../server-status';
+  import { selectGpuFallbackWarning, serverStatusState } from '../server-status';
   import {
     recoverInterruptedManagedPreparation,
     serverSettingsStateKey,
@@ -245,13 +245,7 @@
         ? 'Loading settings…'
         : `Language ${getSettingValue<string | null>('whisper_language') ?? 'auto detect'}`
   );
-  let gpuFallbackWarning = $derived(
-    sharedServerState?.runtime?.effective_device === 'cpu'
-      ? (sharedServerState.diagnostics?.warnings?.find(
-          (warning) => warning.code === 'cuda_unavailable' || warning.code === 'cuda_dll_missing',
-        ) ?? null)
-      : null
-  );
+  let gpuFallbackWarning = $derived(selectGpuFallbackWarning(sharedServerState));
   let gpuPackSummary = $derived(
     gpuPackActionError
       ? 'GPU setup failed'

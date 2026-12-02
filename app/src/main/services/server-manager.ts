@@ -3,7 +3,7 @@ import { execFile, spawn, ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import fs from 'fs';
 import path from 'path';
-import { IPC_CHANNELS } from '../../shared/constants.js';
+import { GPU_FALLBACK_WARNING_PREFIX, IPC_CHANNELS } from '../../shared/constants.js';
 import type {
   DiagnosticWarning,
   ServerStatus,
@@ -196,9 +196,10 @@ export class ServerManager {
     const pending = this.runtimeLeaseReleases.get(lease);
     if (pending) return pending;
 
-    const release = Promise.resolve().then(() => lease.release()).catch((error) => {
-      this.runtimeLeaseReleases.delete(lease);
-      throw error;
+    const release = Promise.resolve().then(() => lease.release()).finally(() => {
+      if (this.runtimeLeaseReleases.get(lease) === release) {
+        this.runtimeLeaseReleases.delete(lease);
+      }
     });
     this.runtimeLeaseReleases.set(lease, release);
     return release;
@@ -375,7 +376,7 @@ export class ServerManager {
     }
     const warning: DiagnosticWarning = {
       code: notice.code,
-      message: `GPU unavailable — running on CPU: ${notice.reason}`,
+      message: `${GPU_FALLBACK_WARNING_PREFIX} ${notice.reason}`,
       action: 'Your saved model and device settings are unchanged. Restart Eve to retry GPU.',
       severity: 'warning',
     };
@@ -1043,8 +1044,12 @@ export class ServerManager {
       const childEnv = buildChildEnvironment(process.env, serverCmd.env, sessionOverrides);
       if (!effectiveGpuRuntime) {
         // Never inherit a user-supplied DLL path or pack ID into the CPU server.
-        delete childEnv.MURMUR_GPU_RUNTIME_DIR;
-        delete childEnv.MURMUR_GPU_PACK_ID;
+        for (const key of Object.keys(childEnv)) {
+          const upper = key.toUpperCase();
+          if (upper === 'MURMUR_GPU_RUNTIME_DIR' || upper === 'MURMUR_GPU_PACK_ID') {
+            delete childEnv[key];
+          }
+        }
       }
       // Transformers v5 removes this deprecated variable. HF_HOME and the
       // standard Hugging Face cache discovery continue to work normally.
