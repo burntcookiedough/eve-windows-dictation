@@ -1,4 +1,5 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
@@ -17,6 +18,9 @@ type KeyboardListener = (event: KeyboardEvent) => void;
 
 const listeners = new Set<KeyboardListener>();
 const keyUpListeners = new Set<KeyboardListener>();
+const powerMonitor = new EventEmitter();
+let hookModifiers: Partial<KeyboardEvent> = {};
+let hookRunning = false;
 const uIOhook = {
   on: mock((event: string, listener: KeyboardListener) => {
     (event === 'keyup' ? keyUpListeners : listeners).add(listener);
@@ -24,11 +28,16 @@ const uIOhook = {
   off: mock((_event: string, listener: KeyboardListener) => {
     listeners.delete(listener);
   }),
-  start: mock(() => undefined),
-  stop: mock(() => undefined),
+  start: mock(() => {
+    if (hookRunning) return;
+    hookRunning = true;
+    hookModifiers = {};
+  }),
+  stop: mock(() => { hookRunning = false; }),
 };
 
 mock.module('electron', () => ({
+  powerMonitor,
   app: {
     on: mock(() => undefined),
   },
@@ -115,7 +124,7 @@ function dispatchProbe(callbacks: HotkeyCallbacks) {
   const cancel = spyOn(globalThis, 'clearTimeout').mockImplementation(id => { timers.delete(Number(id)); });
   setupHotkeyService(callbacks);
   return {
-    down: (code: number) => listeners.forEach(listener => listener({ ...keyEvent(code), time: now })),
+    down: (code: number) => listeners.forEach(listener => listener({ ...keyEvent(code), ...hookModifiers, time: now })),
     up: (code: number) => keyUpListeners.forEach(listener => listener(keyEvent(code))),
     advance: (ms: number) => {
       const end = now + ms;
@@ -250,6 +259,47 @@ test('reset and hook shutdown discard pending Quick callbacks', () => {
     unregisterHotkey();
     p.advance(20);
     expect(p.events).toEqual([]);
+  } finally {
+    p.close();
+  }
+});
+
+test.each(['unlock-screen', 'resume'])('%s clears missed releases in Eve and the hook', event => {
+  const p = recordDispatches();
+  try {
+    p.down(42); // Shift down, with no key-up before the session changes.
+    hookModifiers = { shiftKey: true }; // libuiohook also cached the missed release.
+    powerMonitor.emit(event);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual([['quick', 1014, 1000], ['release', 1014]]);
+  } finally {
+    p.close();
+  }
+});
+
+test.each(['lock-screen', 'suspend'])('%s discards pending Quick and ends an accepted hold once', event => {
+  const p = recordDispatches();
+  const recovery = event === 'lock-screen' ? 'unlock-screen' : 'resume';
+  try {
+    p.down(29);
+    p.down(3675);
+    powerMonitor.emit(event);
+    p.advance(20);
+    expect(p.events).toEqual([]);
+
+    powerMonitor.emit(recovery);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    powerMonitor.emit(event);
+    powerMonitor.emit(recovery);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual([['quick', 1034, 1020], ['release', 1034]]);
   } finally {
     p.close();
   }

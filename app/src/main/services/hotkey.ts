@@ -1,6 +1,6 @@
 import { uIOhook } from 'uiohook-napi';
 import type { UiohookKeyboardEvent } from 'uiohook-napi';
-import { app } from 'electron';
+import { app, powerMonitor } from 'electron';
 import type { Hotkey } from '../../shared/types.js';
 import { getSetting } from './settings.js';
 import {
@@ -175,13 +175,44 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   const hotkey = getCurrentHotkey();
   log.info('Global keyboard hook started', { keycode: hotkey.keycode });
 
+  powerMonitor.on('lock-screen', resetSessionKeyState);
+  powerMonitor.on('suspend', resetSessionKeyState);
+  powerMonitor.on('unlock-screen', restoreSessionKeyState);
+  powerMonitor.on('resume', restoreSessionKeyState);
+
   // Clean up on app quit
   app.on('will-quit', () => {
     unregisterHotkey();
   });
 }
 
+function resetSessionKeyState(): void {
+  const endHold = !pendingQuick && quickRecognizer.isHolding;
+  resetKeyState();
+  if (endHold) callbacks?.onHoldEnd();
+}
+
+function restoreSessionKeyState(): void {
+  resetSessionKeyState();
+  // The native hook also caches modifier flags. Restarting makes libuiohook
+  // sample Windows again even if it missed a key-up on the other desktop.
+  try {
+    if (isStarted) {
+      uIOhook.stop();
+      isStarted = false;
+    }
+    uIOhook.start();
+    isStarted = true;
+  } catch (error) {
+    log.error('Could not restart the global keyboard hook', { error });
+  }
+}
+
 export function unregisterHotkey(): void {
+  powerMonitor.off('lock-screen', resetSessionKeyState);
+  powerMonitor.off('suspend', resetSessionKeyState);
+  powerMonitor.off('unlock-screen', restoreSessionKeyState);
+  powerMonitor.off('resume', restoreSessionKeyState);
   resetKeyState();
   if (isStarted) {
     isStarted = false;

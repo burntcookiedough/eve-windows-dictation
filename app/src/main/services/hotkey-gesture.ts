@@ -37,6 +37,10 @@ export class HotkeyGestureRecognizer {
   private activePress: ActivePress | null = null;
   private lastTapAtMs = 0;
 
+  get isHolding(): boolean {
+    return this.activePress?.kind === 'hold';
+  }
+
   keyDown(event: KeyEventSnapshot, hotkey: Hotkey): HotkeyGestureAction | null {
     if (this.activePress || !matchesHotkeyDown(event, hotkey)) {
       return null;

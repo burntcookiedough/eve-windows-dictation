@@ -16,7 +16,7 @@ public static class PasteAbortCode {
   // The keydown window runs at a higher integrity level than Eve, for example
   // an app run as administrator. Windows would drop the keys (UIPI).
   public const int TargetElevated = 23;
-  // SendInput inserted no keys, for example because a secure desktop took over.
+  // No keys were inserted. A modifier was already down or Windows blocked the send.
   public const int InputBlocked = 24;
   // The keydown window's integrity level could not be read (SYSTEM, protected
   // or another user's process), so Eve cannot tell whether the keys would land.
@@ -66,6 +66,8 @@ public class NativePaste {
   [DllImport("user32.dll", SetLastError=true)]
   public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")]
+  public static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")]
   public static extern bool IsWindow(IntPtr hWnd);
@@ -94,8 +96,12 @@ public class NativePaste {
 
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
+  private const int VK_SHIFT = 0x10;
   public const ushort VK_CONTROL = 0x11;
+  private const int VK_MENU = 0x12;
   public const ushort VK_V = 0x56;
+  private const int VK_LWIN = 0x5B;
+  private const int VK_RWIN = 0x5C;
   public const int SW_RESTORE = 9;
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
@@ -221,6 +227,11 @@ public class NativePaste {
     inputs[2].type = INPUT_KEYBOARD; inputs[2].U.ki.wVk = VK_V; inputs[2].U.ki.dwFlags = KEYEVENTF_KEYUP;
     inputs[3].type = INPUT_KEYBOARD; inputs[3].U.ki.wVk = VK_CONTROL; inputs[3].U.ki.dwFlags = KEYEVENTF_KEYUP;
     int inputSize = Marshal.SizeOf(typeof(INPUT));
+    // SendInput uses the current keyboard state. A modifier still down after
+    // unlock or resume could turn Ctrl+V into another shortcut. Refuse the
+    // paste without releasing keys that the user may be physically holding.
+    bool modifierDown = GetAsyncKeyState(VK_SHIFT) < 0 || GetAsyncKeyState(VK_CONTROL) < 0
+      || GetAsyncKeyState(VK_MENU) < 0 || GetAsyncKeyState(VK_LWIN) < 0 || GetAsyncKeyState(VK_RWIN) < 0;
     if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
       return PasteAbortCode.ClipboardChanged;
     }
@@ -229,6 +240,9 @@ public class NativePaste {
     }
     if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= deadlineUnixMs) {
       return PasteAbortCode.Expired;
+    }
+    if (modifierDown) {
+      return PasteAbortCode.InputBlocked;
     }
     uint sent = SendInput((uint)inputs.Length, inputs, inputSize);
     // No key was inserted, so nothing was pasted. A partial batch stays an
