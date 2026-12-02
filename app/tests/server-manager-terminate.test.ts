@@ -329,4 +329,60 @@ describe('ServerManager stop, restart, exit, and termination paths', () => {
     expect(manager.getState().status).toBe('error');
     expect(manager.getState().error).toBe('Failed to bind runtime lease to server process');
   });
+
+  test('stop() refuses to signal a live unverified foreign daemon across SIGTERM and SIGKILL', async () => {
+    const wrapper = new MockChildProcess(21050);
+    const foreignPid = 21051;
+    const processSignals: Array<{ pid: number; sig: string | number | undefined }> = [];
+    const ownershipChecks: number[] = [];
+    let leaseReleased = false;
+
+    process.kill = ((pid: number, sig?: NodeJS.Signals | number) => {
+      processSignals.push({ pid, sig });
+      return true;
+    }) as typeof process.kill;
+    globalThis.fetch = (async () => {
+      throw new Error('shutdown unreachable');
+    }) as unknown as typeof fetch;
+
+    const lease: RuntimeLease = {
+      runtime: { directory: 'E:/test-packs/gpu-pack', packId: 'gpu-pack-foreign-live' },
+      bindServerPid: async () => {},
+      release: async () => {
+        leaseReleased = true;
+      },
+    };
+    const gpuPackManager: Partial<GpuPackManager> = {
+      getValidatedRuntime: async () => lease.runtime,
+      acquireRuntime: async () => lease,
+    };
+
+    const manager = new ServerManager(gpuPackManager as GpuPackManager, {
+      isPackaged: true,
+      appVersion: '0.9.0-beta.3',
+      isProcessAlive: (pid) => pid === 21050 || pid === foreignPid,
+      isOwnedServerProcess: async (pid) => {
+        ownershipChecks.push(pid);
+        return false;
+      },
+      waitForProcessExit: async () => false,
+    });
+
+    Object.assign(manager, {
+      status: 'running',
+      managed: true,
+      childProcess: wrapper,
+      pidFile: { pid: foreignPid, port: 9520, startedAt: Date.now() },
+      activeRuntimeLease: lease,
+    });
+
+    await manager.stop();
+
+    expect(wrapper.signals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(processSignals).toEqual([]);
+    expect(ownershipChecks).toEqual([foreignPid]);
+    expect(leaseReleased).toBeFalse();
+    expect(manager.getState().status).toBe('error');
+    expect(manager.getState().error).toBe('Failed to stop: server process is still running');
+  });
 });

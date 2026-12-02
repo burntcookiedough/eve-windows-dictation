@@ -187,7 +187,7 @@ test.each([false, true])('the Quick close hands off to Long only outside quit cl
     recordingSessionMode: 'quick', recordingTerminalOverride: null, recordingSource: 'normal',
     currentRecordingState: { state: 'processing' }, updateRecordingState: () => {},
     serviceCapture: null, captureSession: null, overlayWindow: null, sessionGeneration: 1,
-    latestTranscription: null, latestStatus: null, isRecording: false, isStopping: true,
+    latestTranscription: null, isRecording: false, isStopping: true,
     scheduleOverlayDismiss: () => {}, startRecording: (...args: unknown[]) => { starts.push(args); },
   };
   runInNewContext(recordingListener('onClose'), context);
