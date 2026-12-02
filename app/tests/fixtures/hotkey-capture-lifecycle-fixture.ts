@@ -102,6 +102,45 @@ test('a tap rejected during delivery cannot seed Long or release Quick', () => {
   }
 });
 
+test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s keeps a rejected Quick press suppressed until release', event => {
+  let finalizing = true;
+  const events: string[] = [];
+  setupHotkeyService({
+    onHoldStart: () => {
+      events.push(finalizing ? 'busy' : 'quick');
+      return !finalizing;
+    },
+    onHoldEnd: () => { events.push('release'); },
+    onDoubleTap: () => { events.push('long'); return true; },
+    onLongShortcut: () => { events.push('long shortcut'); return true; },
+  });
+  const down = (code: number) => listeners.forEach(listener => listener(keyEvent(code)));
+  const up = (code: number) => keyUpListeners.forEach(listener => listener(keyEvent(code)));
+  try {
+    down(29);
+    down(3675);
+    down(100); // Rejected while delivery is still busy.
+    finalizing = false;
+    powerMonitor.emit(event);
+    down(29); // Auto-repeat of the still-held rejected press after the session reset.
+    down(3675);
+    down(100);
+    expect(events).toEqual(['busy']);
+    up(3675);
+    up(29);
+    down(29); // A fresh press after release starts normally.
+    down(3675);
+    down(100);
+    expect(events).toEqual(['busy', 'quick']);
+  } finally {
+    up(3675);
+    up(29);
+    unregisterHotkey();
+    listeners.clear();
+    keyUpListeners.clear();
+  }
+});
+
 type HotkeyCallbacks = Parameters<typeof setupHotkeyService>[0];
 
 function dispatchProbe(callbacks: HotkeyCallbacks) {

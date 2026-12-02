@@ -188,7 +188,7 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
 
 function resetSessionKeyState(): void {
   const endHold = !pendingQuick && quickRecognizer.isHolding;
-  resetKeyState();
+  resetKeyState({ keepRejectedPresses: true });
   if (endHold) callbacks?.onHoldEnd();
 }
 
@@ -208,10 +208,16 @@ export function unregisterHotkey(): void {
 /**
  * Reset the key state (useful when hotkey changes while key is held)
  */
-export function resetKeyState(): void {
+export function resetKeyState(options: { keepRejectedPresses?: boolean } = {}): void {
   cancelPendingQuick();
-  quickRecognizer.reset();
-  longRecognizer.reset();
+  if (options.keepRejectedPresses) {
+    // Lock/resume: a rejected press must not restart on auto-repeat while still held.
+    quickRecognizer.resetKeepingRejectedPress();
+    longRecognizer.resetKeepingRejectedPress();
+  } else {
+    quickRecognizer.reset();
+    longRecognizer.reset();
+  }
   heldCtrl = false;
   heldAlt = false;
   heldShift = false;
