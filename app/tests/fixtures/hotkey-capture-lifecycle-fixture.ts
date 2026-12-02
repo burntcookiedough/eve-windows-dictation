@@ -1,6 +1,7 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
+import * as os from 'node:os';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { DEFAULT_SETTINGS } from '../../src/shared/types.js';
@@ -56,6 +57,34 @@ let hotkeys = { hotkey: DEFAULT_SETTINGS.hotkey, longHotkey: DEFAULT_SETTINGS.lo
 mock.module('../../src/main/services/settings.js', () => ({
   getSetting: (key: keyof typeof hotkeys) => hotkeys[key],
 }));
+
+const MODIFIER_MASK = {
+  Ctrl: 1 << 0,
+  CtrlRight: 1 << 1,
+  Alt: 1 << 2,
+  AltRight: 1 << 3,
+  Shift: 1 << 4,
+  ShiftRight: 1 << 5,
+  Meta: 1 << 6,
+  MetaRight: 1 << 7,
+} as const;
+
+type ModifierSample = { mask: number; tick: number } | null;
+let sampleModifiers: () => Promise<ModifierSample> = async () => ({
+  mask: 0,
+  tick: Math.round(os.uptime() * 1000) + 1,
+});
+mock.module('../../src/main/services/paste-helper.js', () => ({
+  MODIFIER_MASK,
+  pasteHelper: {
+    modifierState: () => sampleModifiers(),
+  },
+}));
+
+const flushMicrotasks = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+};
 
 const { cancelHotkeyCapture, resetKeyState, setupHotkeyService, startHotkeyCapture, unregisterHotkey } = await import('../../src/main/services/hotkey.js');
 
@@ -143,10 +172,12 @@ test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s keeps a rej
 
 type HotkeyCallbacks = Parameters<typeof setupHotkeyService>[0];
 
-function dispatchProbe(callbacks: HotkeyCallbacks) {
+function dispatchProbe(callbacks: HotkeyCallbacks, startTime = 1000) {
   resetKeyState();
-  let now = 1000;
+  let now = startTime;
   const clock = spyOn(Date, 'now').mockImplementation(() => now);
+  const uptime = spyOn(os, 'uptime').mockImplementation(() => now / 1000);
+  let hookModifiers: Partial<Pick<KeyboardEvent, 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>> = {};
   const timers = new Map<number, { at: number; fire: () => void }>();
   let nextTimer = 0;
   const schedule = spyOn(globalThis, 'setTimeout').mockImplementation((fire, delay = 0) => {
@@ -157,8 +188,11 @@ function dispatchProbe(callbacks: HotkeyCallbacks) {
   const cancel = spyOn(globalThis, 'clearTimeout').mockImplementation(id => { timers.delete(Number(id)); });
   setupHotkeyService(callbacks);
   return {
-    down: (code: number) => listeners.forEach(listener => listener({ ...keyEvent(code), time: now })),
-    up: (code: number) => keyUpListeners.forEach(listener => listener({ ...keyEvent(code), time: now })),
+    setHookModifiers: (value: Partial<Pick<KeyboardEvent, 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>>) => {
+      hookModifiers = value;
+    },
+    down: (code: number, time = now >>> 0) => listeners.forEach(listener => listener({ ...keyEvent(code), ...hookModifiers, time })),
+    up: (code: number, time = now >>> 0) => keyUpListeners.forEach(listener => listener({ ...keyEvent(code), ...hookModifiers, time })),
     advance: (ms: number) => {
       const end = now + ms;
       for (const [id, timer] of timers) {
@@ -175,21 +209,23 @@ function dispatchProbe(callbacks: HotkeyCallbacks) {
       schedule.mockRestore();
       cancel.mockRestore();
       clock.mockRestore();
+      uptime.mockRestore();
       listeners.clear();
       keyUpListeners.clear();
       hotkeys = { hotkey: DEFAULT_SETTINGS.hotkey, longHotkey: DEFAULT_SETTINGS.longHotkey };
+      sampleModifiers = async () => ({ mask: 0, tick: Math.round(os.uptime() * 1000) + 1 });
     },
   };
 }
 
-function recordDispatches() {
+function recordDispatches(startTime?: number) {
   const events: Array<[string, number, number?]> = [];
   const probe = dispatchProbe({
     onHoldStart: (_trace, tick) => { events.push(['quick', Date.now(), tick]); return true; },
     onHoldEnd: () => { events.push(['release', Date.now()]); },
     onDoubleTap: (_trace, tick) => { events.push(['double', Date.now(), tick]); return true; },
     onLongShortcut: (_trace, tick) => { events.push(['long', Date.now(), tick]); return true; },
-  });
+  }, startTime);
   return { ...probe, events };
 }
 
@@ -308,11 +344,13 @@ test('reset and hook shutdown discard pending Quick callbacks', () => {
   }
 });
 
-test.each(['unlock-screen', 'resume'])('%s clears a missed modifier release in JavaScript', event => {
+test.each(['unlock-screen', 'resume'])('%s ignores stale libuiohook shift flags after a missed desktop release', async event => {
   const p = recordDispatches();
   try {
-    p.down(42); // Shift down, with no key-up before the session changes.
+    p.down(42); // Shift down before lock; release happens on another desktop.
+    p.setHookModifiers({ shiftKey: true }); // libuiohook's cache stays poisoned.
     powerMonitor.emit(event);
+    await flushMicrotasks();
     p.advance(1);
     p.down(29);
     p.down(3675);
@@ -321,6 +359,179 @@ test.each(['unlock-screen', 'resume'])('%s clears a missed modifier release in J
     p.up(29);
     expect(p.events).toEqual([['quick', 1015, 1001], ['release', 1015]]);
   } finally {
+    p.close();
+  }
+});
+
+test.each([1000, 2 ** 32 - 1])('a stale queued Shift keydown sharing recovery tick %i does not turn Quick into Long', async recoveryAt => {
+  const p = recordDispatches(recoveryAt);
+  try {
+    sampleModifiers = async () => ({ mask: 0, tick: recoveryAt + 1 });
+    powerMonitor.emit('unlock-screen');
+    p.down(42, recoveryAt >>> 0); // Arrives while resample is in flight, sharing the recovery tick.
+    await flushMicrotasks();
+    p.down(42, recoveryAt >>> 0); // Arrives after resample resolves, still sharing the recovery tick.
+    p.advance(1);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events.map(([action]) => action)).toEqual(['quick', 'release']);
+  } finally {
+    p.close();
+  }
+});
+
+test.each(['unlock-screen', 'resume'])('%s seeds Shift held across recovery and releases it cleanly', async event => {
+  const p = recordDispatches(1000);
+  try {
+    sampleModifiers = async () => ({ mask: MODIFIER_MASK.Shift, tick: 1001 });
+    p.down(42);
+    p.setHookModifiers({ shiftKey: true });
+    powerMonitor.emit(event);
+    await flushMicrotasks();
+
+    // While Shift is still physically held, Ctrl+Win triggers Long.
+    p.advance(1);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events.map(([action]) => action)).toEqual(['long']);
+    p.events.length = 0;
+
+    // Releasing Shift after recovery (with no post-recovery Shift keydown) clears it.
+    p.up(42);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events.map(([action]) => action)).toEqual(['quick', 'release']);
+  } finally {
+    p.close();
+  }
+});
+
+test('releasing a modifier held across recovery flushes pending Quick instead of letting Shift select Long', async () => {
+  const p = recordDispatches(1000);
+  try {
+    sampleModifiers = async () => ({ mask: MODIFIER_MASK.Ctrl, tick: 1001 });
+    powerMonitor.emit('resume');
+    await flushMicrotasks();
+    p.advance(1);
+    // Ctrl is still physically held across recovery; pressing Win starts pending Quick.
+    p.down(3675);
+    p.advance(5);
+    // Releasing Ctrl (with no post-recovery Ctrl keydown) must flush Quick and clear Ctrl.
+    p.up(29);
+    p.advance(2);
+    p.down(42); // Shift after Ctrl release must not turn Quick into Long.
+    p.up(42);
+    p.up(3675);
+    expect(p.events).toEqual([['quick', 1006, 1001], ['release', 1008]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('releasing a modifier held across recovery while resample is in flight is not re-stuck by the reply', async () => {
+  const p = recordDispatches(1000);
+  try {
+    let resolveSample!: (value: ModifierSample) => void;
+    sampleModifiers = () => new Promise<ModifierSample>(resolve => { resolveSample = resolve; });
+    powerMonitor.emit('unlock-screen');
+    p.advance(1);
+    // User releases Shift at tick 1001 after GetAsyncKeyState sampled at 1001, before the reply reaches Node.
+    p.up(42, 1001);
+    resolveSample({ mask: MODIFIER_MASK.Shift, tick: 1001 });
+    await flushMicrotasks();
+    p.down(29, 1001);
+    p.down(3675, 1001);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual([['quick', 1015, 1001], ['release', 1015]]);
+  } finally {
+    p.close();
+  }
+});
+
+test.each(['unlock-screen', 'resume'])('%s accepts a fresh F17 tap sharing the recovery tick', async event => {
+  const p = recordDispatches(1000);
+  try {
+    hotkeys.hotkey = { keycode: 100, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+    p.down(42);
+    p.setHookModifiers({ shiftKey: true });
+    powerMonitor.emit(event);
+    await flushMicrotasks();
+    p.down(100, 1000);
+    p.up(100, 1000);
+    expect(p.events).toEqual([['quick', 1000, 1000], ['release', 1000]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('a stale modifier key-up stamped before the resample tick does not prematurely flush pending Quick', async () => {
+  const p = recordDispatches(1000);
+  try {
+    sampleModifiers = async () => ({ mask: 0, tick: 1001 });
+    powerMonitor.emit('resume');
+    await flushMicrotasks();
+    p.advance(1);
+    p.down(29);
+    p.down(3675);
+    p.up(56, 1000); // Stale Alt key-up before resample tick 1001.
+    p.advance(9);
+    p.down(42);
+    p.up(42);
+    p.up(3675);
+    p.up(29);
+    p.advance(20);
+    expect(p.events).toEqual([['long', 1010, 1010]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('holding both Left and Right Shift keeps Shift active until both release', () => {
+  const p = recordDispatches(1000);
+  try {
+    p.down(42); // Left Shift
+    p.down(54); // Right Shift
+    p.up(42); // Release Left Shift; Right Shift is still down.
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    p.up(54);
+    expect(p.events.map(([action]) => action)).toEqual(['long']);
+  } finally {
+    p.close();
+  }
+});
+
+test('shortcut capture ignores stale libuiohook shift flags and stale recovery-tick modifiers', async () => {
+  const p = recordDispatches(1000);
+  try {
+    sampleModifiers = async () => ({ mask: 0, tick: 1001 });
+    p.setHookModifiers({ shiftKey: true });
+    powerMonitor.emit('resume');
+    await flushMicrotasks();
+    p.advance(1);
+    const capture = startHotkeyCapture();
+    p.down(29);
+    p.down(3675, 1000); // Stale Win keydown sharing recovery tick must not complete Ctrl+Win.
+    p.down(100);
+    await expect(capture).resolves.toMatchObject({
+      hotkey: { keycode: 100, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false },
+    });
+  } finally {
+    cancelHotkeyCapture();
     p.close();
   }
 });

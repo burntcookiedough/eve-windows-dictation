@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import type { ChildProcessByStdio } from 'child_process';
 import { existsSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -58,11 +58,28 @@ const MAX_REPLY_LENGTH = 4096;
 const MAX_STDERR_LENGTH = 4096;
 const log = createLogger('PasteHelper');
 
-type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'paste' | 'commit' | 'discard';
+export const MODIFIER_MASK = {
+  Ctrl: 1 << 0,
+  CtrlRight: 1 << 1,
+  Alt: 1 << 2,
+  AltRight: 1 << 3,
+  Shift: 1 << 4,
+  ShiftRight: 1 << 5,
+  Meta: 1 << 6,
+  MetaRight: 1 << 7,
+} as const;
+
+export interface PhysicalModifierState {
+  mask: number;
+  tick: number;
+}
+
+type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'modifiers' | 'paste' | 'commit' | 'discard';
 // Requests that only read state. A late reply to one changes nothing.
-const readOnlyRequests: readonly string[] = ['foreground', 'current', 'sequence', 'formats'];
+const readOnlyRequests: readonly string[] = ['foreground', 'current', 'sequence', 'formats', 'modifiers'];
 type HelperChannel = 'paste' | 'snapshot';
 type NativePasteAbortCode = typeof PasteAbortCode[keyof typeof PasteAbortCode];
+type RequestResult = number | PhysicalModifierState | null;
 
 export type AuthorizePaste = (dispatch: (onHandoff?: () => void) => void | Promise<void>) => Promise<void>;
 export type ForegroundSnapshot = { handle: number } | { reason: ForegroundSnapshotFailure };
@@ -79,6 +96,20 @@ function isKeydownTick(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
+function isModifierMask(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xff;
+}
+
+function isTickCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPhysicalModifierState(value: unknown): value is PhysicalModifierState {
+  if (!value || typeof value !== 'object') return false;
+  const { mask, tick } = value as Record<string, unknown>;
+  return isModifierMask(mask) && isTickCount(tick);
+}
+
 class ForegroundRejectedError extends Error {
   constructor(readonly reason: ForegroundRejection) {
     super('Foreground capture rejected');
@@ -93,7 +124,7 @@ interface PendingRequest {
   abandoned?: boolean;
   perfTraceId?: string;
   authorize?: AuthorizePaste;
-  resolve: (handle: number | null) => void;
+  resolve: (value: RequestResult) => void;
   reject: (error: Error) => void;
 }
 
@@ -375,6 +406,53 @@ export class PersistentPasteHelper {
     return this.request('paste', 'formats', timeoutMs);
   }
 
+  /**
+   * Samples physical modifier keys via GetAsyncKeyState after advancing past
+   * the current GetTickCount64 tick. Uses a ready persistent helper when one
+   * is running, and otherwise runs a one-shot helper without changing readiness.
+   */
+  async modifierState(): Promise<PhysicalModifierState | null> {
+    if (process.platform !== 'win32' || this.stopped) return null;
+    const channel: HelperChannel | null = this.connections.paste?.ready
+      ? 'paste'
+      : this.connections.snapshot?.ready
+        ? 'snapshot'
+        : null;
+    if (channel) {
+      try {
+        const result = await this.request(channel, 'modifiers', SEQUENCE_TIMEOUT_MS);
+        if (isPhysicalModifierState(result)) return result;
+      } catch {
+        if (this.stopped) return null;
+      }
+    }
+    return this.oneShotModifierState();
+  }
+
+  private oneShotModifierState(): Promise<PhysicalModifierState | null> {
+    return new Promise(resolve => {
+      execFile(resolvePasteHelperPath(), ['modifiers'], {
+        windowsHide: true,
+        timeout: SEQUENCE_TIMEOUT_MS,
+      }, (error, stdout) => {
+        if (error) {
+          resolve(null);
+          return;
+        }
+        try {
+          const parsed: unknown = JSON.parse(stdout.trim());
+          if (isPhysicalModifierState(parsed)) {
+            resolve(parsed);
+            return;
+          }
+        } catch {
+          // Ignore malformed one-shot output and keep cleared modifier state.
+        }
+        resolve(null);
+      });
+    });
+  }
+
   async paste(
     targetWindowHandle: number,
     clipboardSequence: number,
@@ -416,10 +494,22 @@ export class PersistentPasteHelper {
 
   private request(
     channel: HelperChannel,
+    type: 'modifiers',
+    timeoutMs: number,
+    fields?: PasteRequest
+  ): Promise<PhysicalModifierState | null>;
+  private request(
+    channel: HelperChannel,
     type: 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'paste',
     timeoutMs: number,
     fields?: PasteRequest
-  ): Promise<number | null> {
+  ): Promise<number | null>;
+  private request(
+    channel: HelperChannel,
+    type: 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'modifiers' | 'paste',
+    timeoutMs: number,
+    fields?: PasteRequest
+  ): Promise<RequestResult> {
     if (this.stopped) {
       return Promise.reject(new PasteHelperUnavailableError('Paste helper shut down', false));
     }
@@ -469,7 +559,11 @@ export class PersistentPasteHelper {
     clearTimeout(pending.timeout);
     pending.timeout = setTimeout(() => this.expireAfterDrain(connection, id), STALE_REPLY_LIMIT_MS);
     pending.reject(new PasteHelperUnavailableError(
-      pending.type === 'foreground' || pending.type === 'current' ? 'Foreground snapshot expired' : 'Clipboard read timed out', false, true));
+      pending.type === 'foreground' || pending.type === 'current'
+        ? 'Foreground snapshot expired'
+        : pending.type === 'modifiers'
+          ? 'Modifier state read timed out'
+          : 'Clipboard read timed out', false, true));
     if (connection.channel === 'snapshot') this.releaseSnapshot();
   }
 
@@ -548,7 +642,7 @@ export class PersistentPasteHelper {
       return false;
     }
     if (!response || typeof response !== 'object') return false;
-    const { id, type, handle, sequence, formats, code, error, reason } = response as Record<string, unknown>;
+    const { id, type, handle, sequence, formats, mask, tick, code, error, reason } = response as Record<string, unknown>;
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return false;
     const pending = connection.requests.get(id);
     if (!pending) return false;
@@ -576,7 +670,7 @@ export class PersistentPasteHelper {
       return true;
     }
 
-    let result: number | null = null;
+    let result: RequestResult = null;
     let failure: Error | null = null;
     switch (pending.type) {
       case 'ready':
@@ -610,6 +704,10 @@ export class PersistentPasteHelper {
         // The helper reports -1 when Windows could not count the formats.
         if (type !== 'formats' || typeof formats !== 'number' || !Number.isSafeInteger(formats) || formats < -1) return false;
         result = formats < 0 ? null : formats;
+        break;
+      case 'modifiers':
+        if (type !== 'modifiers' || !isModifierMask(mask) || !isTickCount(tick)) return false;
+        result = { mask, tick };
         break;
       case 'commit':
         if (type === 'failed' && typeof error === 'string') failure = new Error(error);

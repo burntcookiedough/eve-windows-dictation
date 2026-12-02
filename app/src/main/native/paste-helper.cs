@@ -93,6 +93,8 @@ public class NativePaste {
   public static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returnLength);
   [DllImport("kernel32.dll")]
   public static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")]
+  public static extern ulong GetTickCount64();
 
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -102,11 +104,26 @@ public class NativePaste {
   public const ushort VK_V = 0x56;
   private const int VK_LWIN = 0x5B;
   private const int VK_RWIN = 0x5C;
+  private const int VK_LSHIFT = 0xA0;
+  private const int VK_RSHIFT = 0xA1;
+  private const int VK_LCONTROL = 0xA2;
+  private const int VK_RCONTROL = 0xA3;
+  private const int VK_LMENU = 0xA4;
+  private const int VK_RMENU = 0xA5;
+  public const int MOD_CTRL_L = 1 << 0;
+  public const int MOD_CTRL_R = 1 << 1;
+  public const int MOD_ALT_L = 1 << 2;
+  public const int MOD_ALT_R = 1 << 3;
+  public const int MOD_SHIFT_L = 1 << 4;
+  public const int MOD_SHIFT_R = 1 << 5;
+  public const int MOD_META_L = 1 << 6;
+  public const int MOD_META_R = 1 << 7;
   public const int SW_RESTORE = 9;
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
   private const int MODIFIER_WAIT_MS = 600;
   private const int MODIFIER_POLL_MS = 25;
+  private const int MODIFIER_TICK_WAIT_MS = 50;
   private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
   private const uint TOKEN_QUERY = 0x0008;
   private const int TOKEN_INTEGRITY_LEVEL = 25;
@@ -161,6 +178,31 @@ public class NativePaste {
     SetLastError(0);
     int count = CountClipboardFormats();
     return count == 0 && LastWin32Error() != 0 ? -1 : count;
+  }
+
+  // Samples the physical modifier keys after advancing past the current
+  // GetTickCount64 tick so events queued at or before recovery stay strictly
+  // older than the returned tick.
+  public static void SampleModifiers(out int mask, out ulong tick) {
+    ulong start = GetTickCount64();
+    Stopwatch waited = Stopwatch.StartNew();
+    while (GetTickCount64() == start && waited.ElapsedMilliseconds < MODIFIER_TICK_WAIT_MS) {
+      Thread.Sleep(1);
+    }
+    tick = GetTickCount64();
+    int state = 0;
+    if (GetAsyncKeyState(VK_LCONTROL) < 0) state |= MOD_CTRL_L;
+    if (GetAsyncKeyState(VK_RCONTROL) < 0) state |= MOD_CTRL_R;
+    if ((state & (MOD_CTRL_L | MOD_CTRL_R)) == 0 && GetAsyncKeyState(VK_CONTROL) < 0) state |= MOD_CTRL_L;
+    if (GetAsyncKeyState(VK_LMENU) < 0) state |= MOD_ALT_L;
+    if (GetAsyncKeyState(VK_RMENU) < 0) state |= MOD_ALT_R;
+    if ((state & (MOD_ALT_L | MOD_ALT_R)) == 0 && GetAsyncKeyState(VK_MENU) < 0) state |= MOD_ALT_L;
+    if (GetAsyncKeyState(VK_LSHIFT) < 0) state |= MOD_SHIFT_L;
+    if (GetAsyncKeyState(VK_RSHIFT) < 0) state |= MOD_SHIFT_R;
+    if ((state & (MOD_SHIFT_L | MOD_SHIFT_R)) == 0 && GetAsyncKeyState(VK_SHIFT) < 0) state |= MOD_SHIFT_L;
+    if (GetAsyncKeyState(VK_LWIN) < 0) state |= MOD_META_L;
+    if (GetAsyncKeyState(VK_RWIN) < 0) state |= MOD_META_R;
+    mask = state;
   }
 
   // Bring the keydown window back only soon after the final, and only while
@@ -491,6 +533,8 @@ public static class PasteHelperProgram {
           return RunSnapshotLoop();
         case "send-input":
           return RunSendInput(args);
+        case "modifiers":
+          return RunModifiers();
         default:
           Console.Error.WriteLine("Unknown paste helper mode.");
           return 1;
@@ -513,6 +557,18 @@ public static class PasteHelperProgram {
     long stopForegroundHandle = long.Parse(args[5], CultureInfo.InvariantCulture);
     if (targetWindowHandle <= 0) throw new ArgumentException("Invalid paste target window handle.");
     return NativePaste.Paste(targetWindowHandle, clipboardSequence, deadlineUnixMs, activationDeadlineUnixMs, stopForegroundHandle);
+  }
+
+  private static int RunModifiers() {
+    int mask;
+    ulong tick;
+    NativePaste.SampleModifiers(out mask, out tick);
+    JavaScriptSerializer serializer = new JavaScriptSerializer();
+    Dictionary<string, object> reply = new Dictionary<string, object>();
+    reply["mask"] = mask;
+    reply["tick"] = tick;
+    Console.WriteLine(serializer.Serialize(reply));
+    return 0;
   }
 
   private static int RunPasteLoop() {
@@ -552,6 +608,14 @@ public static class PasteHelperProgram {
         case "formats":
           reply["formats"] = NativePaste.CountFormats();
           break;
+        case "modifiers": {
+          int mask;
+          ulong tick;
+          NativePaste.SampleModifiers(out mask, out tick);
+          reply["mask"] = mask;
+          reply["tick"] = tick;
+          break;
+        }
         case "paste": {
           long target = GetLong(request, "targetWindowHandle");
           if (target <= 0) throw new ArgumentException("Invalid paste target window handle.");
@@ -605,6 +669,14 @@ public static class PasteHelperProgram {
       case "current":
         reply["handle"] = ForegroundTracker.Current();
         break;
+      case "modifiers": {
+        int mask;
+        ulong tick;
+        NativePaste.SampleModifiers(out mask, out tick);
+        reply["mask"] = mask;
+        reply["tick"] = tick;
+        break;
+      }
       case "foreground": {
         long deadlineUnixMs = GetLong(request, "deadlineUnixMs");
         long remaining = deadlineUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildPasteHelper, CSC_COMPILE_FLAGS, PASTE_HELPER_SOURCE } from '../scripts/paste-helper-build.js';
-import { PasteAbortCode } from '../src/main/services/paste-helper.js';
+import { MODIFIER_MASK, PasteAbortCode } from '../src/main/services/paste-helper.js';
 
 // Simulated Win32 state. No clipboard, process or keystroke reaches Windows.
 const NATIVE_STATE = `
@@ -30,7 +30,9 @@ const NATIVE_STATE = `
   public static bool TargetReadable = true;
   public static bool OwnReadable = true;
   public static int TargetIntegrity = 0x2000;
-  public static int OwnIntegrity = 0x2000;`;
+  public static int OwnIntegrity = 0x2000;
+  public static ulong TickNow = 1000;
+  public static ulong TickStep = 16;`;
 
 // Win32 imports replaced by the state above. GetTokenInformation writes a
 // TOKEN_MANDATORY_LABEL whose SID (S-1-16-RID) follows it in the same buffer.
@@ -62,6 +64,7 @@ const NATIVE_API: Record<string, string> = {
     Marshal.WriteInt32(info, 24, token.ToInt64() == TargetProcess ? TargetIntegrity : OwnIntegrity);
     return true;`,
   CloseHandle: 'return true;',
+  GetTickCount64: 'ulong current = TickNow; TickNow += TickStep; return current;',
 };
 
 const TEST_RUNNER_CS = `
@@ -91,6 +94,13 @@ public static class NativePasteTestRunner {
     }
     if (op == "formats") {
       Console.WriteLine(NativePaste.CountFormats().ToString(CultureInfo.InvariantCulture));
+      return 0;
+    }
+    if (op == "modifiers") {
+      int mask;
+      ulong tick;
+      NativePaste.SampleModifiers(out mask, out tick);
+      Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0} {1}", mask, tick));
       return 0;
     }
     if (op == "meta") {
@@ -128,6 +138,8 @@ public static class NativePasteTestRunner {
     if (spec.TryGetValue("ownReadable", out v)) NativePaste.OwnReadable = Convert.ToBoolean(v);
     if (spec.TryGetValue("targetIntegrity", out v)) NativePaste.TargetIntegrity = Convert.ToInt32(v, CultureInfo.InvariantCulture);
     if (spec.TryGetValue("ownIntegrity", out v)) NativePaste.OwnIntegrity = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("tickNow", out v)) NativePaste.TickNow = Convert.ToUInt64(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("tickStep", out v)) NativePaste.TickStep = Convert.ToUInt64(v, CultureInfo.InvariantCulture);
   }
 }
 `;
@@ -606,4 +618,43 @@ test.skipIf(process.platform !== 'win32')('the persistent helper reports a faile
   expect(result.stdout.toString().trim().split(/\r?\n/).map(line => JSON.parse(line))).toEqual([
     { id: 2, type: 'formats', formats: -1 },
   ]);
+});
+
+test.skipIf(process.platform !== 'win32').each([
+  ['none down', 0, 0, 0],
+  ['left Ctrl down', 0xA2, -32768, MODIFIER_MASK.Ctrl],
+  ['right Ctrl down', 0xA3, -32768, MODIFIER_MASK.CtrlRight],
+  ['generic Ctrl fallback', 0x11, -32768, MODIFIER_MASK.Ctrl],
+  ['left Alt down', 0xA4, -32768, MODIFIER_MASK.Alt],
+  ['right Alt down', 0xA5, -32768, MODIFIER_MASK.AltRight],
+  ['left Shift down', 0xA0, -32768, MODIFIER_MASK.Shift],
+  ['right Shift down', 0xA1, -32768, MODIFIER_MASK.ShiftRight],
+  ['left Win down', 0x5B, -32768, MODIFIER_MASK.Meta],
+  ['right Win down', 0x5C, -32768, MODIFIER_MASK.MetaRight],
+  ['Shift recently pressed but now up', 0xA0, 1, 0],
+] as const)('native modifier sample advances past the start tick and reports %s', (_case, modifierKey, modifierState, expectedMask) => {
+  const [mask, tick] = runNativeProbe({ op: 'modifiers', modifierKey, modifierState, tickNow: 1000, tickStep: 16 }).map(Number);
+  expect(mask).toBe(expectedMask);
+  expect(tick).toBeGreaterThan(1000);
+});
+
+test.skipIf(process.platform !== 'win32')('shipped paste-helper.exe answers modifiers in persistent and one-shot modes', () => {
+  for (const mode of ['paste', 'snapshot'] as const) {
+    const result = Bun.spawnSync([shippedExe, mode], {
+      stdin: Buffer.from('{"id":1,"type":"ready"}\n{"id":2,"type":"modifiers"}\n'),
+      windowsHide: true,
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const replies = result.stdout.toString().trim().split(/\r?\n/).map(line => JSON.parse(line));
+    expect(replies[0]).toEqual({ id: 1, type: 'ready' });
+    expect(replies[1]).toEqual({ id: 2, type: 'modifiers', mask: replies[1].mask, tick: replies[1].tick });
+    expect(Number.isInteger(replies[1].mask) && replies[1].mask >= 0 && replies[1].mask <= 0xff).toBe(true);
+    expect(Number.isSafeInteger(replies[1].tick) && replies[1].tick > 0).toBe(true);
+  }
+  const oneShot = Bun.spawnSync([shippedExe, 'modifiers'], { windowsHide: true });
+  expect(oneShot.exitCode, oneShot.stderr.toString()).toBe(0);
+  const reply = JSON.parse(oneShot.stdout.toString().trim());
+  expect(Object.keys(reply).sort()).toEqual(['mask', 'tick']);
+  expect(Number.isInteger(reply.mask) && reply.mask >= 0 && reply.mask <= 0xff).toBe(true);
+  expect(Number.isSafeInteger(reply.tick) && reply.tick > 0).toBe(true);
 });

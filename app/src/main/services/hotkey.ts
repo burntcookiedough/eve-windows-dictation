@@ -1,15 +1,12 @@
-import { uIOhook } from 'uiohook-napi';
+import { uIOhook, UiohookKey } from 'uiohook-napi';
 import type { UiohookKeyboardEvent } from 'uiohook-napi';
 import { app, powerMonitor } from 'electron';
+import { uptime } from 'node:os';
 import type { Hotkey } from '../../shared/types.js';
 import { getSetting } from './settings.js';
 import {
   formatHotkey,
-  isAltKeycode,
-  isCtrlKeycode,
-  isMetaKeycode,
   isModifierKey,
-  isShiftKeycode,
 } from './keycodes.js';
 import {
   captureModifierChord,
@@ -20,6 +17,7 @@ import {
 } from './hotkey-gesture.js';
 import type { KeyEventSnapshot, ModifierState } from './hotkey-gesture.js';
 import { createLogger } from '../lib/logger.js';
+import { MODIFIER_MASK, pasteHelper, type PhysicalModifierState } from './paste-helper.js';
 import { isPerfTraceEnabled } from './perf-trace.js';
 
 const log = createLogger('Hotkey');
@@ -37,12 +35,24 @@ interface HotkeyCallbacks {
   onLongShortcut: (hotkeyAt: number | undefined, keydownTick: number) => boolean;
 }
 
+const MODIFIER_KEY_MASKS: ReadonlyArray<readonly [keycode: number, bit: number]> = [
+  [UiohookKey.Ctrl, MODIFIER_MASK.Ctrl],
+  [UiohookKey.CtrlRight, MODIFIER_MASK.CtrlRight],
+  [UiohookKey.Alt, MODIFIER_MASK.Alt],
+  [UiohookKey.AltRight, MODIFIER_MASK.AltRight],
+  [UiohookKey.Shift, MODIFIER_MASK.Shift],
+  [UiohookKey.ShiftRight, MODIFIER_MASK.ShiftRight],
+  [UiohookKey.Meta, MODIFIER_MASK.Meta],
+  [UiohookKey.MetaRight, MODIFIER_MASK.MetaRight],
+];
+
 let callbacks: HotkeyCallbacks | null = null;
 let isStarted = false;
-let heldCtrl = false;
-let heldAlt = false;
-let heldShift = false;
-let heldMeta = false;
+const heldModifierKeys = new Set<number>();
+let recoveryGeneration = 0;
+let recoveryTick: number | null = null;
+let resampleTick: number | null = null;
+const modifierChangesSinceRecovery = new Map<number, { isDown: boolean; tick: number }>();
 const quickRecognizer = new HotkeyGestureRecognizer();
 const longRecognizer = new HotkeyGestureRecognizer();
 let pendingQuick: { timer: ReturnType<typeof setTimeout>; dispatch: () => void } | null = null;
@@ -68,34 +78,26 @@ function getCurrentLongHotkey(): Hotkey {
 }
 
 function updateHeldModifiers(e: UiohookKeyboardEvent, isDown: boolean): void {
-  if (isCtrlKeycode(e.keycode)) heldCtrl = isDown;
-  if (isAltKeycode(e.keycode)) heldAlt = isDown;
-  if (isShiftKeycode(e.keycode)) heldShift = isDown;
-  if (isMetaKeycode(e.keycode)) heldMeta = isDown;
+  if (!isModifierKey(e.keycode)) return;
+  if (isDown) heldModifierKeys.add(e.keycode);
+  else heldModifierKeys.delete(e.keycode);
 }
 
-function currentModifiers(e: UiohookKeyboardEvent): ModifierState {
-  return {
-    ctrl: heldCtrl || e.ctrlKey,
-    alt: heldAlt || e.altKey,
-    shift: heldShift || e.shiftKey,
-    meta: heldMeta || e.metaKey,
-  };
-}
-
+// Track modifier state in Eve rather than reading libuiohook's e.*Key flags,
+// because libuiohook keeps stale flags after a modifier releases on another desktop.
 function heldModifiers(): ModifierState {
   return {
-    ctrl: heldCtrl,
-    alt: heldAlt,
-    shift: heldShift,
-    meta: heldMeta,
+    ctrl: heldModifierKeys.has(UiohookKey.Ctrl) || heldModifierKeys.has(UiohookKey.CtrlRight),
+    alt: heldModifierKeys.has(UiohookKey.Alt) || heldModifierKeys.has(UiohookKey.AltRight),
+    shift: heldModifierKeys.has(UiohookKey.Shift) || heldModifierKeys.has(UiohookKey.ShiftRight),
+    meta: heldModifierKeys.has(UiohookKey.Meta) || heldModifierKeys.has(UiohookKey.MetaRight),
   };
 }
 
 function eventSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
   return {
     keycode: e.keycode,
-    modifiers: currentModifiers(e),
+    modifiers: heldModifiers(),
     nowMs: Date.now(),
   };
 }
@@ -108,11 +110,73 @@ function keyUpSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
   };
 }
 
+function currentTick(): number {
+  return Math.round(uptime() * 1000);
+}
+
+function recoverEventTick(eventTick: number | undefined, now = currentTick()): number | null {
+  if (typeof eventTick !== 'number' || !Number.isFinite(eventTick)) return null;
+  // KBDLLHOOKSTRUCT.time is a 32-bit GetTickCount value. Signed 32-bit delta
+  // recovers the 64-bit tick across 49.7-day wraparound and small clock skew.
+  const delta = ((eventTick >>> 0) - (now >>> 0)) | 0;
+  return now + delta;
+}
+
+function isStaleKeyDown(e: UiohookKeyboardEvent, eventTick = recoverEventTick(e.time)): boolean {
+  if (recoveryTick === null || eventTick === null) return false;
+  if (eventTick < recoveryTick) return true;
+  if (!isModifierKey(e.keycode)) return false;
+  const minModifierTick = resampleTick ?? (recoveryTick + 1);
+  return eventTick < minModifierTick;
+}
+
+function isStaleKeyUp(e: UiohookKeyboardEvent, eventTick = recoverEventTick(e.time)): boolean {
+  if (recoveryTick === null || eventTick === null) return false;
+  if (eventTick < recoveryTick) return true;
+  if (!isModifierKey(e.keycode)) return false;
+  return resampleTick !== null && eventTick < resampleTick;
+}
+
+function recordRecoveryModifierChange(keycode: number, isDown: boolean, eventTick: number | null): void {
+  if (recoveryTick === null || resampleTick !== null || eventTick === null || !isModifierKey(keycode)) return;
+  const previous = modifierChangesSinceRecovery.get(keycode);
+  if (!previous || eventTick >= previous.tick) {
+    modifierChangesSinceRecovery.set(keycode, { isDown, tick: eventTick });
+  }
+}
+
+function clearRecoveryState(): void {
+  recoveryGeneration += 1;
+  recoveryTick = null;
+  resampleTick = null;
+  modifierChangesSinceRecovery.clear();
+}
+
+function applyResampledModifiers(sample: PhysicalModifierState): void {
+  resampleTick = recoveryTick === null ? sample.tick : Math.max(sample.tick, recoveryTick + 1);
+  for (const [keycode, bit] of MODIFIER_KEY_MASKS) {
+    const change = modifierChangesSinceRecovery.get(keycode);
+    if (change && change.tick >= sample.tick) {
+      if (change.isDown) heldModifierKeys.add(keycode);
+      else heldModifierKeys.delete(keycode);
+    } else if ((sample.mask & bit) !== 0) {
+      heldModifierKeys.add(keycode);
+    } else {
+      heldModifierKeys.delete(keycode);
+    }
+  }
+  modifierChangesSinceRecovery.clear();
+}
+
 export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   callbacks = hotkeyCallbacks;
+  clearRecoveryState();
 
   uIOhook.on('keydown', (e) => {
     if (!isStarted) return;
+    const eventTick = recoverEventTick(e.time);
+    if (isStaleKeyDown(e, eventTick)) return;
+    recordRecoveryModifierChange(e.keycode, true, eventTick);
     const hotkeyAt = isPerfTraceEnabled() ? performance.now() : undefined;
     const keydownTick = e.time;
     updateHeldModifiers(e, true);
@@ -158,6 +222,9 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
 
   uIOhook.on('keyup', (e) => {
     if (!isStarted) return;
+    const eventTick = recoverEventTick(e.time);
+    if (isStaleKeyUp(e, eventTick)) return;
+    recordRecoveryModifierChange(e.keycode, false, eventTick);
     updateHeldModifiers(e, false);
     const snapshot = keyUpSnapshot(e);
     dispatchPendingQuick();
@@ -177,8 +244,8 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
 
   powerMonitor.on('lock-screen', resetSessionKeyState);
   powerMonitor.on('suspend', resetSessionKeyState);
-  powerMonitor.on('unlock-screen', resetSessionKeyState);
-  powerMonitor.on('resume', resetSessionKeyState);
+  powerMonitor.on('unlock-screen', recoverSessionKeyState);
+  powerMonitor.on('resume', recoverSessionKeyState);
 
   // Clean up on app quit
   app.on('will-quit', () => {
@@ -187,16 +254,39 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
 }
 
 function resetSessionKeyState(): void {
+  clearRecoveryState();
   const endHold = !pendingQuick && quickRecognizer.isHolding;
   resetKeyState({ keepRejectedPresses: true });
   if (endHold) callbacks?.onHoldEnd();
 }
 
+function recoverSessionKeyState(): void {
+  resetSessionKeyState();
+  const generation = recoveryGeneration;
+  recoveryTick = currentTick();
+  // Resample physical modifier state without restarting the hook, avoiding
+  // stop/start callback races while seeding modifiers held across recovery.
+  void pasteHelper.modifierState().then(sample => {
+    if (!isStarted || generation !== recoveryGeneration) return;
+    if (sample) {
+      applyResampledModifiers(sample);
+    } else {
+      if (recoveryTick !== null) resampleTick = recoveryTick + 1;
+      modifierChangesSinceRecovery.clear();
+    }
+  }).catch(() => {
+    if (!isStarted || generation !== recoveryGeneration) return;
+    if (recoveryTick !== null) resampleTick = recoveryTick + 1;
+    modifierChangesSinceRecovery.clear();
+  });
+}
+
 export function unregisterHotkey(): void {
   powerMonitor.off('lock-screen', resetSessionKeyState);
   powerMonitor.off('suspend', resetSessionKeyState);
-  powerMonitor.off('unlock-screen', resetSessionKeyState);
-  powerMonitor.off('resume', resetSessionKeyState);
+  powerMonitor.off('unlock-screen', recoverSessionKeyState);
+  powerMonitor.off('resume', recoverSessionKeyState);
+  clearRecoveryState();
   resetKeyState();
   if (isStarted) {
     isStarted = false;
@@ -218,10 +308,7 @@ export function resetKeyState(options: { keepRejectedPresses?: boolean } = {}): 
     quickRecognizer.reset();
     longRecognizer.reset();
   }
-  heldCtrl = false;
-  heldAlt = false;
-  heldShift = false;
-  heldMeta = false;
+  heldModifierKeys.clear();
 }
 
 // --- Hotkey Capture ---
@@ -253,8 +340,8 @@ export function startHotkeyCapture(): Promise<HotkeyCaptureResult> {
     };
 
     capture.listener = (e: UiohookKeyboardEvent) => {
-      // A key event already queued for an older request must not affect a newer one.
-      if (activeCapture !== capture) {
+      // A key event already queued for an older request or before recovery must not resolve this one.
+      if (activeCapture !== capture || isStaleKeyDown(e)) {
         return;
       }
 
@@ -268,12 +355,15 @@ export function startHotkeyCapture(): Promise<HotkeyCaptureResult> {
         return;
       }
 
+      const modifiers = isStarted
+        ? heldModifiers()
+        : { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
       const hotkey: Hotkey = {
         keycode: e.keycode,
-        ctrlKey: e.ctrlKey,
-        altKey: e.altKey,
-        shiftKey: e.shiftKey,
-        metaKey: e.metaKey,
+        ctrlKey: modifiers.ctrl,
+        altKey: modifiers.alt,
+        shiftKey: modifiers.shift,
+        metaKey: modifiers.meta,
       };
 
       resolveCapturedHotkey(capture, hotkey);

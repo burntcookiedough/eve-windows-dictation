@@ -2576,6 +2576,38 @@ describe('persistent paste helper', () => {
     expect(snapshot.kill).not.toHaveBeenCalled();
   });
 
+  test('modifierState reads from a ready persistent helper, falls back to one-shot when off, and returns null when stopped', async () => {
+    try {
+      const paste = nextHelper((request, helper) => {
+        if (request.type === 'ready') helper.reply(request, 'ready');
+        else if (request.type === 'modifiers') helper.reply(request, 'modifiers', { mask: 16, tick: 4200 });
+      });
+      nextHelper();
+      await pasteHelper.warmUp();
+      execFile.mockClear();
+      expect(await pasteHelper.modifierState()).toEqual({ mask: 16, tick: 4200 });
+      expect(types(paste)).toEqual(['ready', 'modifiers']);
+      expect(execFile).not.toHaveBeenCalled();
+
+      pasteHelper.setAutoPaste(false);
+      pasteHelper.cancelPaste();
+      execFile.mockImplementationOnce((_cmd, args, _opts, cb) => {
+        expect(args).toEqual(['modifiers']);
+        if (typeof cb === 'function') cb(null, '{"mask":1,"tick":4300}\n');
+        return { kill: mock(() => {}) };
+      });
+      expect(await pasteHelper.modifierState()).toEqual({ mask: 1, tick: 4300 });
+      expect(pasteHelper.readiness()).toBe('off');
+
+      pasteHelper.shutdown();
+      execFile.mockClear();
+      expect(await pasteHelper.modifierState()).toBeNull();
+      expect(execFile).not.toHaveBeenCalled();
+    } finally {
+      pasteHelper.setAutoPaste(true);
+    }
+  });
+
   test('a copy replaced while its second sequence read waits is not reported as copied', async () => {
     sequenceRead.mockRestore();
     let reads = 0;
