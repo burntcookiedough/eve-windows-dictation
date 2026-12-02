@@ -185,17 +185,26 @@ _SHORT_WINDOW_BUCKET_FRAMES = 500
 _SHORT_WINDOW_MIN_FRAMES = 1000
 _SHORT_WINDOW_MIN_PAD_FRAMES = 100
 _SHORT_WINDOW_MAX_FRAMES = 3000
-# CPU checkpoints measured on the min-padded short path without repetition loops.
+# CPU checkpoints validated on the min-padded short path with compression-ratio fallback.
 _SHORT_CPU_WINDOW_MODELS = frozenset({
     "small",
     "small.en",
-    "base",
-    "base.en",
     "systran/faster-whisper-small",
     "systran/faster-whisper-small.en",
-    "systran/faster-whisper-base",
-    "systran/faster-whisper-base.en",
 })
+
+
+def _segment_exceeds_compression_ratio(
+    segment: object,
+    threshold: float,
+    compute_ratio: Callable[[str], float],
+) -> bool:
+    reported = getattr(segment, "compression_ratio", None)
+    if reported is not None and float(reported) > threshold:
+        return True
+    text = getattr(segment, "text", "")
+    stripped = text.strip() if isinstance(text, str) else ""
+    return bool(stripped) and compute_ratio(stripped) > threshold
 
 
 def _is_short_window_model(model_name: str) -> bool:
@@ -492,6 +501,7 @@ class WhisperSession:
         from faster_whisper.transcribe import (
             Tokenizer,
             TranscriptionOptions,
+            get_compression_ratio,
             get_suppressed_tokens,
             restore_speech_timestamps,
         )
@@ -566,18 +576,30 @@ class WhisperSession:
             hallucination_silence_threshold=None,
             hotwords=hotwords,
         )
-        segments = self._model.generate_segments(
-            features,
-            tokenizer,
-            tx_options,
-            False,
-            encoder_output=encoder_output,
-        )
-        if speech_chunks:
-            segments = restore_speech_timestamps(
-                segments, speech_chunks, int(feature_extractor.sampling_rate)
+        short_segments = list(
+            self._model.generate_segments(
+                features,
+                tokenizer,
+                tx_options,
+                False,
+                encoder_output=encoder_output,
             )
-        return segments
+        )
+        threshold = tx_options.compression_ratio_threshold
+        if threshold is not None and any(
+            _segment_exceeds_compression_ratio(seg, threshold, get_compression_ratio)
+            for seg in short_segments
+        ):
+            logger.debug(
+                "Short CPU window exceeded compression_ratio_threshold (%.2f); falling back to 30 s decode.",
+                threshold,
+            )
+            return None
+        if speech_chunks:
+            return restore_speech_timestamps(
+                short_segments, speech_chunks, int(feature_extractor.sampling_rate)
+            )
+        return short_segments
 
     def transcribe(
         self,

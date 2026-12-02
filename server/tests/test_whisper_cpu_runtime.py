@@ -90,13 +90,13 @@ def test_short_window_target_frames_rounds_up_with_min_tail_padding(
     [
         ("small", True),
         ("small.en", True),
-        ("base", True),
-        ("base.en", True),
         ("Small", True),
         ("Systran/faster-whisper-small", True),
         ("Systran/faster-whisper-small.en", True),
-        ("Systran/faster-whisper-base", True),
-        ("Systran/faster-whisper-base.en", True),
+        ("base", False),
+        ("base.en", False),
+        ("Systran/faster-whisper-base", False),
+        ("Systran/faster-whisper-base.en", False),
         ("large-v3-turbo", False),
         ("mobiuslabsgmbh/faster-whisper-large-v3-turbo", False),
         ("medium", False),
@@ -375,7 +375,12 @@ def test_short_cpu_window_uses_short_path_when_vad_trims_long_audio_below_limit(
 
 @pytest.mark.parametrize(
     "model_name",
-    ["small", "small.en", "base", "base.en", "Systran/faster-whisper-small"],
+    [
+        "small",
+        "small.en",
+        "Systran/faster-whisper-small",
+        "Systran/faster-whisper-small.en",
+    ],
 )
 def test_short_cpu_window_runs_for_every_allowlisted_model(
     tmp_path: Path,
@@ -396,6 +401,98 @@ def test_short_cpu_window_runs_for_every_allowlisted_model(
     assert recorded["feature_calls"] == 1
     assert len(recorded["encode_arrays"]) == 1
     assert recorded["transcribe_calls"] == []
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ["base", "base.en", "Systran/faster-whisper-base", "Systran/faster-whisper-base.en"],
+)
+def test_short_cpu_window_excludes_base_models_and_uses_30s_path(
+    tmp_path: Path,
+    monkeypatch,
+    model_name: str,
+) -> None:
+    engine, _raw_features, recorded = _build_short_window_fake_engine(
+        tmp_path,
+        monkeypatch,
+        model_name=model_name,
+        vad_filter=False,
+    )
+    _patch_faster_whisper_helpers(monkeypatch, recorded, speech_chunks=None)
+
+    result = engine.create_session().transcribe(np.ones(16000, dtype=np.float32))
+
+    assert result.text == "fallback"
+    assert recorded["feature_calls"] == 0
+    assert recorded["encode_arrays"] == []
+    assert len(recorded["transcribe_calls"]) == 1
+
+
+@pytest.mark.parametrize(
+    "fake_segments",
+    [
+        [
+            SimpleNamespace(
+                text=" followed him closely to form a quadrille " * 10,
+                avg_logprob=-0.2,
+                start=0.0,
+                end=2.5,
+                words=(),
+            )
+        ],
+        [
+            SimpleNamespace(
+                text=" hello world",
+                avg_logprob=-0.2,
+                compression_ratio=3.0,
+                start=0.0,
+                end=2.5,
+                words=(),
+            )
+        ],
+        [
+            SimpleNamespace(
+                text=" normal first segment",
+                avg_logprob=-0.2,
+                compression_ratio=1.1,
+                start=0.0,
+                end=1.0,
+                words=(),
+            ),
+            SimpleNamespace(
+                text=" repeat phrase " * 15,
+                avg_logprob=-0.2,
+                start=1.0,
+                end=2.5,
+                words=(),
+            ),
+        ],
+    ],
+)
+def test_short_cpu_window_falls_back_to_30s_path_on_high_compression_ratio(
+    tmp_path: Path,
+    monkeypatch,
+    fake_segments: list[SimpleNamespace],
+) -> None:
+    engine, _raw_features, recorded = _build_short_window_fake_engine(
+        tmp_path,
+        monkeypatch,
+        feature_frames=198,
+    )
+    speech_chunks = [{"start": 1600, "end": 33120}]
+    _patch_faster_whisper_helpers(monkeypatch, recorded, speech_chunks=speech_chunks)
+    monkeypatch.setattr(
+        engine._model,
+        "generate_segments",
+        lambda *_args, **_kwargs: iter(fake_segments),
+    )
+
+    result = engine.create_session().transcribe(np.ones(48000, dtype=np.float32))
+
+    assert result.text == "fallback"
+    assert len(recorded["encode_arrays"]) == 1
+    assert len(recorded["transcribe_calls"]) == 1
+    assert recorded["restore_calls"] == []
 
 
 def test_short_cpu_window_allows_english_only_model_without_explicit_language(
