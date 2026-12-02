@@ -6,8 +6,9 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager, nullcontext
 import unittest
+import wave
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -17,7 +18,6 @@ from websockets.exceptions import ConnectionClosedError
 
 from scripts.sim_acceptance import hosted, replay, score
 from scripts.sim_acceptance.owned_process import launch_owned_process
-
 
 NEW_CANDIDATE = {"run_id": "45880000001", "artifact_id": "15110000002",
                  "commit": "ab" * 20, "manifest_sha256": "cd" * 32}
@@ -34,6 +34,46 @@ def sample_process(pid, rss, *, created=1.0):
 
 
 class ReplayTests(unittest.IsolatedAsyncioTestCase):
+    def test_sentence_pair_gate_detects_a_missing_or_repeated_tail(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "report.json"
+            first_text = "the first sentence has several distinct words"
+            tail_text = "another paragraph follows"
+            clips = []
+            for index, reference in enumerate((first_text, tail_text), 1):
+                audio = root / f"Q{index:02}.wav"
+                with wave.open(str(audio), "wb") as output_wav:
+                    output_wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                    output_wav.writeframes(bytes((index, 0)))
+                clips.append({"id": audio.stem, "mode": "quick", "audio": audio, "duration_s": 8,
+                              "reference": reference})
+
+            health = {"status": "healthy", "engine": {"status": "ready", "info": {"model": "small"}},
+                      "runtime": {"effective_device": "cpu"}}
+            argv = ["replay.py", "--sentence-pairs", "1234", "--manifest", str(root / "manifest.json"),
+                    "--output", str(output)]
+            for hypothesis, dropped, doubled in (
+                (f"{first_text} {tail_text}", 0, 0),
+                (first_text, 2, 0),
+                (f"{first_text} {tail_text} {tail_text}", 0, 2),
+            ):
+                async def replay_clip(url, clip, *, hypothesis=hypothesis, **_options):
+                    self.assertEqual(url, "ws://127.0.0.1:1234/transcribe")
+                    with wave.open(str(clip["audio"]), "rb") as audio:
+                        pcm = audio.readframes(audio.getnframes())
+                    self.assertIn(pcm, (b"\x01\x00\x02\x00", b"\x02\x00\x01\x00"))
+                    text = hypothesis if pcm[0] == 1 else f"{tail_text} {first_text}"
+                    return {"text": text, "outcome": "success"}
+
+                with (self.subTest(hypothesis=hypothesis), patch("sys.argv", argv),
+                      patch.object(replay, "get_json", return_value=health),
+                      patch.object(replay, "load_clips", return_value=clips),
+                      patch.object(replay, "replay_trial", side_effect=replay_clip)):
+                    self.assertEqual(replay.main(), int(bool(dropped or doubled)))
+                    self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["summary"],
+                                     {"pairs": 4, "dropped": dropped, "doubled": doubled, "failed": 0})
+
     def test_replay_cli_selects_explicit_or_legacy_candidate(self):
         argv = ["replay.py", "--source", "candidate", "--manifest", "manifest.json", "--output", "evidence.json"]
         pins = [NEW_CANDIDATE["run_id"], NEW_CANDIDATE["artifact_id"],

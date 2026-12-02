@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 from collections import defaultdict
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
@@ -31,9 +32,11 @@ from scripts.sim_acceptance.score import (
     add_candidate_argument,
     load_clips,
     resolve_candidate,
+    score_text,
     trial_record,
     write_evidence,
 )
+from scripts.validation_harness import normalize_text
 
 GIB = 1024**3
 HTTP = build_opener(ProxyHandler({}))
@@ -384,6 +387,66 @@ async def run_replay(port, process, clips, result, result_file, audit=None):
             break
 
 
+def sentence_pairs(clips):
+    """The #289 review pairs, with each clip used at most once as the tail."""
+    quick = sorted((clip for clip in clips if clip["mode"] == "quick"), key=lambda clip: clip["id"])
+    used_tails = set()
+    for index, first in enumerate(quick):
+        for tail in quick[index + 1:] + quick[:index]:
+            if tail["id"] not in used_tails and 14 <= first["duration_s"] + tail["duration_s"] <= 25:
+                used_tails.add(tail["id"])
+                yield first, tail
+                break
+
+
+def write_sentence_pair(path, first, tail):
+    with wave.open(str(path), "wb") as pair:
+        pair.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        for clip in (first, tail):
+            with wave.open(str(clip["audio"]), "rb") as source:
+                if (source.getnchannels(), source.getsampwidth(), source.getframerate()) != (1, 2, 16000):
+                    raise ValueError("Sentence pairs require mono 16 kHz PCM16 WAVs")
+                pair.writeframes(source.readframes(source.getnframes()))
+
+
+async def run_sentence_pairs(port, manifest, output):
+    health = get_json(port, "/health")
+    engine = health.get("engine", {})
+    if (health.get("status") != "healthy" or engine.get("status") != "ready"
+            or (engine.get("info") or {}).get("model") != "small"
+            or health.get("runtime", {}).get("effective_device") != "cpu"):
+        raise ValueError("Sentence-pair replay requires a ready CPU small server")
+
+    trials = []
+    with tempfile.TemporaryDirectory() as directory:
+        audio = Path(directory) / "pair.wav"
+        for config in ("close-quiet", "far-moderate"):
+            for first, tail in sentence_pairs(load_clips(manifest, config)):
+                pair_id = f"{config}-{first['id']}+{tail['id']}"
+                write_sentence_pair(audio, first, tail)
+                observation = await replay_trial(f"ws://127.0.0.1:{port}/transcribe", {"audio": audio},
+                                                 timeout=120, connect=LOCAL_REPLAY_CONNECT)
+                hypothesis = observation["text"] or ""
+                reference = f"{first['reference']} {tail['reference']}"
+                split = len(normalize_text(first["reference"]).split())
+                end = split + len(normalize_text(tail["reference"]).split())
+                score = score_text({"reference": reference, "entities": [], "chunks": [(0, split), (split, end)]},
+                                   hypothesis)
+                # Keep the #289 length check for repeats with spelling differences.
+                doubled = (score["chunk_heuristic_repeated"] > 0
+                           or len(normalize_text(hypothesis).split()) > 1.3 * end)
+                row = {"id": pair_id, "dropped": score["chunk_heuristic_missing"], "doubled": doubled,
+                       "finalized": observation["outcome"] == "success"}
+                trials.append(row)
+                print(json.dumps(row), flush=True)
+    summary = {"pairs": len(trials), "dropped": sum(row["dropped"] for row in trials),
+               "doubled": sum(row["doubled"] for row in trials),
+               "failed": sum(not row["finalized"] for row in trials)}
+    write_evidence(output, {"summary": summary, "trials": trials})
+    print(json.dumps(summary), flush=True)
+    return bool(trials) and not (summary["dropped"] or summary["doubled"] or summary["failed"])
+
+
 def verify_candidate_source(source, expected_commit):
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
 
@@ -536,13 +599,20 @@ async def run_gpu(args, *, candidate=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--source", type=Path)
     parser.add_argument("--pid-file", type=Path, help="PID file for the original candidate's external server")
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     add_candidate_argument(parser)
     parser.add_argument("--entity-audit", type=Path)
+    parser.add_argument("--sentence-pairs", type=int, metavar="PORT", help="Replay #289 pairs on a local CPU small server")
     args = parser.parse_args()
+    if args.sentence_pairs is not None:
+        if any(value is not None for value in (args.source, args.pid_file, args.candidate, args.entity_audit)):
+            parser.error("--sentence-pairs uses only --manifest and --output")
+        return int(not asyncio.run(run_sentence_pairs(args.sentence_pairs, args.manifest, args.output)))
+    if args.source is None:
+        parser.error("--source is required for GPU replay")
     if (args.candidate is None) == (args.pid_file is None):
         parser.error("provide --candidate to launch a server, or --pid-file for the original candidate")
     candidate = resolve_candidate(parser, args.candidate) if args.candidate is not None else None
@@ -550,4 +620,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

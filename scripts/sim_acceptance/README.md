@@ -96,6 +96,34 @@ identifies a process lifetime within that Long observation even when a PID
 is reused. The sampler verifies the managed server's process lifetime for
 each sample. Replay records its owned tree in the server group.
 
+## Local headless sentence-pair gate
+
+Run this manual check for #289 on a candidate server checkout. Use a full
+manifest from `prepare_corpus.py --root <corpus-dir>`. Replay joins the same
+14–25 s LibriSpeech pairs from the close-quiet and far-moderate review sets.
+This check uses its own evidence file and leaves the frozen trial matrix and
+limits unchanged.
+
+Prepare the candidate server with
+`uv sync --python 3.11 --extra whisper --group dev --frozen`. In a fresh
+PowerShell session, start its `server/src/main.py` with the dev venv from an
+external scratch directory. Set `MURMUR_HOST=127.0.0.1`, `MURMUR_PORT=0`,
+`MURMUR_WHISPER_DEVICE=cpu`, `MURMUR_WHISPER_MODEL=small` and
+`MURMUR_INCREMENTAL_COMMIT=true`. Point `HF_HOME`, `HF_HUB_CACHE`,
+`MURMUR_SETTINGS_FILE` and `MURMUR_PID_FILE` at scratch paths.
+
+Once the model is ready, read the loopback port from the scratch PID file.
+From the harness checkout, use Python with `requirements.txt` installed.
+
+```powershell
+python scripts/sim_acceptance/replay.py --sentence-pairs <port> `
+  --manifest '<corpus-manifest>' --output '<scratch-dir>/sentence-pairs.json'
+```
+
+The command exits nonzero on a missing or repeated sentence or a failed
+replay. The JSON contains counts and pair IDs without transcript text. Stop
+the development server when finished.
+
 ## Local headless CUDA
 
 Use Windows PowerShell and a detached clean worktree at the candidate SHA.

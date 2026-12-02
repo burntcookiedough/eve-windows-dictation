@@ -20,6 +20,9 @@ FRAME_SAMPLES = AUDIO_SAMPLE_RATE // 50  # 20 ms energy frames
 # A pause must last this long before it may hold a seal; stop closures and
 # inter-word gaps inside one phrase are much shorter.
 MIN_SEAL_SILENCE_S = 0.4
+# Silero measured some 400 ms sentence gaps as short as 320 ms (#295).
+# Allow that margin when checking for text loss. A pause seal still needs 400 ms.
+MIN_RECOVERY_SILENCE_S = 0.32
 QUIET_NOISE_RATIO = 3.0
 # Reusing a decode needs this much model-confirmed non-speech at its end.
 SETTLED_GUARD_S = 0.3
@@ -184,7 +187,7 @@ def _resume_after(runs: list[tuple[int, int]], covered_end: int, floor: int) -> 
     the whole pause lies before it; then the decode heard only audio before
     ``floor`` and the caller decodes again from the cut.
     """
-    silence = int(MIN_SEAL_SILENCE_S * AUDIO_SAMPLE_RATE)
+    silence = int(MIN_RECOVERY_SILENCE_S * AUDIO_SAMPLE_RATE)
     for index in range(1, len(runs)):
         pause_start, pause_end = runs[index - 1][1], runs[index][0]
         if pause_end < covered_end or pause_end - pause_start < silence:
@@ -206,7 +209,7 @@ def holds_pause(speech_activity: SpeechActivity, chunk: AudioChunk) -> bool:
     show where it stopped.
     """
     runs = speech_activity.speech_runs(chunk.start_sample, chunk.end_sample)
-    return bool(runs) and _resume_after(runs, runs[0][1], chunk.logical_start_sample) is not None
+    return _resume_after(runs, chunk.start_sample, chunk.logical_start_sample) is not None
 
 
 def uncovered_start(speech_activity: SpeechActivity, decode: Decode) -> int | None:
