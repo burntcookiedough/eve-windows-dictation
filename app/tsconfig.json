@@ -24,7 +24,9 @@
   "include": [
     "src/renderer/**/*.ts",
     "src/renderer/**/*.svelte",
-    "src/shared/**/*.ts"
+    "src/shared/**/*.ts",
+    "tests/fixtures/ui/**/*.ts",
+    "tests/fixtures/ui/**/*.svelte"
   ],
   "exclude": ["node_modules", "dist"]
 }

@@ -7,7 +7,7 @@ function source(path: string): string {
 
 const settingsView = source('../src/renderer/app/views/SettingsView.svelte');
 const serverView = source('../src/renderer/app/views/ServerView.svelte');
-const serverFixture = source('../src/renderer/app/fixtures/SettingsServerFixture.svelte');
+const serverFixture = source('./fixtures/ui/SettingsServerFixture.svelte');
 const settingsRow = source('../src/renderer/app/components/SettingsRow.svelte');
 const appCss = source('../src/renderer/app/app.css');
 const primaryPage = source('../src/renderer/app/components/PrimaryPage.svelte');

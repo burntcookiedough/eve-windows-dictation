@@ -50,8 +50,8 @@ const chromePath = option('chrome', [
 ].find((candidate) => existsSync(candidate)));
 if (!chromePath) throw new Error('No Chrome/Edge found; pass --chrome <path>.');
 
-const configFile = join(appRoot, 'vite.config.ts');
-const fixtureInput = join(appRoot, 'src/renderer/app/fixtures/app-perf-fixture.html');
+const configFile = join(appRoot, 'tests/support/vite-fixture.config.mjs');
+const fixtureInput = join(appRoot, 'tests/fixtures/ui/app-perf-fixture.html');
 
 if (!flag('no-build')) {
   await build({
@@ -106,7 +106,7 @@ try {
   browserCdp.close();
   const gpuRenderer = gpu?.gpu?.auxAttributes?.glRenderer ?? gpu?.gpu?.devices?.[0]?.deviceString ?? 'unknown';
 
-  const url = new URL(`app/fixtures/app-perf-fixture.html?entries=${entries}`, baseUrl).toString();
+  const url = new URL(`tests/fixtures/ui/app-perf-fixture.html?entries=${entries}`, baseUrl).toString();
   await cdp.send('Page.navigate', { url });
   await waitFor(cdp, `!!document.querySelector('.app-nav [data-view="home"]')`, 10_000);
   await delay(1500);

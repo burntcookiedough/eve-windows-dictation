@@ -1,6 +1,6 @@
 <script lang="ts">
-  import SettingsSection from '../components/SettingsSection.svelte';
-  import ServerView from '../views/ServerView.svelte';
+  import SettingsSection from '../../../src/renderer/app/components/SettingsSection.svelte';
+  import ServerView from '../../../src/renderer/app/views/ServerView.svelte';
 
   type FixtureState =
     | 'managed-ready'
