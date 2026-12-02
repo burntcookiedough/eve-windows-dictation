@@ -1187,7 +1187,7 @@
               {/if}
             {/if}
             <div data-server-diagnostics class="settings-diagnostics">
-              <ServerView embedded />
+              <ServerView />
             </div>
           </div>
         </SettingsGroup>

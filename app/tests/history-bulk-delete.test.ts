@@ -71,8 +71,9 @@ describe('History selection and bulk deletion contracts', () => {
     expect(handlers).toContain("throw new Error('History service is unavailable; try again.')");
     expect(preload).toContain('ipcRenderer.invoke(IPC_CHANNELS.HISTORY_GET_ENTRY_IDS, filters)');
     expect(preload).toContain('ipcRenderer.invoke(IPC_CHANNELS.HISTORY_DELETE_BULK, ids)');
-    expect(rendererTypes).toContain('getHistoryEntryIds: (filters?: HistoryFilters) => Promise<string[]>');
-    expect(rendererTypes).toContain('deleteHistoryEntries: (ids: string[]) => Promise<HistoryDeleteResult>');
+    expect(preload).toContain('getHistoryEntryIds: (filters?: HistoryFilters): Promise<string[]>');
+    expect(preload).toContain('deleteHistoryEntries: (ids: string[]): Promise<HistoryDeleteResult>');
+    expect(rendererTypes).toContain('murmurMain: MurmurMainAPI;');
   });
 
   test('supports current-filter selection, exact counts, stale-result safety, and retryable deletion', () => {

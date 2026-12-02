@@ -22,7 +22,7 @@ describe('History export application boundary', () => {
     expect(handlers).toContain('snapshot.close()');
     expect(preload).toContain('exportHistory: (request: HistoryExportRequest): Promise<HistoryExportResult>');
     expect(preload).toContain('ipcRenderer.invoke(IPC_CHANNELS.HISTORY_EXPORT, request)');
-    expect(rendererTypes).toContain('exportHistory: (request: HistoryExportRequest) => Promise<HistoryExportResult>');
+    expect(rendererTypes).toContain('murmurMain: MurmurMainAPI;');
   });
 
   test('reuses Eve controls and keeps all versus selected scope explicit', () => {

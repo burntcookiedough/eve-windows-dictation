@@ -1,21 +1,27 @@
-"""Audit the public entity fixture with Whisper English normalization.
+"""Audit and score the public entity fixture with Whisper English normalization.
 
-Gate scoring retains its original normalization. The uploaded audit stores
-only public-corpus entity IDs, hashes, and matching outcomes.
+Gate scoring reuses this normalizer and alignment while disclosing literal
+entity counts. The uploaded audit stores only public-corpus entity IDs,
+hashes, and matching outcomes.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 
 from rapidfuzz.distance import Levenshtein
 from whisper_normalization import EnglishTextNormalizer
 
-from scripts.sim_acceptance.score import write_evidence
 from scripts.validation_harness import PUNCT_REGEX
 
 LEFT_GUARD = "eveentityleftguard"
 RIGHT_GUARD = "eveentityrightguard"
+
+
+@lru_cache(maxsize=1)
+def normalizer():
+    return EnglishTextNormalizer()
 
 
 class Alignment:
@@ -119,7 +125,7 @@ def analyze(clip, hypothesis, normalizer):
 class EntityAudit:
     def __init__(self, path, config, candidate):
         self.path = path
-        self.normalizer = EnglishTextNormalizer()
+        self.normalizer = normalizer()
         self.snapshot = {
             "candidate": candidate, "config": config, "normalizer": "whisper-normalization==1.0.0",
             "trials": [],
@@ -128,6 +134,8 @@ class EntityAudit:
     def observe(self, clip, hypothesis, scored):
         if hypothesis is None:
             return
+        from scripts.sim_acceptance.score import write_evidence
+
         comparison = analyze(clip, hypothesis, self.normalizer)
         safe_fields = ("entity_index", "kind", "legacy_exact", "strict_exact", "classification")
         comparison["cases"] = [{key: case[key] for key in safe_fields}
