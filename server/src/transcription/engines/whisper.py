@@ -181,9 +181,11 @@ def _build_options(settings: Settings) -> WhisperTranscribeOptions:
 
 
 _SHORT_WINDOW_BUCKET_FRAMES = 500
+# A 5 s window makes `small` repeat short phrases until max tokens; 10 s does not.
+_SHORT_WINDOW_MIN_FRAMES = 1000
 _SHORT_WINDOW_MIN_PAD_FRAMES = 100
 _SHORT_WINDOW_MAX_FRAMES = 3000
-# CPU checkpoints measured on the 5 s min-padded path without repetition loops.
+# CPU checkpoints measured on the min-padded short path without repetition loops.
 _SHORT_CPU_WINDOW_MODELS = frozenset({
     "small",
     "small.en",
@@ -202,12 +204,12 @@ def _is_short_window_model(model_name: str) -> bool:
 
 
 def _short_window_target_frames(content_frames: int) -> int | None:
-    """Round short frames up to 500-frame buckets with >= 100 tail pad frames."""
+    """Round short frames up to 500-frame buckets of at least 1000 frames, with >= 100 tail pad frames."""
     if content_frames <= 0:
         return None
     padded_min = content_frames + _SHORT_WINDOW_MIN_PAD_FRAMES
     buckets = (padded_min + _SHORT_WINDOW_BUCKET_FRAMES - 1) // _SHORT_WINDOW_BUCKET_FRAMES
-    target = max(_SHORT_WINDOW_BUCKET_FRAMES, buckets * _SHORT_WINDOW_BUCKET_FRAMES)
+    target = max(_SHORT_WINDOW_MIN_FRAMES, buckets * _SHORT_WINDOW_BUCKET_FRAMES)
     return target if target < _SHORT_WINDOW_MAX_FRAMES else None
 
 
@@ -470,7 +472,7 @@ class WhisperSession:
         word_timestamps: bool,
         vad_filter: bool,
     ) -> Iterable[object] | None:
-        """Encode short fixed-language CPU speech in 5 s min-padded mel buckets."""
+        """Encode short fixed-language CPU speech in min-padded 10-25 s mel windows."""
         if not self._short_cpu_window or not without_timestamps or word_timestamps:
             return None
 
@@ -512,16 +514,14 @@ class WhisperSession:
             return ()
 
         feature_extractor = self._model.feature_extractor
-        # Skip feature extraction when post-VAD length already exceeds the short window limit.
-        if _short_window_target_frames(len(processed_audio) // int(feature_extractor.hop_length)) is None:
-            return None
-
-        features = feature_extractor(processed_audio)
-        content_frames = int(features.shape[-1]) - 1
+        # FeatureExtractor yields len // hop_length content frames plus one, so
+        # oversized audio falls back before any mel extraction.
+        content_frames = len(processed_audio) // int(feature_extractor.hop_length)
         target_frames = _short_window_target_frames(content_frames)
         if target_frames is None:
             return None
 
+        features = feature_extractor(processed_audio)
         segment = features[:, :content_frames]
         pad_value = float(segment.min())
         # Silence sits near the log-mel floor, so zero padding tricks short windows into looping.

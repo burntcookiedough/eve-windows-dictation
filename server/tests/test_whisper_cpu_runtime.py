@@ -67,8 +67,9 @@ def test_whisper_shutdown_unloads_ctranslate2_model_and_reports_actual_device(
     [
         (0, None),
         (-1, None),
-        (1, 500),
-        (400, 500),
+        (1, 1000),
+        (197, 1000),
+        (400, 1000),
         (401, 1000),
         (663, 1000),
         (900, 1000),
@@ -260,29 +261,30 @@ def test_short_cpu_window_encodes_min_padded_bucket_and_restores_vad_timestamps(
     engine, raw_features, recorded = _build_short_window_fake_engine(
         tmp_path,
         monkeypatch,
-        feature_frames=664,
+        feature_frames=198,
     )
-    speech_chunks = [{"start": 1600, "end": 16000}]
+    # A ~2 s post-VAD tail, the shape that looped on a 500-frame window.
+    speech_chunks = [{"start": 1600, "end": 33120}]
     _patch_faster_whisper_helpers(monkeypatch, recorded, speech_chunks=speech_chunks)
 
     result = engine.create_session().transcribe(
-        np.ones(32000, dtype=np.float32),
+        np.ones(48000, dtype=np.float32),
         hotwords="Eve",
     )
 
     assert result.text == "hello world"
     assert recorded["transcribe_calls"] == []
-    assert recorded["feature_audio_len"] == 14400
+    assert recorded["feature_audio_len"] == 31520
     assert len(recorded["encode_arrays"]) == 1
     padded = recorded["encode_arrays"][0]
     assert padded.shape == (80, 1000)
-    np.testing.assert_allclose(padded[:, :663], raw_features[:, :663])
-    expected_pad_value = float(raw_features[:, :663].min())
+    np.testing.assert_allclose(padded[:, :197], raw_features[:, :197])
+    expected_pad_value = float(raw_features[:, :197].min())
     assert expected_pad_value < 0.0
-    np.testing.assert_allclose(padded[:, 663:], expected_pad_value)
+    np.testing.assert_allclose(padded[:, 197:], expected_pad_value)
     assert len(recorded["generate_calls"]) == 1
     gen_call = recorded["generate_calls"][0]
-    assert gen_call["features_shape"] == (80, 664)
+    assert gen_call["features_shape"] == (80, 198)
     assert gen_call["encoder_output"] == "fake-encoder-output"
     assert gen_call["tokenizer"].language == "en"
     assert gen_call["options"].without_timestamps is True
