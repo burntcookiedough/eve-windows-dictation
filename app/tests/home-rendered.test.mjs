@@ -12,7 +12,7 @@ const screenshotDir = resolve(tmpdir(), 'eve-home-screenshots');
 const electronAllowed = isElectronLaunchAllowed();
 const result = electronAllowed
   ? await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/home-fixture.html',
+      fixturePath: '/tests/fixtures/ui/home-fixture.html',
       runnerPath: resolve(appRoot, 'tests/fixtures/home-electron.cjs'),
       env: { EVE_HOME_SCREENSHOT_DIR: screenshotDir },
       userDataPrefix: 'eve-home-',

@@ -1,8 +1,8 @@
-import '../app.css';
+import '../../../src/renderer/app/app.css';
 import { mount } from 'svelte';
 import { toastState } from '$lib/toast.svelte';
 import { DEFAULT_SETTINGS, type HistoryEntryWithGroup, type HistoryExportRequest, type HistoryFilters } from '$shared/types';
-import HistoryView from '../views/HistoryView.svelte';
+import HistoryView from '../../../src/renderer/app/views/HistoryView.svelte';
 
 let entries: HistoryEntryWithGroup[] = [
   {

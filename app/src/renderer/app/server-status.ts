@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
+import { GPU_FALLBACK_WARNING_PREFIX } from '$shared/constants';
 import { shouldShowModelProgress } from '$shared/model-progress';
-import type { ServerStatePayload } from '$shared/types';
+import type { DiagnosticWarning, ServerStatePayload } from '$shared/types';
 
 export type ServerStatusPhase =
   | 'connecting'
@@ -67,6 +68,25 @@ export function getServerStatusAnnouncement(phase: ServerStatusPhase, state: Ser
       : 'Speech model is ready.';
     case 'error': return 'Speech model setup needs attention.';
   }
+}
+
+export function selectGpuFallbackWarning(
+  state: ServerStatePayload | null | undefined,
+): DiagnosticWarning | null {
+  if (
+    state?.status !== 'running'
+    || state.engineStatus?.status !== 'ready'
+    || state.runtime?.effective_device !== 'cpu'
+  ) {
+    return null;
+  }
+  return (
+    state.diagnostics?.warnings?.find(
+      (warning) =>
+        (warning.code === 'cuda_unavailable' || warning.code === 'cuda_dll_missing')
+        && warning.message.startsWith(GPU_FALLBACK_WARNING_PREFIX),
+    ) ?? null
+  );
 }
 
 export function getDownloadMilestone(percent?: number): number | null {

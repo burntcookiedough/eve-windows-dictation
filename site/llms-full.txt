@@ -74,6 +74,20 @@ into a small timer pill while you talk, and disappears when the text is pasted.
 
 Checksums (`SHA256SUMS.txt`, `SHA512SUMS.txt`) are published with each release.
 
+#### Speech model downloads
+
+Built-in models download anonymously over HTTPS from public Hugging Face repositories (`Systran/faster-whisper-small`, `tiny`, `medium`, `large-v3`, and `mobiuslabsgmbh/faster-whisper-large-v3-turbo`) into the shared Hugging Face cache (`%USERPROFILE%\.cache\huggingface\hub`, or `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, or `%HF_HOME%\hub` when set). Eve fetches only model weight, config, tokenizer, and vocabulary files, checks free disk space before downloading, and checks that required files exist with no zero-byte or temporary/incomplete files. Eve does not pin Hugging Face revisions or check speech models against a hardcoded SHA-256 allowlist (unlike the optional GPU pack, which is pinned by exact size and SHA-256 hash).
+
+### Uninstall
+
+Uninstalling Eve from Windows **Installed apps** removes the app files (normally `%LOCALAPPDATA%\Programs\Eve`), Start Menu shortcut, and uninstall entry. It keeps your data and downloads so upgrades and reinstalls do not wipe them:
+
+- **Eve-owned data:** `%APPDATA%\Eve` (settings, History, Insights, and Electron session/cache files) and `%LOCALAPPDATA%\Eve\gpu-packs` (optional GPU pack). Eve does not write log files to disk.
+- **Shared Hugging Face cache (not Eve-only):** `%USERPROFILE%\.cache\huggingface\hub` (or your `HF_HUB_CACHE` / `HUGGINGFACE_HUB_CACHE` / `%HF_HOME%\hub` override), which other Hugging Face tools may share.
+- **Optional login item:** if you enabled **Open at login** under **Settings → App**, turn it off before uninstalling (or remove Eve in Windows Startup Apps).
+
+To remove Eve and its data manually: quit Eve, uninstall it, delete `%APPDATA%\Eve` and `%LOCALAPPDATA%\Eve\gpu-packs`, and—if no other tool on your PC uses those models—delete only the `models--Systran--faster-whisper-*` and `models--mobiuslabsgmbh--faster-whisper-large-v3-turbo` folders inside the Hugging Face cache instead of deleting the whole cache. Any separate legacy Murmur profile (`%APPDATA%\murmur`) is untouched.
+
 ### Privacy
 
 - Speech recognition runs in a local service on your machine. Audio and transcripts are never uploaded.
@@ -144,11 +158,39 @@ Packaged Eve keeps speech processing on its bundled local service. The release c
 
 ### Local data
 
-Current Eve builds use a separate Electron profile, normally `%APPDATA%\Eve` on Windows. It contains app settings, persisted server settings (`server-settings.json`), and the SQLite transcription History/Insights database (`history.db`). History is kept forever by default unless you opt into a 90-day, 30-day, or 7-day retention window, which runs automatic cleanup at most once every 20 hours and deletes entries older than the selected window (advancing up to 48 hours per automatic pass and pausing for re-confirmation after 3 consecutive catch-up runs or if its checkpoint is missing, with SQLite `secure_delete` enabled and WAL checkpointing on retention cleanup) and updates derived Insights rollups to match. For a single sequence of consecutive catch-up passes after a large clock jump or offline gap, pausing after 3 runs bounds deletion to at most 6 days of the oldest retained entries before asking for confirmation (smaller drifts under 48 hours per pass are not bounded by this pause). Model files use the relevant Hugging Face cache location. Optional GPU support files normally live under `%LOCALAPPDATA%\Eve\gpu-packs`, separately from the profile's speech data.
+Current Eve builds use a separate Electron profile, normally `%APPDATA%\Eve` on Windows. It contains app settings (`settings.json`), internal app state (`internal.json`), persisted server settings (`server-settings.json`), Electron session and cache files, and the SQLite transcription History/Insights database (`history.db`, plus its `-wal` and `-shm` files). History is kept forever by default unless you opt into a 90-day, 30-day, or 7-day retention window, which runs automatic cleanup at most once every 20 hours and deletes entries older than the selected window (advancing up to 48 hours per automatic pass and pausing for re-confirmation after 3 consecutive catch-up runs or if its checkpoint is missing, with SQLite `secure_delete` enabled and WAL checkpointing on retention cleanup) and updates derived Insights rollups to match. For a single sequence of consecutive catch-up passes after a large clock jump or offline gap, pausing after 3 runs bounds deletion to at most 6 days of the oldest retained entries before asking for confirmation (smaller drifts under 48 hours per pass are not bounded by this pause). Eve does not write app or server log files to disk; logs stay in memory or console output only, and temporary long-dictation audio spools are deleted when the session ends.
+
+Optional NVIDIA GPU support files normally live under `%LOCALAPPDATA%\Eve\gpu-packs` (falling back to `%APPDATA%\Eve\gpu-packs` if `LOCALAPPDATA` is unset), separately from the profile's speech data. Speech model files use the shared Hugging Face cache: `%USERPROFILE%\.cache\huggingface\hub` by default, or `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, or `%HF_HOME%\hub` when set.
 
 The historical Murmur v0.6.3 release uses its own profile, normally `%APPDATA%\murmur`. Eve does not import that profile's History, settings, hotwords, browser storage, credentials, or external-server configuration. Naming changes do not authorize moving or deleting legacy data. Shared third-party model caches may be reused without reading Murmur userData.
 
 Developer data-reset tools have narrower scopes than the whole profile. See [local data and reset scope](https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/docs/development/building.md#local-data-and-reset-scope) before resetting settings or History. The [historical Murmur setup guide](https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/docs/windows-local-cuda-dictation.md) retains its original paths as release evidence.
+
+### Uninstall and manual data removal
+
+Normal Windows uninstall removes the Eve program files (normally `%LOCALAPPDATA%\Programs\Eve`), the Start Menu shortcut, and the per-user uninstall registry entry.
+
+Because the installer sets `deleteAppDataOnUninstall: false`, uninstall keeps your data and downloads so upgrades and reinstalls do not wipe them:
+
+- **Eve-owned data:** `%APPDATA%\Eve` (settings, History, Insights, and Electron session/cache files) and `%LOCALAPPDATA%\Eve\gpu-packs` (the optional GPU pack).
+- **Windows login item:** if you turned on **Open at login** under **Settings → App**, that per-user startup entry stays registered unless you turn it off.
+- **Shared Hugging Face model cache (not Eve-only):** `%USERPROFILE%\.cache\huggingface\hub` (or your `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, or `%HF_HOME%\hub` override), which other Hugging Face tools on your PC may share.
+- **Legacy Murmur profile (if present):** `%APPDATA%\murmur` is never modified or removed by Eve.
+
+To remove Eve and its data manually:
+
+1. Before uninstalling, optionally turn off **Open at login** under **Settings → App** and click **remove** under **Settings → Engine → Optional GPU support**.
+2. Quit Eve and uninstall it from Windows **Installed apps** (or run `Uninstall Eve.exe`).
+3. Delete `%APPDATA%\Eve` and `%LOCALAPPDATA%\Eve\gpu-packs` (or `%LOCALAPPDATA%\Eve` if nothing else is inside it).
+4. To remove downloaded speech models without affecting other apps in the shared Hugging Face cache, delete only the folders Eve uses if no other tool on your PC needs them: `models--Systran--faster-whisper-small`, `models--Systran--faster-whisper-tiny`, `models--Systran--faster-whisper-medium`, `models--Systran--faster-whisper-large-v3`, and `models--mobiuslabsgmbh--faster-whisper-large-v3-turbo`. Do not delete the entire Hugging Face cache if other tools use it.
+
+### Model sources and verification
+
+Built-in Faster-Whisper models are downloaded over HTTPS from public Hugging Face repositories via `huggingface_hub`: `Systran/faster-whisper-small` (default on a new install), `Systran/faster-whisper-tiny`, `Systran/faster-whisper-medium`, `Systran/faster-whisper-large-v3`, and `mobiuslabsgmbh/faster-whisper-large-v3-turbo`.
+
+- **Anonymous fetch and file filter:** built-in catalog downloads pass `token=False`, so Eve does not send a saved Hugging Face token for them. Downloads only request `config.json`, `preprocessor_config.json`, `model.bin`, `tokenizer.json`, and `vocabulary.*`. (Custom repositories configured manually keep `huggingface_hub`'s default authentication behavior.)
+- **What Eve checks:** before downloading, Eve checks free disk space on the cache drive (estimated remaining model size plus the larger of 10% or 512 MiB). To treat a cached model as ready, Eve checks that required files exist in a snapshot (`config.json`, `model.bin`, `tokenizer.json`, plus `preprocessor_config.json` and `vocabulary.json` for `large-v3-turbo`) and that no zero-byte or temporary/incomplete files (`.incomplete`, `.lock`, `.tmp`, `.temp`, `.partial`) remain.
+- **What Eve does not pin or hash-check:** Eve does not pin Hugging Face commit revisions (it fetches each repository's default branch) and does not verify speech models against an Eve-maintained SHA-256 allowlist. By contrast, the optional NVIDIA GPU pack is pinned in the app by exact byte size and SHA-256 hash.
 
 ### Diagnostics and contributions
 

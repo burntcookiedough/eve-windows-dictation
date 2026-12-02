@@ -1,9 +1,9 @@
 <script lang="ts">
-  import ModelProgressCard from '../components/ModelProgressCard.svelte';
-  import SettingsRow from '../components/SettingsRow.svelte';
-  import SettingsSection from '../components/SettingsSection.svelte';
-  import Toggle from '../components/Toggle.svelte';
-  import EveDropdown from '../components/EveDropdown.svelte';
+  import ModelProgressCard from '../../../src/renderer/app/components/ModelProgressCard.svelte';
+  import SettingsRow from '../../../src/renderer/app/components/SettingsRow.svelte';
+  import SettingsSection from '../../../src/renderer/app/components/SettingsSection.svelte';
+  import Toggle from '../../../src/renderer/app/components/Toggle.svelte';
+  import EveDropdown from '../../../src/renderer/app/components/EveDropdown.svelte';
 
   const modelDownload = {
     model: 'large-v3-turbo',

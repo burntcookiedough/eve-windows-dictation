@@ -42,6 +42,14 @@ class VramExhaustedError(RecoverableTranscriptionError):
         )
 
 
+class CudaLoadError(RuntimeError):
+    """Raised when model initialization fails in the CUDA runtime."""
+
+    def __init__(self, message: str, *, code: str = "cuda_unavailable") -> None:
+        super().__init__(message)
+        self.code = code
+
+
 _AUTH_ERROR_MARKERS = (
     "oauth token signature",
     "invalid token",
@@ -76,19 +84,24 @@ _CUDA_PREPARATION_MARKERS = (
 )
 
 
-def _exception_text(exc: BaseException) -> str:
-    """Collect exception causes for classification without exposing them to clients."""
+def iter_exception_chain(exc: BaseException) -> list[BaseException]:
+    """Walk exception causes and contexts without revisiting cycles."""
     seen: set[int] = set()
     pending: list[BaseException | None] = [exc]
-    messages: list[str] = []
+    chain: list[BaseException] = []
     while pending:
         current = pending.pop()
         if current is None or id(current) in seen:
             continue
         seen.add(id(current))
-        messages.append(str(current))
+        chain.append(current)
         pending.extend((current.__cause__, current.__context__))
-    return "\n".join(messages).lower()
+    return chain
+
+
+def _exception_text(exc: BaseException) -> str:
+    """Collect exception causes for classification without exposing them to clients."""
+    return "\n".join(str(current) for current in iter_exception_chain(exc)).lower()
 
 
 def safe_engine_preparation_message(exc: BaseException) -> str:

@@ -216,6 +216,14 @@ async function startRecording(
       serverStatus: serverState?.status,
       managed: serverState?.managed,
     });
+    const isError = serverState?.status === 'error';
+    showTransientOverlayError(
+      isError ? 'engine_failed' : 'engine_not_ready',
+      isError
+        ? (serverState.error ?? 'The speech service is unavailable. Open Server settings for details.')
+        : 'The speech service is starting. Try again in a moment.',
+      sessionMode,
+    );
     return;
   }
 

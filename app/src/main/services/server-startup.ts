@@ -7,6 +7,7 @@ import type { ServerPidFile } from '../../shared/types.js';
  */
 export const START_PID_TIMEOUT_MS = 180_000;
 export const START_HEALTH_TIMEOUT_MS = 180_000;
+export const CPU_FALLBACK_MODEL = 'small';
 
 export interface PidWaitClock {
   now?: () => number;
