@@ -175,44 +175,52 @@ def plan_seal(
     return chunk, overlap
 
 
-def _resume_after(runs: list[tuple[int, int]], covered_end: int) -> int | None:
-    """A cut inside the first real pause followed by speech that starts past ``covered_end``."""
+def _resume_after(runs: list[tuple[int, int]], covered_end: int, floor: int) -> int | None:
+    """A cut past ``floor`` inside the first real pause followed by speech
+    that starts past ``covered_end``.
+
+    ``runs`` may start before ``floor`` (in overlap), so speech that ended
+    there still marks the start of a pause.
+    """
     silence = int(MIN_SEAL_SILENCE_S * AUDIO_SAMPLE_RATE)
     for index in range(1, len(runs)):
         pause_start, pause_end = runs[index - 1][1], runs[index][0]
-        if pause_end <= covered_end or pause_end - pause_start < silence:
+        cut = (pause_start + pause_end) // 2
+        if pause_end <= covered_end or pause_end - pause_start < silence or cut <= floor:
             continue
         uncovered = sum(end - start for start, end in runs[index:])
         if uncovered < int(MIN_UNCOVERED_SPEECH_S * AUDIO_SAMPLE_RATE):
             return None
-        return max(covered_end, (pause_start + pause_end) // 2)
+        return max(covered_end, cut)
     return None
 
 
 def holds_pause(speech_activity: SpeechActivity, chunk: AudioChunk) -> bool:
-    """True when speech in ``chunk`` resumes after a real pause.
+    """True when speech in ``chunk`` resumes after a pause in speech activity.
 
     A decode of such audio may stop at the pause, so it needs timestamps to
     show where it stopped.
     """
-    runs = speech_activity.speech_runs(chunk.logical_start_sample, chunk.end_sample)
-    return bool(runs) and _resume_after(runs, runs[0][1]) is not None
+    runs = speech_activity.speech_runs(chunk.start_sample, chunk.end_sample)
+    return bool(runs) and _resume_after(runs, runs[0][1], chunk.logical_start_sample) is not None
 
 
 def uncovered_start(speech_activity: SpeechActivity, decode: Decode) -> int | None:
     """Where to resume when ``decode`` stopped before later speech in its audio.
 
     A decode covers its audio up to its last speech end. Speech that starts
-    after a real pause beyond that point was never transcribed. Returns a cut
-    inside that pause, or None when the decode reached all speech or heard
-    none (decoding the same audio again cannot help then).
+    after a pause beyond that point was never transcribed. Returns a cut
+    inside that pause past the chunk's logical start, or None when the decode
+    reached all speech or heard none (decoding the same audio again cannot
+    help then). Pauses come from speech activity: Silero, or its energy
+    fallback.
     """
     chunk, result = decode.chunk, decode.result
     if result.last_speech_end is None:
         return None
     covered_end = chunk.start_sample + int(result.last_speech_end * AUDIO_SAMPLE_RATE)
-    runs = speech_activity.speech_runs(chunk.logical_start_sample, chunk.end_sample)
-    return _resume_after(runs, covered_end)
+    runs = speech_activity.speech_runs(chunk.start_sample, chunk.end_sample)
+    return _resume_after(runs, covered_end, chunk.logical_start_sample)
 
 
 def is_settled(buffer: AudioBuffer, decode: Decode, total_samples: int) -> bool:

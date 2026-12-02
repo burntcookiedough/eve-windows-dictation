@@ -864,11 +864,11 @@ async def test_commit_that_stopped_at_a_pause_leaves_the_rest_uncommitted(early_
         context.audio_buffer.close()
 
 
-@pytest.mark.parametrize("phrases,options", [
-    ([12], None),  # No pause: the fast untimed decode cannot stop early.
-    ([6, 5], processor_module._TIMED_TAIL_OPTIONS),
+@pytest.mark.parametrize("phrases,timed", [
+    ([12], False),  # No pause: the fast untimed decode cannot stop early.
+    ([6, 5], True),
 ])
-async def test_complete_final_decode_runs_once(engine, phrases, options) -> None:
+async def test_complete_final_decode_runs_once(engine, phrases, timed) -> None:
     audio, expected = _speech(phrases)
     context = _context()
     processor = processor_module.TranscriptionProcessor(context)
@@ -878,7 +878,35 @@ async def test_complete_final_decode_runs_once(engine, phrases, options) -> None
         result = await processor.transcribe_final()
 
         assert result.text == expected
-        assert [call[1] for call in engine.calls] == [options]
+        asked_for_timestamps = [
+            options is not None and options.without_timestamps is False
+            for _, options, _ in engine.calls
+        ]
+        assert asked_for_timestamps == [timed]
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_pause_that_starts_in_the_overlap_is_still_recovered(early_stop) -> None:
+    # A forced seal left 0.75 s of overlap. Speech in that overlap ends
+    # before the committed end, then a pause, then new speech: a decode that
+    # stops after the overlap speech must not hide the new speech.
+    audio, _ = _speech([4, 3], pause_s=0.96)
+    phrase_end = int((EDGE_QUIET_S + 4 * WORD_S + 3 * WORD_GAP_S) * RATE)
+    committed_end = phrase_end + int(0.36 * RATE)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        _append(context, 0, audio)
+        processor._committed = CommittedTranscript(
+            end_sample=committed_end, overlap_samples=int(0.75 * RATE), texts=["committed words"],
+        )
+
+        result = await processor.transcribe_final()
+
+        assert result.text.endswith("w4 w5 w6")
+        assert len(early_stop.calls) == 2
     finally:
         processor.close()
         context.audio_buffer.close()

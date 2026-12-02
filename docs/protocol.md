@@ -111,9 +111,11 @@ background, limits how quickly the floor can rise, and caps the activity
 threshold between 0.001 and 0.12. With that fallback,
 commits use forced boundaries with overlap. The regular dictation final decodes
 any nonempty uncommitted tail. Whisper can end a decode at a sentence pause
-although speech follows, so a tail that holds a pause decodes with timestamps.
-When a decode ends before speech that follows a pause, a commit leaves that
-speech in the tail and the final decodes it.
+although speech follows, so a tail that holds a pause in speech activity
+(Silero, or its energy fallback) decodes with timestamps. When a decode ends
+before speech that follows a pause, a commit leaves that speech in the tail and
+a final that decodes its tail in one pass decodes it. A final tail long enough
+to need several chunks does not yet get this check.
 
 ### stop (Client → Server)
 
