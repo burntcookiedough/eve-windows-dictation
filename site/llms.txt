@@ -21,6 +21,18 @@
 
 Each release publishes SHA256SUMS.txt and SHA512SUMS.txt.
 
+## Speech model downloads
+
+- Built-in Faster-Whisper models download anonymously over HTTPS from public Hugging Face repositories via huggingface_hub: Systran/faster-whisper-small (default on a new install), tiny, medium, large-v3, and mobiuslabsgmbh/faster-whisper-large-v3-turbo.
+- Files are stored in the shared Hugging Face cache (%USERPROFILE%\.cache\huggingface\hub, or HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or %HF_HOME%\hub when set). Only weight, config, tokenizer, and vocabulary files are fetched.
+- Eve checks free disk space before downloading and checks that required files exist in a snapshot with no zero-byte or temporary/incomplete files. Eve does not pin Hugging Face revisions or verify speech models against a hardcoded SHA-256 allowlist (unlike the optional NVIDIA GPU pack, which is pinned by exact size and SHA-256 hash).
+
+## Uninstall and manual data removal
+
+- Normal Windows uninstall removes the app files (normally %LOCALAPPDATA%\Programs\Eve), Start Menu shortcut, and per-user uninstall entry.
+- Uninstall keeps Eve-owned data (%APPDATA%\Eve for settings, History, Insights, and Electron session/cache files; %LOCALAPPDATA%\Eve\gpu-packs for the optional GPU pack), any Open at login entry, any separate legacy Murmur profile (%APPDATA%\murmur), and the shared Hugging Face model cache. Eve does not write log files to disk.
+- To remove Eve data manually: turn off Open at login under Settings -> App (if enabled), uninstall Eve, delete %APPDATA%\Eve and %LOCALAPPDATA%\Eve\gpu-packs, and (only if no other tool on your PC uses those models) delete the models--Systran--faster-whisper-* and models--mobiuslabsgmbh--faster-whisper-large-v3-turbo folders in the Hugging Face cache instead of deleting the whole cache.
+
 ## System requirements
 
 - Windows 10 or 11, x86-64.
