@@ -1,4 +1,5 @@
 import type { RecordingDelivery, RecordingState } from '../../shared/types';
+import { getReadinessMessage } from '../../shared/readiness-messages';
 
 export const VOICE_THRESHOLD = 0.08;
 /** Long enough to ride out the gaps between words without the pill flapping. */
@@ -48,16 +49,9 @@ export function formatWordCount(wordCount: number | null): string {
 
 /** Warnings arrive as full sentences; the pill only has room for a few words. */
 export function condenseWarning(code: string, message: string): string {
-  if (code === 'audio_capture_NotAllowedError') return 'Mic blocked';
-  if (code === 'audio_capture_NotFoundError' || code === 'audio_capture_OverconstrainedError') return 'Mic not found';
-  if (code.startsWith('audio_capture_')) return 'Mic error';
-  if (code === 'vram_exhausted') return 'GPU memory low';
-  if (code === 'engine_failed') return 'Engine error';
-  if (code === 'engine_not_ready') {
-    const percent = message.match(/(\d+)%/)?.[1];
-    return percent ? `Model ${percent}%` : 'Model loading';
-  }
-  return message;
+  const percentMatch = message.match(/(\d+)%/);
+  const percent = percentMatch ? Number(percentMatch[1]) : null;
+  return getReadinessMessage(code, { percent, fallbackTitle: message }).title;
 }
 
 export function holdVoice(level: number, now: number, openUntil: number): number {

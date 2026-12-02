@@ -42,8 +42,10 @@ beforeAll(async () => {
     && node.getText(source).includes('shouldRefreshCommittedSettings('));
   if (!effect || functions.length < 5) throw new Error('Production confirmation flow not found');
   const helper = new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url).href;
+  const readinessHelper = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
   const input = `
     import {enginePreparationPhase,engineSettingsPatchMatches,clearAppliedEngineSettings,shouldRefreshCommittedSettings} from '${helper}';
+    import {formatReadinessMessage,getReadinessMessage,resolveReadinessErrorCode} from '${readinessHelper}';
     export function createProbe(ipc, initial = {}) {
       const window = {murmurMain: ipc};
       let controls;
@@ -57,6 +59,7 @@ beforeAll(async () => {
         let serverSettingsLoading = $state(false), serverConnected = $state(true);
         let serverSettingsRead = null;
         let engineStatus = $state({current:'whisper',status:'ready'});
+        const sharedServerState = null;
         const sharedEngineStatus = $derived(engineStatus);
         const preparationFailed = $derived(enginePreparationPhase(sharedEngineStatus) === 'failed');
         ${functions.map(node => node.getText(source)).join('\n')}
@@ -165,7 +168,7 @@ test.each(['success', 'failure'])('terminal failure invalidates a late %s and pr
     else rejectRead(new Error('Synthetic late read failure'));
     await settle();
     expect(probe.snapshot().engineStatus.status).toBe('error');
-    expect(probe.snapshot().engineApplyError).toBe('Synthetic terminal failure');
+    expect(probe.snapshot().engineApplyError).toBe('Speech setup needs attention. Try again in Settings, or restart Eve.');
     expect(probe.snapshot().refreshingCommittedSettings).toBeFalse();
   } finally { probe.dispose(); }
 });
@@ -246,7 +249,7 @@ test('terminal failure invalidates the ordinary read that deferred confirmation'
     await settle();
     expect(reads).toBe(1);
     expect(probe.snapshot().engineStatus.status).toBe('error');
-    expect(probe.snapshot().engineApplyError).toBe('Synthetic failure while busy');
+    expect(probe.snapshot().engineApplyError).toBe('Speech setup needs attention. Try again in Settings, or restart Eve.');
     expect(probe.snapshot().pendingEngine).toEqual({ whisper_model: 'submitted' });
   } finally { probe.dispose(); }
 });

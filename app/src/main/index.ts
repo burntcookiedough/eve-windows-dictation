@@ -24,7 +24,11 @@ import type { TextFrameFinal } from '../shared/protocol.js';
 import { GPU_PACK_CTRANSLATE2_BUILD_ID, IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../shared/constants.js';
 import { buildHotwordsPrompt } from '../shared/hotwords.js';
 import { getAudioFrameLevel } from '../shared/audio-level.js';
-import { getModelProgressShortSummary } from '../shared/model-progress.js';
+import {
+  formatReadinessMessage,
+  getReadinessMessage,
+  resolveServerReadinessErrorCode,
+} from '../shared/readiness-messages.js';
 import type {
   RecordingStatePayload,
   ConnectionStatePayload,
@@ -143,7 +147,7 @@ function showRecordingBusy(): void {
 }
 
 function showTransientOverlayError(
-  code: 'engine_not_ready' | 'engine_failed',
+  code: string,
   message: string,
   mode: DictationSessionMode
 ): void {
@@ -224,20 +228,34 @@ async function startRecording(
     serverState?.engineStatus?.status !== 'ready'
   ) {
     const engineStatus = serverState?.engineStatus;
-    const progressSummary = getModelProgressShortSummary(serverState?.modelDownload);
-    const message = engineStatus?.status === 'error'
-      ? (engineStatus.message ?? 'The transcription engine failed to load. Open Server settings for details.')
-      : progressSummary ?? 'The speech model is still loading. Keep Eve open and try again when the Server status is ready.';
-    log.warn('Cannot start recording: transcription engine is not ready', {
+    const modelDownload = serverState?.modelDownload;
+    const isError =
+      serverState?.status === 'error' ||
+      engineStatus?.status === 'error' ||
+      modelDownload?.status === 'error';
+    const isDownloading =
+      modelDownload?.phase === 'downloading' ||
+      modelDownload?.status === 'downloading';
+    const code = isError
+      ? resolveServerReadinessErrorCode(serverState)
+      : isDownloading
+        ? 'downloading'
+        : modelDownload?.phase === 'checking'
+          ? 'checking'
+          : 'engine_not_ready';
+    const message = formatReadinessMessage(
+      getReadinessMessage(code, {
+        percent: isDownloading ? modelDownload?.progress_percent : undefined,
+        model: modelDownload?.model,
+      }),
+    );
+    log.warn('Cannot start recording: speech model is not ready', {
       engine: engineStatus?.current,
       engineStatus: engineStatus?.status ?? 'unknown',
+      code,
       message: engineStatus?.message,
     });
-    showTransientOverlayError(
-      engineStatus?.status === 'error' ? 'engine_failed' : 'engine_not_ready',
-      message,
-      sessionMode
-    );
+    showTransientOverlayError(code, message, sessionMode);
     return;
   }
 

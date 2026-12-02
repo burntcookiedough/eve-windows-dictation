@@ -15,6 +15,11 @@ import {
   TranscriptionConnectionCancelledError,
   TranscriptionService,
 } from '../src/main/services/transcription';
+import {
+  formatReadinessMessage,
+  getReadinessMessage,
+  resolveServerReadinessErrorCode,
+} from '../src/shared/readiness-messages';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -91,6 +96,83 @@ describe('Recording start silence timeout', () => {
       }
     });
   }
+
+  test.each([
+    [
+      'downloading with percentage',
+      {
+        wsUrl: 'ws://127.0.0.1:1234',
+        status: 'running',
+        managed: true,
+        engineStatus: { current: 'whisper', status: 'loading' },
+        modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'downloading', phase: 'downloading', progress_percent: 42 },
+      },
+      'downloading',
+      'Downloading model (42%). Keep Eve open until the download finishes.',
+    ],
+    [
+      'preparing speech model',
+      {
+        wsUrl: 'ws://127.0.0.1:1234',
+        status: 'running',
+        managed: true,
+        engineStatus: { current: 'whisper', status: 'loading' },
+        modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'ready', phase: 'loading' },
+      },
+      'engine_not_ready',
+      'Preparing speech model. Keep Eve open and try again in a moment.',
+    ],
+    [
+      'disk space failure',
+      {
+        wsUrl: 'ws://127.0.0.1:1234',
+        status: 'running',
+        managed: true,
+        engineStatus: { current: 'whisper', status: 'error', message: 'The selected speech model could not be prepared.' },
+        modelDownload: { model: 'large-v3', size_gb: 2.9, status: 'error', phase: 'error', detail: 'Not enough free space to prepare the selected model (needs about 3.1 GB free; 1.0 GB available).' },
+      },
+      'insufficient_space',
+      'Not enough disk space. Free up disk space, then try again in Settings.',
+    ],
+    [
+      'CUDA failure',
+      {
+        wsUrl: 'ws://127.0.0.1:1234',
+        status: 'running',
+        managed: true,
+        engineStatus: { current: 'whisper', status: 'error', message: 'The selected model could not initialize the CUDA runtime.' },
+      },
+      'cuda_unavailable',
+      'GPU setup failed. Switch to CPU in Settings, or restart Eve.',
+    ],
+  ])('packaged startRecording emits plain-language overlay error for %s', async (_label, serverState, expectedCode, expectedMessage) => {
+    const warnings: Array<{ code: string; message: string }> = [];
+    const noop = () => {};
+    await runInNewContext(`${script}\nstartRecording('normal', 'quick');`, {
+      IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
+      app: { isPackaged: true },
+      serverManager: { getState: () => serverState },
+      overlayWindow: { isDestroyed: () => false, webContents: { send: noop } },
+      isRecording: false, isStopping: false, startLongAfterStop: null,
+      recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+      currentRecordingState: { state: 'idle' }, recordingPerfTraceId: undefined,
+      transcriptionService: null, captureSession: null, latestTranscription: null,
+      LOCAL_SERVER_URL: 'ws://127.0.0.1:1234',
+      autoPasteEnabled: false, deliveryMode: 'copy_only',
+      getReadinessMessage, formatReadinessMessage, resolveServerReadinessErrorCode,
+      showTransientOverlayError: (code: string, message: string) => warnings.push({ code, message }),
+      beginOverlaySession: () => 1, isPerfTraceEnabled: () => false,
+      perfTraceManager: { startTrace: () => null, mark: noop, completeTrace: noop },
+      getSettings: () => DEFAULT_SETTINGS,
+      getSetting: (key: keyof typeof DEFAULT_SETTINGS) => DEFAULT_SETTINGS[key],
+      updateConnectionState: noop, sendOverlayRecordingState: noop,
+      updateRecordingState: noop, updateTranscription: noop,
+      positionOverlayOnActiveDisplay: noop, showOverlay: noop, scheduleOverlayDismiss: noop,
+      TranscriptionService, TranscriptionConnectionCancelledError, CaptureSession,
+      log: { info: noop, warn: noop, error: noop, debug: noop },
+    });
+    expect(warnings).toEqual([{ code: expectedCode, message: expectedMessage }]);
+  });
 });
 
 describe('TranscriptionService protocol readiness', () => {

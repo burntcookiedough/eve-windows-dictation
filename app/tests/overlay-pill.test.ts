@@ -37,14 +37,15 @@ describe('pill copy', () => {
   });
 
   test('condenses full-sentence warnings to a few words', () => {
-    expect(condenseWarning('audio_capture_NotAllowedError', 'Microphone access was denied. Allow microphone access in Windows settings and try again.')).toBe('Mic blocked');
-    expect(condenseWarning('audio_capture_NotFoundError', 'The selected microphone is unavailable.')).toBe('Mic not found');
-    expect(condenseWarning('audio_capture_OverconstrainedError', 'The selected microphone is unavailable.')).toBe('Mic not found');
-    expect(condenseWarning('audio_capture_AudioCaptureError', 'Could not start the microphone.')).toBe('Mic error');
+    expect(condenseWarning('audio_capture_NotAllowedError', 'Microphone blocked. Allow microphone access in Windows Settings and try again.')).toBe('Microphone blocked');
+    expect(condenseWarning('audio_capture_NotFoundError', 'No microphone found.')).toBe('No microphone found');
+    expect(condenseWarning('audio_capture_OverconstrainedError', 'No microphone found.')).toBe('No microphone found');
+    expect(condenseWarning('audio_capture_AudioCaptureError', 'Microphone unavailable.')).toBe('Microphone unavailable');
     expect(condenseWarning('vram_exhausted', 'GPU memory was exhausted.')).toBe('GPU memory low');
-    expect(condenseWarning('engine_failed', 'The transcription engine failed to load.')).toBe('Engine error');
-    expect(condenseWarning('engine_not_ready', 'Downloading speech model — 45%, about 2 min remaining.')).toBe('Model 45%');
-    expect(condenseWarning('engine_not_ready', 'The speech model is still loading.')).toBe('Model loading');
+    expect(condenseWarning('engine_failed', 'Speech setup needs attention.')).toBe('Speech setup needs attention');
+    expect(condenseWarning('insufficient_space', 'Not enough disk space.')).toBe('Not enough disk space');
+    expect(condenseWarning('engine_not_ready', 'Downloading model (45%). Keep Eve open until the download finishes.')).toBe('Downloading model (45%)');
+    expect(condenseWarning('engine_not_ready', 'Preparing speech model. Keep Eve open and try again in a moment.')).toBe('Preparing speech model');
     expect(condenseWarning('future_code', 'Something new')).toBe('Something new');
   });
 });

@@ -213,10 +213,20 @@ describe('Home and shared server status', () => {
     // The speech model still decides first: a loading model is not "preparing auto-paste".
     expect(getServerStatusPhase({ ...running, engineStatus: { current: 'whisper', status: 'loading' }, pasteReadiness: 'warming' })).toBe('loading');
     expect(getServerStatusAnnouncement('preparing', { ...running, pasteReadiness: 'warming' }))
-      .toBe('Dictation is ready. Paste is warming up.');
+      .toBe('Dictation is ready. Auto-paste is still starting.');
     expect(getServerStatusAnnouncement('ready', { ...running, pasteReadiness: 'degraded' }))
       .toBe('Dictation is ready. Auto-paste is unavailable.');
     expect(getServerStatusAnnouncement('ready', { ...running, pasteReadiness: 'ready' })).toBe('Speech model is ready.');
+    expect(getServerStatusAnnouncement('downloading', {
+      status: 'running',
+      managed: true,
+      modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'downloading', phase: 'downloading', progress_percent: 42 },
+    })).toBe('Downloading model (42%). Keep Eve open until the download finishes.');
+    expect(getServerStatusAnnouncement('error', {
+      status: 'running',
+      managed: true,
+      engineStatus: { current: 'whisper', status: 'error', message: 'Not enough free space to prepare the selected model.' },
+    })).toBe('Not enough disk space. Free up disk space, then try again in Settings.');
   });
   test('announces only bounded download milestones after 25%', () => {
     expect(getDownloadMilestone(0)).toBeNull();

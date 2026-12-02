@@ -2,9 +2,10 @@
   import { onMount } from 'svelte';
   import type { HistoryEntryWithGroup, InsightsResponse, Settings } from '$shared/types';
   import { formatDayUnit } from '$shared/insights';
+  import { getReadinessMessage, resolveServerReadinessErrorCode } from '$shared/readiness-messages';
   import PrimaryPage from '../components/PrimaryPage.svelte';
   import Cactus from '../components/Cactus.svelte';
-  import { serverStatusState, retryManagedServer, type ServerStatusPhase } from '../server-status';
+  import { serverStatusState, retryManagedServer } from '../server-status';
   import { recordingRendererState } from '../recording-renderer-state';
   import { localeDate, localeNumber } from '../locale-format';
 
@@ -33,20 +34,6 @@
   let motion = $derived($recordingRendererState);
   let model = $derived(serverSnapshot.state?.modelDownload);
 
-  const phaseCopy: Record<ServerStatusPhase, string> = {
-    connecting: 'connecting',
-    stale: 'refreshing readiness',
-    unavailable: 'speech service unavailable',
-    missing: 'speech model not prepared',
-    partial: 'speech model needs more files',
-    checking: 'checking speech model files',
-    downloading: 'downloading speech model',
-    loading: 'loading speech model',
-    preparing: 'dictation ready · paste warming up',
-    ready: 'ready',
-    error: 'speech setup needs attention',
-  };
-
   let homeStatus = $derived.by(() => {
     const recordingState = motion.recording?.state;
     if (recordingState === 'listening') {
@@ -57,14 +44,20 @@
     if (recordingState === 'success' || motion.cactusState === 'done') return 'done';
     if (recordingState === 'error') return 'dictation error';
 
-    if (serverSnapshot.phase !== 'ready') {
-      const percent = model?.progress_percent;
-      return serverSnapshot.phase === 'downloading' && typeof percent === 'number' && Number.isFinite(percent)
-        ? `downloading · ${Math.round(percent)}%`
-        : phaseCopy[serverSnapshot.phase] ?? 'checking readiness';
+    if (serverSnapshot.phase === 'ready') {
+      return serverSnapshot.state?.pasteReadiness === 'degraded' ? 'ready · paste unavailable' : 'ready';
     }
-
-    return serverSnapshot.state?.pasteReadiness === 'degraded' ? 'ready · paste unavailable' : 'ready';
+    if (serverSnapshot.phase === 'downloading') {
+      const percent = model?.progress_percent;
+      return typeof percent === 'number' && Number.isFinite(percent)
+        ? `downloading · ${Math.round(percent)}%`
+        : getReadinessMessage('downloading').title.toLowerCase();
+    }
+    if (serverSnapshot.phase === 'preparing') return 'dictation ready · paste starting';
+    if (serverSnapshot.phase === 'error') {
+      return getReadinessMessage(resolveServerReadinessErrorCode(serverSnapshot.state)).title.toLowerCase();
+    }
+    return getReadinessMessage(serverSnapshot.phase, { model: model?.model }).title.toLowerCase();
   });
 
   let statusAction = $derived.by(() => {
@@ -304,7 +297,7 @@
           </div>
           <div class="home-ground"></div>
         </div>
-        <div class="home-status" aria-label={`Speech service: ${homeStatus}`}>
+        <div class="home-status" aria-label={`Speech status: ${homeStatus}`}>
           <span
             class="home-status__dot"
             class:home-status__dot--listening={motion.cactusState === 'listening'}
