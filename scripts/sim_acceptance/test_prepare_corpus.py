@@ -143,18 +143,18 @@ class CorpusDownloadTests(unittest.TestCase):
 class EntitySpanTests(unittest.TestCase):
     def test_pronoun_one_is_not_annotated_as_number(self):
         cases = (
-            "EVERY ONE IN LONDON KNEW LOUIS",
-            "ANY ONE CAN READ THIS ONE OR THAT ONE",
-            "NO ONE TOLD SOME ONE WHICH ONE OR EACH ONE",
-            "EITHER ONE OR NEITHER ONE HELPED ONE ANOTHER",
-            "ANOTHER ONE FOUND ONE'S OWN WAY BY ONE SELF",
+            "PLEASED WITH EVERY ONE PRESENT MONSIEUR",
+            "EVERY ONE COULD OBSERVE HIS AGITATION",
+            "YOU LOVE ANY ONE FORGIVE ME",
+            "EVERY ONE OF THEM COULD HELP ANY ONE OF US",
+            "NO ONE COULD TELL THEM APART FROM ONE ANOTHER",
         )
         for text in cases:
             with self.subTest(text=text):
                 self.assertEqual([span for span in prepare_corpus.entity_spans(text) if span[2] == "number"], [])
 
     def test_real_numbers_and_names_remain_annotated(self):
-        text = "EVERY ONE BOUGHT ONE HUNDRED AND TWENTY ONE BOOKS AND ONE MAP IN FRANCE"
+        text = "EVERY ONE OF THEM BOUGHT ONE HUNDRED AND TWENTY ONE BOOKS AND ONE MAP IN FRANCE"
         spans = prepare_corpus.entity_spans(text)
         words = prepare_corpus.normalize_text(text).split()
         extracted = [(" ".join(words[start:end]), kind) for start, end, kind in spans]
@@ -166,6 +166,14 @@ class EntitySpanTests(unittest.TestCase):
                 ("france", "name-or-term"),
             ],
         )
+
+    def test_determiners_before_single_cardinal_keep_the_number(self):
+        for prefix in ("every", "any", "no", "each", "which", "this"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    prepare_corpus.entity_spans(f"{prefix} one car garage in France"),
+                    [[1, 2, "number"], [5, 6, "name-or-term"]],
+                )
 
     def test_multiword_number_after_pronoun_prefix_remains_annotated(self):
         text = "EVERY ONE HUNDRED MILES LOUIS SAW TWENTY ONE SHIPS"

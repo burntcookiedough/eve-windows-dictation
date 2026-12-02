@@ -144,10 +144,10 @@ class AcceptanceScoreTests(unittest.TestCase):
         self.assertEqual(scored["entities_exact"], 3)
         self.assertEqual(scored["entities_literal_exact"], 0)
 
-        pronoun_ref = "EVERY ONE AND ANY ONE MET LOUIS"
+        pronoun_ref = "EVERY ONE COULD MEET LOUIS"
         pronoun_clip = {"reference": pronoun_ref, "entities": prepare_corpus.entity_spans(pronoun_ref)}
-        self.assertEqual(pronoun_clip["entities"], [[6, 7, "name-or-term"]])
-        pronoun_scored = score_text(pronoun_clip, "Everyone and anyone met Louis.")
+        self.assertEqual(pronoun_clip["entities"], [[4, 5, "name-or-term"]])
+        pronoun_scored = score_text(pronoun_clip, "Everyone could meet Louis.")
         self.assertEqual(pronoun_scored["entities_expected"], 1)
         self.assertEqual(pronoun_scored["entities_exact"], 1)
 
@@ -184,7 +184,7 @@ class AcceptanceScoreTests(unittest.TestCase):
             if line.startswith("| close-quiet | Names / numbers / terms |")
         )
         self.assertIn("| ≥ 85% exact |", entity_row)
-        self.assertIn("95.652% (88/92,", entity_row)
+        self.assertIn("Whisper-normalized: 95.652% (88/92,", entity_row)
         self.assertIn("literal 73.913% (68/92)", entity_row)
         self.assertTrue(entity_row.endswith("| PASS |"), entity_row)
 
@@ -198,8 +198,18 @@ class AcceptanceScoreTests(unittest.TestCase):
 
         legacy_trials = [{key: value for key, value in row.items() if key != "entities_literal_exact"}
                          for row in passing_trials]
-        legacy_gates = {row[1]: row for row in assess("close-quiet", {"trials": legacy_trials})}
-        self.assertIn("literal unobserved", legacy_gates["Names / numbers / terms"][3])
+        for trials, label in (
+            (legacy_trials, "literal"),
+            ([*legacy_trials[:-1], passing_trials[-1]], "Whisper-normalized + literal"),
+        ):
+            with self.subTest(label=label):
+                report, _ = render([{"candidate": CANDIDATE, "config": "close-quiet", "trials": trials}], None, None)
+                entity_row = next(
+                    line for line in report.splitlines()
+                    if line.startswith("| close-quiet | Names / numbers / terms |")
+                )
+                self.assertIn(f"| {label}: 95.652% (88/92,", entity_row)
+                self.assertTrue(entity_row.endswith("| PASS |"), entity_row)
 
     def test_missing_gpu_insertion_stays_open_when_replay_exceeds_limit(self):
         evidence = {"trials": [{"id": "Q01", "mode": "quick", "stop_to_final_ms": 900}]}

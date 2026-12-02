@@ -237,13 +237,19 @@ def assess(config, evidence):
 
     exact, entities, scored_entities_n, attempted_entities, fraction = entity_ratio(rows)
     pct = rate(exact, entities)
-    if any("entities_literal_exact" in row for row in rows):
+    methods = {
+        "Whisper-normalized" if "entities_literal_exact" in row else "literal"
+        for row in rows
+        if row.get("entities_expected") and row.get("entities_exact") is not None
+        and not (row.get("output_observed") and row.get("empty"))
+    }
+    method = " + ".join(sorted(methods)) or "no scored entity matches"
+    literal_detail = ""
+    if "Whisper-normalized" in methods:
         literal_exact, literal_entities, literal_n, _, _ = entity_ratio(rows, "entities_literal_exact")
-        literal_detail = f"literal {fmt(rate(literal_exact, literal_entities))}% ({literal_exact}/{literal_entities})"
+        literal_detail = f", literal {fmt(rate(literal_exact, literal_entities))}% ({literal_exact}/{literal_entities})"
         if literal_n != scored_entities_n:
             literal_detail += f", n={literal_n}"
-    else:
-        literal_detail = "literal unobserved"
     entity_status = "OPEN"
     if len(rows) == 21 and attempted_entities:
         if rate(exact + attempted_entities - entities, attempted_entities) < 85:
@@ -251,7 +257,7 @@ def assess(config, evidence):
         elif rate(exact, attempted_entities) >= 85:
             entity_status = "PASS"
     add("Names / numbers / terms", "≥ 85% exact",
-        f"{fmt(pct)}% ({fraction}), Quick {entity_ratio(quick)[-1]}, Long {entity_ratio(long)[-1]}, {literal_detail}",
+        f"{method}: {fmt(pct)}% ({fraction}), Quick {entity_ratio(quick)[-1]}, Long {entity_ratio(long)[-1]}{literal_detail}",
         entity_status)
 
     def latency(group):
@@ -423,7 +429,8 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
         f"**{statuses['PASS']} pass · {statuses['FAIL']} fail · {statuses['OPEN']} open**", "",
         (f"Candidate commit `{expected_candidate['commit']}`, {candidate_source}. "
          f"Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
-        "Entity gate scores Whisper-normalized spans (`whisper-normalization==1.0.0`) against ≥ 85%; literal score disclosed.",
+        "Entity gate applies ≥ 85% to the method shown in each row. Whisper-normalized scores use "
+        "`whisper-normalization==1.0.0` with the literal score disclosed alongside them.",
         "",
         "| Config or gate | Metric | Frozen limit | Observed | Result |",
         "|---|---|---|---|---|",
