@@ -395,3 +395,35 @@ def test_retired_transcription_worker_settings_are_removed_without_resetting_pre
         "whisper_model": "medium",
         "whisper_language": "fr",
     }
+
+
+def test_retired_transcription_worker_dotenv_aliases_do_not_reset_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MURMUR_SETTINGS_FILE", str(tmp_path / "missing-settings.json"))
+    for name in (
+        "MURMUR_ALLOW_OVERLAPPING_INFERENCE",
+        "MURMUR_TRANSCRIPTION_MAX_WORKERS",
+        "MURMUR_WHISPER_MODEL",
+        "MURMUR_WHISPER_LANGUAGE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text(
+        "\n".join(
+            (
+                "MURMUR_ALLOW_OVERLAPPING_INFERENCE=true",
+                "MURMUR_TRANSCRIPTION_MAX_WORKERS=2",
+                "MURMUR_WHISPER_MODEL=medium",
+                "MURMUR_WHISPER_LANGUAGE=fr",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    settings = config.get_settings()
+
+    assert settings.whisper_model == "medium"
+    assert settings.whisper_language == "fr"
+    assert not hasattr(settings, "allow_overlapping_inference")
+    assert not hasattr(settings, "transcription_max_workers")
