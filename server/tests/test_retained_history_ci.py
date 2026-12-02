@@ -234,12 +234,15 @@ def test_retained_download_binds_run_archive_and_staged_files(tmp_path, defect, 
     })
     phases = {name: {'status': 'passed'} for name in (
         'candidate_artifacts_prepared', 'candidate_staging', 'build_cache_cleanup',
-        'baseline_download', 'qa_profile_setup', 'baseline_install_launch', 'candidate_upgrade',
-        'candidate_removal', 'baseline_rollback', 'baseline_removal', 'candidate_clean_install',
-        'candidate_clean_removal', 'cleanup', 'overall',
+        'baseline_download', 'qa_profile_setup',
+        'alpha5_baseline_install_launch', 'alpha5_candidate_upgrade',
+        'alpha5_candidate_removal', 'alpha5_baseline_rollback', 'alpha5_baseline_removal',
+        'beta3_baseline_install_launch', 'beta3_candidate_upgrade',
+        'beta3_candidate_removal', 'beta3_baseline_rollback', 'beta3_baseline_removal',
+        'candidate_clean_install', 'candidate_clean_removal', 'cleanup', 'overall',
     )}
     if defect == 'phase':
-        del phases['baseline_rollback']
+        del phases['beta3_baseline_rollback']
     files['qa/candidate-phase-status.json'] = json.dumps({
         'schema': 1, 'commit': commit, 'version': version, 'overallStatus': 'passed', 'phases': phases,
     })
@@ -677,8 +680,47 @@ assert.deepEqual(result.observations.records,[records[0],records[2]]);
     assert res.returncode == 0, res.stdout + res.stderr
 
 
-@pytest.mark.parametrize('mode', ['success', 'verification-failure', 'settings-failure', 'sentinels-failure', 'baseline-initialize', 'baseline-read',
-    'candidate-upgrade-read-mutate', 'candidate-relaunch-verify', 'baseline-rollback-read', 'cleanup-failure'])
+def test_real_retained_sentinel_initializer_and_verifier(tmp_path):
+    """Dot-source retained-history-ci.ps1 standalone (no stubs) and verify missing/tampered sentinels fail."""
+    user_data = tmp_path / 'profile' / 'Eve'
+    cache_root = tmp_path / 'hf'
+    gpu_root = tmp_path / 'gpu-packs'
+    base_cmd = (
+        f"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; "
+        f". {ps_literal(ROOT / 'scripts/retained-history-ci.ps1')}; "
+        f"function Write-Step {{ param($Message) }}; "
+        f"Initialize-SyntheticSentinels -UserDataDir {ps_literal(user_data)} -CacheRoot {ps_literal(cache_root)} -GpuPackRoot {ps_literal(gpu_root)}; "
+        f"Assert-SyntheticSentinelSet -UserDataDir {ps_literal(user_data)} -CacheRoot {ps_literal(cache_root)} -GpuPackRoot {ps_literal(gpu_root)}"
+    )
+    ok = subprocess.run(['pwsh', '-NoProfile', '-Command', base_cmd], capture_output=True, text=True, timeout=15)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+
+    fail_cmd = (
+        f"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; "
+        f". {ps_literal(ROOT / 'scripts/retained-history-ci.ps1')}; "
+        f"Assert-SyntheticSentinelSet -UserDataDir {ps_literal(user_data)} -CacheRoot {ps_literal(cache_root)} -GpuPackRoot {ps_literal(gpu_root)}"
+    )
+    for target, original, expected in [
+        (user_data / 'installer-lifecycle-sentinel.txt', 'eve-alpha7-profile-sentinel', 'Synthetic Eve profile sentinel'),
+        (cache_root / 'installer-lifecycle-sentinel.txt', 'eve-alpha7-cache-sentinel', 'Synthetic model cache sentinel'),
+        (gpu_root / 'installer-lifecycle-sentinel.txt', 'eve-alpha7-gpu-pack-sentinel', 'Synthetic GPU pack sentinel'),
+    ]:
+        target.unlink()
+        res = subprocess.run(['pwsh', '-NoProfile', '-Command', fail_cmd], capture_output=True, text=True, timeout=15)
+        assert res.returncode != 0
+        assert expected in res.stderr
+
+        for tampered in ('tampered', original.upper()):
+            target.write_text(tampered, encoding='utf-8')
+            res = subprocess.run(['pwsh', '-NoProfile', '-Command', fail_cmd], capture_output=True, text=True, timeout=15)
+            assert res.returncode != 0
+            assert expected in res.stderr
+
+        target.write_text(original, encoding='utf-8')
+
+
+@pytest.mark.parametrize('mode', ['success', 'verification-failure', 'settings-failure', 'sentinels-failure', 'gpu-pack-removed', 'baseline-initialize', 'baseline-read',
+    'candidate-upgrade-read-mutate', 'candidate-relaunch-verify', 'baseline-rollback-read', 'beta3_baseline_rollback_read', 'cleanup-failure'])
 def test_real_history_sequence_never_passes_failed_observation(tmp_path, mode):
     res = subprocess.run(['pwsh', '-NoProfile', '-File',
         str(ROOT / 'server/tests/fixtures/retained-history-sequence.ps1'),
@@ -688,29 +730,32 @@ def test_real_history_sequence_never_passes_failed_observation(tmp_path, mode):
     assert f'SEQUENCE_PROOF={mode}' in res.stdout
 
 
-@pytest.mark.parametrize('phase,appearance,mismatch,rejection,auto_start', [
-    ('baseline-read', None, False, None, False),
-    ('candidate-relaunch-verify', 'light', False, None, False),
-    ('candidate-relaunch-verify', 'light', False, None, 'absent'),
-    ('candidate-relaunch-verify', 'dark', False, 'Saved appearance did not persist', False),
-    ('baseline-rollback-read', None, False, None, False),
-    ('baseline-rollback-read', None, False, 'Server auto-start must stay disabled', True),
-    ('baseline-rollback-read', 'light', False, 'Baseline unexpectedly reports appearance', False),
-    ('baseline-read', None, True, 'History records changed, duplicated or missing', False),
+@pytest.mark.parametrize('phase,version,appearance,mismatch,rejection,auto_start', [
+    ('baseline-read', '0.8.2-alpha.5', None, False, None, False),
+    ('baseline-read', '0.9.0-beta.3', 'dark', False, None, 'absent'),
+    ('baseline-read', '0.9.0-beta.3', 'light', False, 'Seeded appearance was not read by baseline', 'absent'),
+    ('candidate-relaunch-verify', '0.9.0-beta.3', 'light', False, None, False),
+    ('candidate-relaunch-verify', '0.9.0-beta.3', 'light', False, None, 'absent'),
+    ('candidate-relaunch-verify', '0.9.0-beta.3', 'dark', False, 'Saved appearance did not persist', False),
+    ('baseline-rollback-read', '0.8.2-alpha.5', None, False, None, False),
+    ('baseline-rollback-read', '0.8.2-alpha.5', None, False, 'Server auto-start must stay disabled', True),
+    ('baseline-rollback-read', '0.8.2-alpha.5', 'light', False, 'Baseline unexpectedly reports appearance', False),
+    ('baseline-rollback-read', '0.9.0-beta.3', 'light', False, None, 'absent'),
+    ('baseline-rollback-read', '0.9.0-beta.3', 'dark', False, 'Saved appearance did not survive rollback', 'absent'),
+    ('baseline-read', '0.8.2-alpha.5', None, True, 'History records changed, duplicated or missing', False),
 ])
-def test_real_observer_checks_history_and_appearance_persistence(phase, appearance, mismatch, rejection, auto_start):
-    """Observe History without Settings and reject lost saved appearance after restart.
+def test_real_observer_checks_history_and_appearance_persistence(phase, version, appearance, mismatch, rejection, auto_start):
+    """Observe History without Settings and reject lost saved appearance after restart or rollback.
 
     The pinned alpha.5 baseline predates the appearance setting, so its fixture omits it.
-    Candidates no longer report serverAutoStart; the launch environment keeps their
-    speech service stopped instead.
+    Newer baselines (v0.9.0-beta.3) and candidates report appearance and no longer report
+    serverAutoStart; the launch environment keeps their speech service stopped instead.
     """
     settings = {'startMinimized': False}
     if auto_start != 'absent':
         settings['serverAutoStart'] = auto_start
     if appearance is not None:
         settings['appearance'] = appearance
-    version = '0.9.0-beta.3' if phase.startswith('candidate-') else '0.8.2-alpha.5'
     probe = (ROOT / 'scripts/retained-history-probe.mjs').as_uri()
     code = f"""
 import assert from 'node:assert/strict';
@@ -726,7 +771,7 @@ const document={{
  querySelector(s){{if(s==='button[data-view="history"]')return historyButton;
    if(s==='input[type="search"]')return navigated?{{}}:null;return null;}},
  querySelectorAll(s){{if(s==='button')return [historyButton,settingsButton];
-   if(s!=={json.dumps('[data-history-entry] .entry-text' if phase.startswith('candidate-') else 'button[aria-expanded] > p:first-of-type')})return [];
+   if(s!=={json.dumps('button[aria-expanded] > p:first-of-type' if version == '0.8.2-alpha.5' else '[data-history-entry] .entry-text')})return [];
    return rows.map(r=>({{textContent:r.text,closest:()=>null,getBoundingClientRect:()=>({{width:20,height:10}})}}));}}
 }};
 const window={{murmurMain:{{getAppVersion:()=> '{version}',

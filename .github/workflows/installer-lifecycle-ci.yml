@@ -98,7 +98,7 @@ jobs:
           node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false } } }).catch(e => { console.error(e); process.exitCode=1; })"
           if ($LASTEXITCODE -ne 0) { throw 'Unsigned QA packaging failed.' }
 
-      - name: Run isolated alpha.5 to candidate lifecycle
+      - name: Run isolated baseline-to-candidate lifecycle
         id: lifecycle
         shell: pwsh
         env:
