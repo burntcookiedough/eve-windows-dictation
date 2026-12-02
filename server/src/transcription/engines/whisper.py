@@ -26,7 +26,7 @@ from transcription.model_download import (
     update_model_download_state,
 )
 from transcription.types import TranscribeOptions, TranscribeResult, TranscribeSegment, TranscribeWord, resolve_option
-from transcription.errors import CudaLoadError, IncompleteTranscriptionError, VramExhaustedError
+from transcription.errors import CudaLoadError, IncompleteTranscriptionError, VramExhaustedError, iter_exception_chain
 
 logger = logging.getLogger(__name__)
 
@@ -68,28 +68,9 @@ class WhisperTranscribeOptions:
     vad_parameters: dict[str, int | float]
 
 
-def _iter_exception_chain(exc: BaseException) -> list[BaseException]:
-    """Walk exception causes/contexts without raising on None."""
-    seen: set[int] = set()
-    stack = [exc]
-    chain: list[BaseException] = []
-    while stack:
-        current = stack.pop()
-        if current is None:
-            continue
-        current_id = id(current)
-        if current_id in seen:
-            continue
-        seen.add(current_id)
-        chain.append(current)
-        stack.append(current.__context__)
-        stack.append(current.__cause__)
-    return chain
-
-
 def _is_network_error(exc: BaseException) -> bool:
     """Detect TLS/network errors that local-only loading can recover from."""
-    for e in _iter_exception_chain(exc):
+    for e in iter_exception_chain(exc):
         msg = str(e)
         if any(marker.lower() in msg.lower() for marker in _NETWORK_ERROR_MARKERS):
             return True
@@ -98,7 +79,7 @@ def _is_network_error(exc: BaseException) -> bool:
 
 def _is_cuda_dll_error(exc: BaseException) -> bool:
     """Detect missing CUDA DLL errors for clearer startup diagnostics."""
-    for e in _iter_exception_chain(exc):
+    for e in iter_exception_chain(exc):
         msg = str(e).lower()
         if "cuda runtime dll" in msg:
             return True
@@ -111,7 +92,7 @@ def _is_cuda_dll_error(exc: BaseException) -> bool:
 
 def _is_cuda_error(exc: BaseException) -> bool:
     """Detect general CUDA initialization failures during Whisper model loading."""
-    for e in _iter_exception_chain(exc):
+    for e in iter_exception_chain(exc):
         msg = str(e).lower()
         if any(marker in msg for marker in _CUDA_ERROR_MARKERS):
             return True

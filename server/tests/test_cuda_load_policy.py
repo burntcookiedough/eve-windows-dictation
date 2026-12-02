@@ -19,6 +19,7 @@ from transcription.factory import (
     shutdown_model_runtime,
 )
 from transcription.faster_whisper_adapter import FasterWhisperAdapter
+from transcription.model_download import DownloadDiskPreflightError
 
 
 def _make_settings(
@@ -287,3 +288,56 @@ def test_session_cpu_env_overrides_leave_saved_settings_untouched(
         assert persisted["whisper_language"] == "fr"
     finally:
         monkeypatch.setattr(config_module, "_settings", None)
+
+
+@pytest.mark.asyncio
+async def test_disk_preflight_failure_reports_preparation_failed_not_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        whisper,
+        "get_repo_cache_status",
+        lambda repo_id: SimpleNamespace(
+            status="missing",
+            cached=False,
+            detail="missing",
+            snapshot_path=None,
+            repo_path=None,
+            missing_files=["model.bin"],
+            partial_files=[],
+        ),
+    )
+    monkeypatch.setattr(
+        whisper,
+        "check_download_disk_space",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            DownloadDiskPreflightError("Not enough free space to prepare the selected model.")
+        ),
+    )
+
+    settings = SimpleNamespace(
+        whisper_model="large-v3-turbo",
+        whisper_device="cuda",
+        whisper_compute_type="float16",
+        whisper_language="en",
+        whisper_beam_size=1,
+        whisper_temperature=0.0,
+        whisper_condition_on_previous_text=False,
+        whisper_without_timestamps=True,
+        whisper_vad_filter=True,
+        whisper_vad_min_silence_duration_ms=500,
+        whisper_vad_speech_pad_ms=200,
+        whisper_vad_threshold=0.5,
+    )
+    await shutdown_model_runtime()
+    runtime = init_model_runtime(settings, adapter=FasterWhisperAdapter())
+    try:
+        with pytest.raises(DownloadDiskPreflightError):
+            await runtime.start()
+
+        payload = runtime_status_to_engine_payload(runtime.status())
+        assert payload["status"] == "error"
+        assert payload["error_code"] == "preparation_failed"
+        assert payload["pending"]["error_code"] == "preparation_failed"
+    finally:
+        await shutdown_model_runtime()

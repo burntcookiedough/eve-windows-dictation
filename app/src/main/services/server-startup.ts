@@ -7,14 +7,6 @@ import type { ServerPidFile } from '../../shared/types.js';
  */
 export const START_PID_TIMEOUT_MS = 180_000;
 export const START_HEALTH_TIMEOUT_MS = 180_000;
-/**
- * Maximum time a GPU-launched server may spend in non-downloading model loading
- * before Eve stops it and restarts once CPU-only with the CPU default model.
- * Cached GPU loads on RTX 3060 Laptop measured 1.2-1.4 s (small), 4.2-4.6 s
- * (large-v3-turbo default), and 7.6-8.6 s (large-v3); 15 s gives >3x headroom
- * over the default model while bounding a hung CUDA init.
- */
-export const GPU_MODEL_READY_TIMEOUT_MS = 15_000;
 export const CPU_FALLBACK_MODEL = 'small';
 
 export interface PidWaitClock {
