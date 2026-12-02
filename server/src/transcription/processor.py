@@ -336,7 +336,7 @@ class TranscriptionProcessor:
         progress_callback: Callable[[int, int], Awaitable[None]] | None,
         perf_collector: dict[str, float] | None,
     ) -> TranscribeResult:
-        """Committed text plus the uncommitted tail, decoded at most once more."""
+        """Keep committed text and decode any uncommitted audio."""
         audio_buffer = self._context.audio_buffer
         total = audio_buffer.sample_count
         state = self._committed.copy()
@@ -375,6 +375,7 @@ class TranscriptionProcessor:
                 audio = audio_buffer.get_audio_range_float32(tail.start_sample, total)
                 if len(audio) == 0:
                     return state.to_result()
+                retrying_empty = False
                 while True:
                     result = await self._run_transcribe(
                         audio,
@@ -382,22 +383,36 @@ class TranscriptionProcessor:
                         options=self._tail_options(tail),
                         perf_collector=perf_collector,
                     )
+                    empty = not result.text.strip()
+                    if retrying_empty and empty:
+                        break
                     resume = uncovered_start(self._context.speech_activity, Decode(tail, result))
                     if resume is None:
                         state.append(Decode(tail, result))
                         return state.to_result()
+                    retrying_empty = empty
                     if resume <= tail.logical_start_sample:
                         # The decode heard only overlap; decode again from the pause.
                         tail = replace(tail, start_sample=resume)
                     else:
                         # The decode stopped at a pause; decode the speech after it.
-                        state.append(Decode(replace(tail, end_sample=resume, logical_end_sample=resume), result))
+                        if not empty:
+                            state.append(Decode(replace(tail, end_sample=resume, logical_end_sample=resume), result))
                         tail = AudioChunk(1, 1, resume, total, resume, total)
                     audio = audio_buffer.get_audio_range_float32(resume, total)
+                # Speech activity triggered the retry. Keep the Lab draft if
+                # no final decode recovered text from the tail.
+                if (
+                    cached is not None
+                    and cached.result.text.strip()
+                    and state.end_sample == self._committed.end_sample
+                ):
+                    state.append(cached)
+                raise IncompleteTranscriptionError("Final transcription returned no text after retry.")
         except IncompleteTranscriptionError as error:
             if state.texts:
-                recovered = error.last_result or TranscribeResult(text="", confidence=0.0, last_speech_end=None)
-                state.append(Decode(tail, recovered))
+                if error.last_result is not None:
+                    state.append(Decode(tail, error.last_result))
                 error.last_result = state.to_result()
             raise
         except Exception as error:
