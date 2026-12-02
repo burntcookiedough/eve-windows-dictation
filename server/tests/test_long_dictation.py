@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from audio.buffer import AudioBuffer
+from audio.speech_activity import SpeechActivity
 from session.context import SessionContext
 import transcription.processor as processor_module
 from transcription.errors import VramExhaustedError
@@ -251,6 +252,7 @@ async def test_final_uses_single_pass_below_threshold(monkeypatch: pytest.Monkey
         session_id="short",
         audio_buffer=buf,
         hotwords=None,
+        speech_activity=SpeechActivity(),
     )
 
     monkeypatch.setattr(processor_module, "get_settings", lambda: _settings())

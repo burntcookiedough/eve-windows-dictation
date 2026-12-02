@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -766,6 +767,120 @@ async def test_hotwords_reach_commit_partial_and_final_decodes(engine) -> None:
         await processor.transcribe_final()
         assert processor._committed.texts
         assert {call[2] for call in engine.calls} == {"Eve, Murmur"}
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+def _first_pause(audio: np.ndarray) -> int:
+    """Middle of the first quiet stretch of at least 0.5 s between words."""
+    frame = RATE // 100
+    count = len(audio) // frame
+    loud = np.median(np.abs(audio[: count * frame].reshape(count, frame)), axis=1) * 32768.0 > 500
+    heard, quiet_start = False, None
+    for index, is_loud in enumerate(loud):
+        if not is_loud:
+            if heard and quiet_start is None:
+                quiet_start = index
+            continue
+        if quiet_start is not None and index - quiet_start >= 50:
+            return (quiet_start + index) // 2 * frame
+        heard, quiet_start = True, None
+    return len(audio)
+
+
+class _EarlyStopSession(_WordSession):
+    """Whisper ending a decode at a sentence pause although speech follows (#289).
+
+    Like faster-whisper, a decode without timestamps reports its whole window
+    as heard, so only a timed decode shows where it stopped.
+    """
+
+    def transcribe(self, audio, *, hotwords=None, options=None) -> TranscribeResult:
+        self.calls.append((len(audio), options, hotwords))
+        heard = _recognize(audio[: _first_pause(audio)], options)
+        timed = options is not None and options.without_timestamps is False
+        if timed or heard.last_speech_end is None:
+            return heard
+        return replace(heard, last_speech_end=len(audio) / RATE)
+
+
+@pytest.fixture
+def early_stop(monkeypatch, engine) -> _EarlyStopSession:
+    session = _EarlyStopSession()
+    runtime = SimpleNamespace(
+        open_session=lambda _id: SimpleNamespace(session=session, close=lambda: None),
+    )
+    monkeypatch.setattr(processor_module, "get_model_runtime", lambda: runtime)
+    return session
+
+
+@pytest.mark.parametrize("phrases", [[6, 5], [4, 5, 3], [7, 1]])
+async def test_final_decodes_speech_after_a_decode_that_stopped_at_a_pause(early_stop, phrases) -> None:
+    audio, expected = _speech(phrases)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio)
+        assert early_stop.calls == []  # Too short to seal: one decode at stop.
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+        assert len(early_stop.calls) == len(phrases)
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_final_never_reuses_a_lab_draft_that_stopped_at_a_pause(early_stop) -> None:
+    audio, expected = _speech([6, 5], trailing_s=1.0)
+    context = _context(lab=True)
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio)
+        assert processor._tail is not None
+        assert is_settled(context.audio_buffer, processor._tail, len(audio))
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_commit_that_stopped_at_a_pause_leaves_the_rest_uncommitted(early_stop) -> None:
+    audio, expected = _speech([5, 6, 4, 7, 5, 6, 5, 4])
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio)
+        assert processor._committed.texts
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+@pytest.mark.parametrize("phrases,options", [
+    ([12], None),  # No pause: the fast untimed decode cannot stop early.
+    ([6, 5], processor_module._TIMED_TAIL_OPTIONS),
+])
+async def test_complete_final_decode_runs_once(engine, phrases, options) -> None:
+    audio, expected = _speech(phrases)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio)
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+        assert [call[1] for call in engine.calls] == [options]
     finally:
         processor.close()
         context.audio_buffer.close()

@@ -112,7 +112,10 @@ session estimates its noise floor from recent 32 ms RMS windows classified as
 background, limits how quickly the floor can rise, and caps the activity
 threshold between 0.001 and 0.12. With that fallback,
 commits use forced boundaries with overlap. The regular dictation final decodes
-any nonempty uncommitted tail.
+any nonempty uncommitted tail. Whisper can end a decode at a sentence pause
+although speech follows, so a tail that holds a pause decodes with timestamps.
+When a decode ends before speech that follows a pause, a commit leaves that
+speech in the tail and the final decodes it.
 
 ### stop (Client → Server)
 
