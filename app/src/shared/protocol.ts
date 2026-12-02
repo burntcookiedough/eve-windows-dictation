@@ -4,7 +4,7 @@
 export interface ControlFrameStart {
   frame: 'control';
   type: 'start';
-  silence_timeout: number | null;
+  silence_timeout: number;
   speculative_partials?: true;
   hotwords?: string;
   trace_id?: string;

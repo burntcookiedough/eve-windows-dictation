@@ -81,9 +81,9 @@ into a small timer pill while you talk, and disappears when the text is pasted.
 ## What it does
 
 - **Two ways to talk.** Use <kbd>Ctrl</kbd>+<kbd>Win</kbd> for quick notes: hold to talk, or switch
-  to toggle (which stops after 15 seconds without speech by default). For long dictation, press
-  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Win</kbd> to start and again to stop; it does not
-  auto-stop during pauses.
+  to toggle (which stops after 15 seconds without speech by default). For Long dictation, press
+  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Win</kbd> to start and again to stop. Long also stops
+  after 10 minutes of silence.
 - **Long dictation that stays light.** Long recordings are spooled to a temporary file
   and transcribed in chunks, so memory use stays flat. The audio is deleted when the session ends.
 - **Text goes where you need it.** By default, Eve pastes into the window you started in. It then

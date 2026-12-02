@@ -64,22 +64,11 @@ class TestStartFrame:
         with pytest.raises(ValidationError):
             StartFrame.model_validate(data)
 
-    def test_start_frame_invalid_timeout(self) -> None:
-        """Start frame rejects non-positive timeout."""
+    @pytest.mark.parametrize("timeout", [None, True, "15", 0, -1, float("inf"), float("nan")])
+    def test_start_frame_invalid_timeout(self, timeout) -> None:
+        """Start frame requires a finite positive number."""
         with pytest.raises(ValidationError):
-            StartFrame(silence_timeout=0)
-
-        with pytest.raises(ValidationError):
-            StartFrame(silence_timeout=-1.0)
-
-    def test_start_frame_null_timeout_disables_silence_autostop(self) -> None:
-        """Start frame accepts null silence_timeout to disable silence auto-stop."""
-        frame = StartFrame.model_validate(
-            {"frame": "control", "type": "start", "silence_timeout": None}
-        )
-
-        assert frame.silence_timeout is None
-        assert frame.model_dump()["silence_timeout"] is None
+            StartFrame.model_validate({"silence_timeout": timeout})
 
     def test_start_frame_serialization(self) -> None:
         """Start frame serializes correctly."""

@@ -453,7 +453,6 @@ export interface Settings {
   longHotkey: Hotkey;
   holdToTalk: boolean;
   delivery: DeliveryMode;
-  /** Seconds of silence before auto-stop in toggle-mode Quick dictation. */
   silenceTimeout: number;
   // Post-processing
   appendPeriod: boolean;

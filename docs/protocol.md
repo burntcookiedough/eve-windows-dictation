@@ -92,7 +92,7 @@ Initiates a transcription session.
 | `frame` | string | yes | `"control"` |
 | `type` | string | yes | `"start"` |
 | `trace_id` | string | no | Optional correlation token (1–64 chars `[a-zA-Z0-9_.-]`); see [Optional test timing diagnostics](#optional-test-timing-diagnostics) |
-| `silence_timeout` | number \| null | yes | Seconds of silence before auto-stop, or `null` to disable speech-silence auto-stop |
+| `silence_timeout` | number | yes | Finite positive number of seconds of silence before auto-stop |
 | `speculative_partials` | boolean | no | Defaults to false. The developer Lab sends true to receive live drafts below the long dictation threshold. |
 | `hotwords` | string | no | Comma-separated hint phrases to bias recognition toward custom terms |
 
@@ -101,10 +101,13 @@ Initiates a transcription session.
 - Already received `start` this session: ignore silently
 - Missing/invalid fields: respond with `error` (code `invalid_start`), close connection
 
+Long dictation stops after 10 minutes of silence. Toggle Quick uses the
+configured silence timeout and defaults to 15 seconds.
+
 Omitting `speculative_partials` now selects final-only dictation, including
 hold-to-talk Quick, toggle Quick, and Long. The server processes incoming PCM
-with a streaming voice detector to time auto-stop (when `silence_timeout` is
-non-null) and find recording-time pauses for incremental commits. A pause seal also checks frame RMS within 200 ms of
+with a streaming voice detector to time auto-stop and find recording-time pauses
+for incremental commits. A pause seal also checks frame RMS within 200 ms of
 the cut against a noise floor measured before that pause. If Silero fails, the
 session estimates its noise floor from recent 32 ms RMS windows classified as
 background, limits how quickly the floor can rise, and caps the activity
@@ -277,7 +280,7 @@ Server is about to close the connection. Sent after the terminal `final` text fr
 | Reason | Meaning |
 |--------|---------|
 | `stop_received` | Client sent `stop` |
-| `silence_timeout` | No speech detected for configured duration (when `silence_timeout` is set), or audio frames stopped arriving |
+| `silence_timeout` | No speech detected for configured duration |
 
 **Client behavior:** Prepare for connection close. No further frames will arrive.
 
@@ -554,7 +557,7 @@ A session ends when any of the following occur:
 
 1. **Client sends `stop`** — Server finalizes, sends terminal `final` (possibly empty), sends `closing` with reason `stop_received`, closes connection.
 
-2. **Silence timeout** — When `silence_timeout` is non-null and no speech is detected for `silence_timeout` seconds, or when no initial or subsequent audio arrives within the server's audio-reception timeout. Server sends terminal `final` (possibly empty), sends `closing` with reason `silence_timeout`, closes connection.
+2. **Silence timeout** — No speech detected for `silence_timeout` seconds. Server sends terminal `final` (possibly empty), sends `closing` with reason `silence_timeout`, closes connection.
 
 3. **Client closes connection** — Server treats as implicit stop, cleans up resources.
 

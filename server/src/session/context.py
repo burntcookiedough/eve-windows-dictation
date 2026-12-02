@@ -24,7 +24,7 @@ class SessionContext:
     audio_buffer: AudioBuffer = field(default_factory=AudioBuffer)
 
     # Configuration from start frame
-    silence_timeout: float | None = 5.0
+    silence_timeout: float = 5.0
     speculative_partials: bool = False
     hotwords: str | None = None
 

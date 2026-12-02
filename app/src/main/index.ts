@@ -21,7 +21,7 @@ import { autoPasteEnabled, deliveryMode, getReleaseCheckState, getSettings, getS
 import { createReleaseUpdateChecker } from './services/release-check.js';
 import { LOCAL_SERVER_URL } from './services/server-api-url.js';
 import type { TextFrameFinal } from '../shared/protocol.js';
-import { GPU_PACK_CTRANSLATE2_BUILD_ID, IPC_CHANNELS } from '../shared/constants.js';
+import { GPU_PACK_CTRANSLATE2_BUILD_ID, IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../shared/constants.js';
 import { buildHotwordsPrompt } from '../shared/hotwords.js';
 import { getAudioFrameLevel } from '../shared/audio-level.js';
 import { getModelProgressShortSummary } from '../shared/model-progress.js';
@@ -33,7 +33,7 @@ import type {
   DictationSessionMode,
   AudioCaptureErrorPayload,
 } from '../shared/types.js';
-import { finalDelivery } from '../shared/types.js';
+import { DEFAULT_SETTINGS, finalDelivery } from '../shared/types.js';
 import { createLogger } from './lib/logger.js';
 import { CaptureSession } from './services/capture-session.js';
 
@@ -262,13 +262,17 @@ async function startRecording(
   positionOverlayOnActiveDisplay(overlayWindow);
   showOverlay(overlayWindow);
 
-  // Initialize transcription service
-  // Silence auto-stop applies only to toggle-mode Quick dictation; hold-mode
-  // Quick stops on key release and Long stops on its hotkey.
-  const isHoldMode = getSetting('holdToTalk');
-  const silenceTimeout = sessionMode === 'quick' && !isHoldMode
-    ? getSetting('silenceTimeout')
-    : null;
+  let silenceTimeout: number;
+  if (sessionMode === 'long') {
+    silenceTimeout = LONG_SILENCE_TIMEOUT_S;
+  } else if (getSetting('holdToTalk')) {
+    silenceTimeout = 300; // Hold-to-talk Quick normally stops on key release.
+  } else {
+    const storedTimeout = getSetting('silenceTimeout');
+    silenceTimeout = Number.isFinite(storedTimeout) && storedTimeout > 0
+      ? storedTimeout
+      : DEFAULT_SETTINGS.silenceTimeout;
+  }
   const hotwords = hotwordsEnabled ? buildHotwordsPrompt(hotwordsCsl) : undefined;
 
   // Development can connect to a separately started localhost server.

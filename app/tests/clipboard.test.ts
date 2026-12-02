@@ -9,7 +9,7 @@ import type { ClipboardCopyOutcome } from '../src/main/services/clipboard.js';
 import { CaptureSession } from '../src/main/services/capture-session.js';
 import { isPasteWarmingUp, PasteAbortCode, resolvePasteHelperPath } from '../src/main/services/paste-helper.js';
 import { recordingDelivery } from '../src/main/services/delivery-status.js';
-import { IPC_CHANNELS } from '../src/shared/constants.js';
+import { IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../src/shared/constants.js';
 import type { TextFrameFinal } from '../src/shared/protocol.js';
 import { DEFAULT_SETTINGS, finalDelivery } from '../src/shared/types.js';
 import type { Settings, TranscriptionEntry } from '../src/shared/types.js';
@@ -1652,7 +1652,8 @@ describe('persistent paste helper', () => {
     }
     let generation = 0;
     const context = {
-      IPC_CHANNELS, app: { isPackaged: false }, serverManager: null, mainWindow: null,
+      IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
+      app: { isPackaged: false }, serverManager: null, mainWindow: null,
       overlayWindow: {
         isDestroyed: () => false,
         webContents: { send: (channel: string, _device: string, _trace: unknown, session: number) => {
