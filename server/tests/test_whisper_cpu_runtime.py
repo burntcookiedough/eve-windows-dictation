@@ -63,51 +63,55 @@ def test_whisper_shutdown_unloads_ctranslate2_model_and_reports_actual_device(
 
 
 @pytest.mark.parametrize(
-    ("content_frames", "max_frames", "expected"),
+    ("content_frames", "expected"),
     [
-        (0, 3000, None),
-        (-1, 3000, None),
-        (1, 3000, 500),
-        (400, 3000, 500),
-        (401, 3000, 1000),
-        (663, 3000, 1000),
-        (900, 3000, 1000),
-        (901, 3000, 1500),
-        (2400, 3000, 2500),
-        (2401, 3000, None),
-        (900, 1500, 1000),
-        (901, 1500, None),
+        (0, None),
+        (-1, None),
+        (1, 500),
+        (400, 500),
+        (401, 1000),
+        (663, 1000),
+        (900, 1000),
+        (901, 1500),
+        (2400, 2500),
+        (2401, None),
     ],
 )
 def test_short_window_target_frames_rounds_up_with_min_tail_padding(
     content_frames: int,
-    max_frames: int,
     expected: int | None,
 ) -> None:
-    assert (
-        whisper._short_window_target_frames(content_frames, max_frames=max_frames)
-        == expected
-    )
+    assert whisper._short_window_target_frames(content_frames) == expected
 
 
 @pytest.mark.parametrize(
-    ("model_name", "model_path", "expected"),
+    ("model_name", "expected"),
     [
-        ("tiny", None, True),
-        ("tiny.en", None, True),
-        ("Systran/faster-whisper-tiny", None, True),
-        ("custom", "C:/models/faster-whisper-tiny.en", True),
-        ("small", None, False),
-        ("Systran/faster-distil-whisper-small.en", None, False),
-        ("custom", "C:/Users/destiny/models/small", False),
+        ("small", True),
+        ("small.en", True),
+        ("base", True),
+        ("base.en", True),
+        ("Small", True),
+        ("Systran/faster-whisper-small", True),
+        ("Systran/faster-whisper-small.en", True),
+        ("Systran/faster-whisper-base", True),
+        ("Systran/faster-whisper-base.en", True),
+        ("large-v3-turbo", False),
+        ("mobiuslabsgmbh/faster-whisper-large-v3-turbo", False),
+        ("medium", False),
+        ("large-v3", False),
+        ("tiny", False),
+        ("tiny.en", False),
+        ("Systran/faster-distil-whisper-small.en", False),
+        ("custom", False),
+        ("C:/Users/destiny/models/small", False),
     ],
 )
-def test_is_tiny_model_excludes_tiny_without_substring_false_positives(
+def test_is_short_window_model_allows_only_measured_models(
     model_name: str,
-    model_path: str | None,
     expected: bool,
 ) -> None:
-    assert whisper._is_tiny_model(model_name, model_path) is expected
+    assert whisper._is_short_window_model(model_name) is expected
 
 
 def _build_short_window_fake_engine(
@@ -123,8 +127,9 @@ def _build_short_window_fake_engine(
     feature_frames: int = 664,
 ):
     model_path = tmp_path / f"{model_name}-model"
-    model_path.mkdir(exist_ok=True)
+    model_path.mkdir(parents=True, exist_ok=True)
     recorded: dict[str, object] = {
+        "feature_calls": 0,
         "encode_arrays": [],
         "generate_calls": [],
         "transcribe_calls": [],
@@ -136,9 +141,11 @@ def _build_short_window_fake_engine(
 
     class FakeFeatureExtractor:
         nb_max_frames = 3000
+        hop_length = 160
         sampling_rate = 16000
 
         def __call__(self, audio: np.ndarray) -> np.ndarray:
+            recorded["feature_calls"] = int(recorded["feature_calls"]) + 1
             recorded["feature_audio_len"] = len(audio)
             return raw_features
 
@@ -300,15 +307,20 @@ def test_short_cpu_window_returns_empty_on_vad_silence_without_encoding(
 
 
 @pytest.mark.parametrize(
-    ("setup_kwargs", "call_options"),
+    ("setup_kwargs", "call_options", "audio_samples"),
     [
-        ({"device": "cuda"}, TranscribeOptions()),
-        ({"model_name": "tiny"}, TranscribeOptions()),
-        ({"without_timestamps": False}, TranscribeOptions()),
-        ({}, TranscribeOptions(without_timestamps=False)),
-        ({}, TranscribeOptions(word_timestamps=True)),
-        ({"is_multilingual": True, "language": ""}, TranscribeOptions()),
-        ({"feature_frames": 2402}, TranscribeOptions()),
+        ({"device": "cuda"}, TranscribeOptions(), 16000),
+        ({"model_name": "large-v3-turbo"}, TranscribeOptions(), 16000),
+        ({"model_name": "tiny"}, TranscribeOptions(), 16000),
+        ({"model_name": "medium"}, TranscribeOptions(), 16000),
+        ({"model_name": "Systran/faster-distil-whisper-small.en"}, TranscribeOptions(), 16000),
+        ({"model_name": "unlisted-custom-model"}, TranscribeOptions(), 16000),
+        ({"without_timestamps": False}, TranscribeOptions(), 16000),
+        ({}, TranscribeOptions(without_timestamps=False), 16000),
+        ({}, TranscribeOptions(word_timestamps=True), 16000),
+        ({"is_multilingual": True, "language": ""}, TranscribeOptions(), 16000),
+        ({"vad_filter": False, "feature_frames": 2402}, TranscribeOptions(), 24 * 16000 + 160),
+        ({"vad_filter": True, "feature_frames": 2402}, TranscribeOptions(), 24 * 16000 + 160),
     ],
 )
 def test_short_cpu_window_falls_back_to_model_transcribe_when_ineligible(
@@ -316,38 +328,72 @@ def test_short_cpu_window_falls_back_to_model_transcribe_when_ineligible(
     monkeypatch,
     setup_kwargs: dict[str, object],
     call_options: TranscribeOptions,
+    audio_samples: int,
 ) -> None:
     engine, _raw_features, recorded = _build_short_window_fake_engine(
         tmp_path, monkeypatch, **setup_kwargs
     )
     _patch_faster_whisper_helpers(
-        monkeypatch, recorded, speech_chunks=[{"start": 0, "end": 16000}]
+        monkeypatch, recorded, speech_chunks=[{"start": 0, "end": audio_samples}]
     )
 
     result = engine.create_session().transcribe(
-        np.ones(16000, dtype=np.float32),
+        np.ones(audio_samples, dtype=np.float32),
         options=call_options,
     )
 
     assert result.text == "fallback"
+    assert recorded["feature_calls"] == 0
     assert recorded["encode_arrays"] == []
     assert len(recorded["transcribe_calls"]) == 1
 
 
-def test_short_cpu_window_falls_back_when_model_lacks_native_encode_api(
+def test_short_cpu_window_uses_short_path_when_vad_trims_long_audio_below_limit(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    engine, _raw_features, recorded = _build_short_window_fake_engine(tmp_path, monkeypatch)
-    engine._model = SimpleNamespace(
-        model=engine._model.model,
-        transcribe=engine._model.transcribe,
+    engine, _raw_features, recorded = _build_short_window_fake_engine(
+        tmp_path,
+        monkeypatch,
+        feature_frames=664,
     )
+    _patch_faster_whisper_helpers(
+        monkeypatch, recorded, speech_chunks=[{"start": 0, "end": 106080}]
+    )
+
+    result = engine.create_session().transcribe(np.ones(28 * 16000, dtype=np.float32))
+
+    assert result.text == "hello world"
+    assert recorded["feature_calls"] == 1
+    assert recorded["feature_audio_len"] == 106080
+    assert len(recorded["encode_arrays"]) == 1
+    assert recorded["encode_arrays"][0].shape == (80, 1000)
+    assert recorded["transcribe_calls"] == []
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ["small", "small.en", "base", "base.en", "Systran/faster-whisper-small"],
+)
+def test_short_cpu_window_runs_for_every_allowlisted_model(
+    tmp_path: Path,
+    monkeypatch,
+    model_name: str,
+) -> None:
+    engine, _raw_features, recorded = _build_short_window_fake_engine(
+        tmp_path,
+        monkeypatch,
+        model_name=model_name,
+        vad_filter=False,
+    )
+    _patch_faster_whisper_helpers(monkeypatch, recorded, speech_chunks=None)
 
     result = engine.create_session().transcribe(np.ones(16000, dtype=np.float32))
 
-    assert result.text == "fallback"
-    assert len(recorded["transcribe_calls"]) == 1
+    assert result.text == "hello world"
+    assert recorded["feature_calls"] == 1
+    assert len(recorded["encode_arrays"]) == 1
+    assert recorded["transcribe_calls"] == []
 
 
 def test_short_cpu_window_allows_english_only_model_without_explicit_language(

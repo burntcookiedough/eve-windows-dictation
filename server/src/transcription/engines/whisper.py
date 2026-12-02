@@ -2,7 +2,6 @@
 
 import logging
 import os
-import re
 import subprocess
 import time
 from dataclasses import dataclass
@@ -183,30 +182,33 @@ def _build_options(settings: Settings) -> WhisperTranscribeOptions:
 
 _SHORT_WINDOW_BUCKET_FRAMES = 500
 _SHORT_WINDOW_MIN_PAD_FRAMES = 100
-_SHORT_WINDOW_DEFAULT_MAX_FRAMES = 3000
-_TINY_MODEL_PATTERN = re.compile(r"(?:^|[/\\._-])tiny(?:$|[/\\._-])")
+_SHORT_WINDOW_MAX_FRAMES = 3000
+# CPU checkpoints measured on the 5 s min-padded path without repetition loops.
+_SHORT_CPU_WINDOW_MODELS = frozenset({
+    "small",
+    "small.en",
+    "base",
+    "base.en",
+    "systran/faster-whisper-small",
+    "systran/faster-whisper-small.en",
+    "systran/faster-whisper-base",
+    "systran/faster-whisper-base.en",
+})
 
 
-def _is_tiny_model(model_name: str, model_path: str | None = None) -> bool:
-    """Exclude tiny checkpoints where shorter mel windows loop without 30 s padding."""
-    return any(
-        _TINY_MODEL_PATTERN.search(candidate.casefold())
-        for candidate in (model_name, model_path)
-        if candidate
-    )
+def _is_short_window_model(model_name: str) -> bool:
+    """Allow short mel buckets only for measured built-in or Systran model IDs."""
+    return model_name.strip().casefold() in _SHORT_CPU_WINDOW_MODELS
 
 
-def _short_window_target_frames(
-    content_frames: int,
-    max_frames: int = _SHORT_WINDOW_DEFAULT_MAX_FRAMES,
-) -> int | None:
+def _short_window_target_frames(content_frames: int) -> int | None:
     """Round short frames up to 500-frame buckets with >= 100 tail pad frames."""
     if content_frames <= 0:
         return None
     padded_min = content_frames + _SHORT_WINDOW_MIN_PAD_FRAMES
     buckets = (padded_min + _SHORT_WINDOW_BUCKET_FRAMES - 1) // _SHORT_WINDOW_BUCKET_FRAMES
     target = max(_SHORT_WINDOW_BUCKET_FRAMES, buckets * _SHORT_WINDOW_BUCKET_FRAMES)
-    return target if target < max_frames else None
+    return target if target < _SHORT_WINDOW_MAX_FRAMES else None
 
 
 # Approximate on-disk sizes for advanced built-in names that are intentionally
@@ -418,7 +420,7 @@ class WhisperEngine:
     def create_session(self) -> "WhisperSession":
         short_cpu_window = (
             not self._cuda_active
-            and not _is_tiny_model(self._model_name, self._model_path)
+            and _is_short_window_model(self._model_name)
         )
         return WhisperSession(
             self._model,
@@ -472,21 +474,8 @@ class WhisperSession:
         if not self._short_cpu_window or not without_timestamps or word_timestamps:
             return None
 
-        feature_extractor = getattr(self._model, "feature_extractor", None)
-        encode = getattr(self._model, "encode", None)
-        generate_segments = getattr(self._model, "generate_segments", None)
-        native_model = getattr(self._model, "model", None)
-        hf_tokenizer = getattr(self._model, "hf_tokenizer", None)
-        if not (
-            callable(feature_extractor)
-            and callable(encode)
-            and callable(generate_segments)
-            and native_model is not None
-            and hf_tokenizer is not None
-        ):
-            return None
-
-        is_multilingual = bool(getattr(native_model, "is_multilingual", True))
+        native_model = self._model.model
+        is_multilingual = bool(native_model.is_multilingual)
         language = self._options.language
         if language is None:
             if is_multilingual:
@@ -495,6 +484,9 @@ class WhisperSession:
         elif not is_multilingual and language != "en":
             language = "en"
 
+        # Relies on faster-whisper 1.2.1 internals (Tokenizer, TranscriptionOptions,
+        # FeatureExtractor hop length, restore_speech_timestamps); re-run replay
+        # benchmarks before bumping faster-whisper or ctranslate2.
         from faster_whisper.transcribe import (
             Tokenizer,
             TranscriptionOptions,
@@ -519,14 +511,14 @@ class WhisperSession:
         if len(processed_audio) == 0:
             return ()
 
+        feature_extractor = self._model.feature_extractor
+        # Skip feature extraction when post-VAD length already exceeds the short window limit.
+        if _short_window_target_frames(len(processed_audio) // int(feature_extractor.hop_length)) is None:
+            return None
+
         features = feature_extractor(processed_audio)
         content_frames = int(features.shape[-1]) - 1
-        max_frames = int(
-            getattr(feature_extractor, "nb_max_frames", _SHORT_WINDOW_DEFAULT_MAX_FRAMES)
-        )
-        target_frames = _short_window_target_frames(
-            content_frames, max_frames=max_frames
-        )
+        target_frames = _short_window_target_frames(content_frames)
         if target_frames is None:
             return None
 
@@ -538,10 +530,10 @@ class WhisperSession:
             ((0, 0), (0, target_frames - content_frames)),
             constant_values=pad_value,
         )
-        encoder_output = encode(padded)
+        encoder_output = self._model.encode(padded)
 
         tokenizer = Tokenizer(
-            hf_tokenizer,
+            self._model.hf_tokenizer,
             is_multilingual,
             task="transcribe",
             language=language,
@@ -574,7 +566,7 @@ class WhisperSession:
             hallucination_silence_threshold=None,
             hotwords=hotwords,
         )
-        segments = generate_segments(
+        segments = self._model.generate_segments(
             features,
             tokenizer,
             tx_options,
@@ -582,9 +574,8 @@ class WhisperSession:
             encoder_output=encoder_output,
         )
         if speech_chunks:
-            sampling_rate = int(getattr(feature_extractor, "sampling_rate", 16000))
             segments = restore_speech_timestamps(
-                segments, speech_chunks, sampling_rate
+                segments, speech_chunks, int(feature_extractor.sampling_rate)
             )
         return segments
 
