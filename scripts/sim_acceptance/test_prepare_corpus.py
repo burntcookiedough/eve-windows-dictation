@@ -138,3 +138,45 @@ class CorpusDownloadTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                     prepare_corpus.source_file(root, pin)
             self.assertFalse((root / pin["filename"]).exists())
+
+
+class EntitySpanTests(unittest.TestCase):
+    def test_pronoun_one_is_not_annotated_as_number(self):
+        cases = (
+            "EVERY ONE IN LONDON KNEW LOUIS",
+            "ANY ONE CAN READ THIS ONE OR THAT ONE",
+            "NO ONE TOLD SOME ONE WHICH ONE OR EACH ONE",
+            "EITHER ONE OR NEITHER ONE HELPED ONE ANOTHER",
+            "ANOTHER ONE FOUND ONE'S OWN WAY BY ONE SELF",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual([span for span in prepare_corpus.entity_spans(text) if span[2] == "number"], [])
+
+    def test_real_numbers_and_names_remain_annotated(self):
+        text = "EVERY ONE BOUGHT ONE HUNDRED AND TWENTY ONE BOOKS AND ONE MAP IN FRANCE"
+        spans = prepare_corpus.entity_spans(text)
+        words = prepare_corpus.normalize_text(text).split()
+        extracted = [(" ".join(words[start:end]), kind) for start, end, kind in spans]
+        self.assertEqual(
+            extracted,
+            [
+                ("one hundred and twenty one", "number"),
+                ("one", "number"),
+                ("france", "name-or-term"),
+            ],
+        )
+
+    def test_multiword_number_after_pronoun_prefix_remains_annotated(self):
+        text = "EVERY ONE HUNDRED MILES LOUIS SAW TWENTY ONE SHIPS"
+        spans = prepare_corpus.entity_spans(text)
+        words = prepare_corpus.normalize_text(text).split()
+        extracted = [(" ".join(words[start:end]), kind) for start, end, kind in spans]
+        self.assertEqual(
+            extracted,
+            [
+                ("one hundred", "number"),
+                ("louis", "name-or-term"),
+                ("twenty one", "number"),
+            ],
+        )

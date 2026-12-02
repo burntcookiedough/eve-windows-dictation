@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.sim_acceptance import score
+from scripts.sim_acceptance import prepare_corpus, score
 from scripts.sim_acceptance.score import CANDIDATE, ORIGINAL_RETAINED_CANDIDATE, assess, render, score_text
 
 NEW_CANDIDATE = {
@@ -106,8 +106,100 @@ class AcceptanceScoreTests(unittest.TestCase):
 
     def test_vocab_requires_exact_reference_position(self):
         clip = {"reference": "At nine Lucy named twenty one", "entities": [[4, 6, "number"]]}
-        self.assertEqual(score_text(clip, "At 9 Lucy named twenty one")["entities_exact"], 1)
-        self.assertEqual(score_text(clip, "At nine Lucy named 21")["entities_exact"], 0)
+        same_words = score_text(clip, "At 9 Lucy named twenty one")
+        self.assertEqual(same_words["entities_exact"], 1)
+        self.assertEqual(same_words["entities_literal_exact"], 1)
+        normalized = score_text(clip, "At nine Lucy named 21")
+        self.assertEqual(normalized["entities_exact"], 1)
+        self.assertEqual(normalized["entities_literal_exact"], 0)
+        swapped = score_text(clip, "At twenty one Lucy named nine")
+        self.assertEqual(swapped["entities_exact"], 0)
+        self.assertEqual(swapped["entities_literal_exact"], 0)
+
+    def test_entity_scorer_accepts_normalization_artifacts_and_rejects_genuine_errors(self):
+        # Category "a" cases from beta1-entity-scoring-audit.md: number formats,
+        # titles, British spellings, and excluded indefinite-pronoun "one".
+        artifact_cases = (
+            ("WE SAW TEN AND TWELVE SHIPS", "We saw 10 and 12 ships.", 2, 0),
+            ("THE SIXTH OF EIGHTEEN THIRTY", "The 6th of 1830.", 2, 0),
+            ("WE SAW THREE CASES", "We saw 3wir cases.", 1, 0),
+            ("IN EIGHTEEN FORTY EIGHT THEN EIGHTEEN FIFTY ONE AND EIGHTEEN FIFTY THREE",
+             "In 1848, then 1851 and 1853.", 3, 0),
+            ("SHIP NINETEEN AND FIFTEEN AND THIRTY CASES", "Ship 19 and 15 and 30 cases.", 3, 0),
+            ("THE AMPHITHEATRE OPENED", "The amphitheater opened.", 1, 0),
+        )
+        for reference, hypothesis, expected_hits, expected_literal in artifact_cases:
+            with self.subTest(reference=reference):
+                clip = {"reference": reference, "entities": prepare_corpus.entity_spans(reference)}
+                scored = score_text(clip, hypothesis)
+                self.assertEqual(scored["entities_expected"], expected_hits)
+                self.assertEqual(scored["entities_exact"], expected_hits)
+                self.assertEqual(scored["entities_literal_exact"], expected_literal)
+
+        title_and_spelling = {
+            "reference": "Mr. Gray chose twenty one colours.",
+            "entities": [[0, 1, "name-or-term"], [3, 5, "number"], [5, 6, "name-or-term"]],
+        }
+        scored = score_text(title_and_spelling, "Mister Gray chose 21 colors.")
+        self.assertEqual(scored["entities_exact"], 3)
+        self.assertEqual(scored["entities_literal_exact"], 0)
+
+        pronoun_ref = "EVERY ONE AND ANY ONE MET LOUIS"
+        pronoun_clip = {"reference": pronoun_ref, "entities": prepare_corpus.entity_spans(pronoun_ref)}
+        self.assertEqual(pronoun_clip["entities"], [[6, 7, "name-or-term"]])
+        pronoun_scored = score_text(pronoun_clip, "Everyone and anyone met Louis.")
+        self.assertEqual(pronoun_scored["entities_expected"], 1)
+        self.assertEqual(pronoun_scored["entities_exact"], 1)
+
+        # Category "c" genuine recognition errors (plus category "b" rare variant)
+        # from beta1-entity-scoring-audit.md must still fail.
+        genuine_errors = (
+            ("SHIP THIRTY CASES", "Ship third cases."),
+            ("SHIP NINETEEN CASES", "Ship 19th cases."),
+            ("SHIP FIFTEEN CASES", "Ship 15th cases."),
+            ("HE LEFT FRANCE TODAY", "He left from today."),
+            ("KING LOUIS ARRIVED", "King Louise arrived."),
+            ("KING LOUIS ARRIVED", "King Luis arrived."),
+        )
+        for reference, hypothesis in genuine_errors:
+            with self.subTest(reference=reference, hypothesis=hypothesis):
+                clip = {"reference": reference, "entities": prepare_corpus.entity_spans(reference)}
+                scored = score_text(clip, hypothesis)
+                self.assertEqual(scored["entities_expected"], 1)
+                self.assertEqual(scored["entities_exact"], 0)
+
+    def test_report_gates_on_normalized_entities_at_85_pct_and_discloses_literal_score(self):
+        passing_trials = [
+            {"id": f"Q{index:02}", "mode": "quick", "reference_words": 10, "word_errors": 0,
+             "entities_expected": 3, "entities_exact": 3, "entities_literal_exact": 2}
+            for index in range(1, 21)
+        ] + [
+            {"id": "L01", "mode": "long", "duration_s": 1800, "reference_words": 100, "word_errors": 0,
+             "entities_expected": 32, "entities_exact": 28, "entities_literal_exact": 28}
+        ]
+        report, _ = render([{"candidate": CANDIDATE, "config": "close-quiet", "trials": passing_trials}], None, None)
+        self.assertIn("literal score disclosed", report)
+        entity_row = next(
+            line for line in report.splitlines()
+            if line.startswith("| close-quiet | Names / numbers / terms |")
+        )
+        self.assertIn("| ≥ 85% exact |", entity_row)
+        self.assertIn("95.652% (88/92,", entity_row)
+        self.assertIn("literal 73.913% (68/92)", entity_row)
+        self.assertTrue(entity_row.endswith("| PASS |"), entity_row)
+
+        failing_trials = [
+            {**row, "entities_exact": 2 if row["mode"] == "quick" else 28}
+            for row in passing_trials
+        ]
+        gates = {row[1]: row for row in assess("close-quiet", {"trials": failing_trials})}
+        self.assertEqual(gates["Names / numbers / terms"][4], "FAIL")
+        self.assertIn("73.913% (68/92,", gates["Names / numbers / terms"][3])
+
+        legacy_trials = [{key: value for key, value in row.items() if key != "entities_literal_exact"}
+                         for row in passing_trials]
+        legacy_gates = {row[1]: row for row in assess("close-quiet", {"trials": legacy_trials})}
+        self.assertIn("literal unobserved", legacy_gates["Names / numbers / terms"][3])
 
     def test_missing_gpu_insertion_stays_open_when_replay_exceeds_limit(self):
         evidence = {"trials": [{"id": "Q01", "mode": "quick", "stop_to_final_ms": 900}]}
