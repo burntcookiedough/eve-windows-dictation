@@ -9,6 +9,7 @@ not included.
 | [v0.9.0-beta.1](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.1) | 654,631 bytes (0.65 MB) | 212,329,448 bytes (212 MB) | 762,083,598 bytes (762 MB) | 5,229 | First recorded row |
 | [v0.9.0-beta.2](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.2) | 654,608 bytes (0.65 MB) | 212,329,965 bytes (212 MB) | 762,087,989 bytes (762 MB) | 5,229 | +517 bytes (under 0.01%) / +4,391 bytes (under 0.01%) |
 | [v0.9.0-beta.3](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3) | 654,634 bytes (0.65 MB) | 212,350,370 bytes (212 MB) | 762,177,017 bytes (762 MB) | 5,229 | +20,405 bytes (under 0.01%) / +89,028 bytes (about 0.01%) |
+| [v0.9.0-beta.4](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4) | 683,199 bytes (0.68 MB) | 212,344,307 bytes (212 MB) | 762,119,746 bytes (762 MB) | 5,230 | -6,063 bytes (under 0.01%) / -57,271 bytes (under 0.01%) |
 
 The README, website, and installer dependency reference quote the latest
 published row.
@@ -44,7 +45,7 @@ then summed the files. It only reads file sizes; it does not install or launch
 anything. From Windows PowerShell at the repository root:
 
 ```powershell
-$tag = "v0.9.0-beta.3"
+$tag = "v0.9.0-beta.4"
 $work = Join-Path $env:TEMP "eve-size-$tag"
 if (Test-Path -LiteralPath $work) { throw "Use a new, empty folder: $work" }
 $assets = New-Item -ItemType Directory (Join-Path $work "assets")

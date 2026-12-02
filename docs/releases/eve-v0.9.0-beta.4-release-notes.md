@@ -1,12 +1,12 @@
 # Eve v0.9.0-beta.4 release notes
 
-**Channel:** Candidate Windows beta pre-release (awaiting acceptance).
+**Channel:** Published Windows beta pre-release.
 
-After publication, get the [Windows web installer](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe) from the [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4).
+Get the [Windows web installer](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe) from the [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4).
 
 ## What's new
 
-- Eve ships the paste helper prebuilt so it can be ready for the first dictation after launch. Candidate startup time is pending (`<N>` ms, #282 and #272).
+- The first dictation after Eve starts now pastes reliably: the paste helper ships prebuilt instead of compiling at startup (#272, #282).
 - Switching pages is smoother, with the animations kept (#281).
 - Home has a new cactus mascot (#276).
 - The installer shows a new Eve progress page (#280).
@@ -33,19 +33,16 @@ The installer is unsigned. Check it with `Get-FileHash -Algorithm SHA256 -Litera
 
 ## Verification
 
-Acceptance is pending. Fill in the results from the verified candidate runs before publication.
-
-- Installer lifecycle run `<LC_RUN>` on commit `<CAND_SHA>` with phase results `<status>`.
-- History retention run `<HIST_RUN>` on the same candidate bytes with result `<status>`.
-- Simulated acceptance run `<SIM_RUN>` with `<P>P/<F>F/<O>O`, `<n>/<n>` inserted exactly once and `<n>/<n>` clipboard restores.
-- Cold-start paste on the first attempt in `<n>/4` configs with a maximum helper startup time of `<N>` ms.
-- Installer and payload hashes verified against `SHA256SUMS.txt`. Its SHA-256 `<SUMS_SHA>` is bound to `<CAND_SHA>` by the candidate provenance.
-- Owner upgrade from beta.3 to beta.4 with settings, History (`<before>` → `<after>`), profiles, and GPU pack retention `<status>`.
+- Installer lifecycle run 46971664977 on commit d5f2f33: all 19 phases passed, including upgrade, removal and rollback from both v0.8.2-alpha.5 and v0.9.0-beta.3.
+- History retention run 46982425348 on the same candidate bytes: passed.
+- Simulated acceptance run 46982432202: 54 pass / 4 fail / 34 open (beta.3: 56/8/28); 84/84 inserted exactly once and 84/84 clipboard restores across 4 configs; paste overhead median 145–160 ms (beta.3 179–216 ms).
+- Cold-start paste worked on the first attempt in 4/4 configs; helper ready in 1.8–2.5 s on hosted runners (beta.3 compiled it in 2.4–7.8 s).
+- Installer and payload hashes verified against `SHA256SUMS.txt`. Its SHA-256 4718e17985e6627414123c681dab4b7691de3fac5f27cbd81c695eb64a11c263 is bound to commit d5f2f33 by the candidate provenance; a tampered payload was rejected.
+- Text integrity: 38 two-sentence replays on CPU with 0 dropped and 0 doubled sentences.
 
 ## Known limitations
 
-- CPU Quick stop-to-insert p50 remains an open miss against the 1.5 s target. Candidate range `<x>`–`<y>` s is pending. The fix moved to M3 (#157).
-- Native clipboard compare-and-write remains pending (#179).
-- Literal entity accuracy `<x>`–`<y>`% against the 85% target.
+- CPU Quick stop-to-insert p50 remains an open miss against the 1.5 s target. Hosted runners measured p50 1.58–3.23 s across the 4 configs (beta.3: 1.73–3.10 s). The fix moved to M3 (#157).
+- Native clipboard compare-and-write is not in this release (#179, M3).
+- Some memory and idle-CPU rows were not measurable in this run (peak memory 1.06–1.13 GiB against a 2.5 GiB limit).
 - Simulated speech and runner desktops only; no real microphones or third-party apps.
-- `<Any rerun job, with its reason.>`
