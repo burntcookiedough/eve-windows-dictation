@@ -1,17 +1,21 @@
-import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import {
+  ELECTRON_LAUNCH_REFUSED_MESSAGE,
+  appRoot,
+  isElectronLaunchAllowed,
+  spawnElectronSync,
+} from './support/launch-electron.mjs';
 
-const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-const executable = process.platform === 'win32'
-  ? join(appDir, 'node_modules', 'electron', 'dist', 'electron.exe')
-  : join(appDir, 'node_modules', 'electron', 'dist', 'electron');
+if (!isElectronLaunchAllowed()) {
+  console.log(`SKIP: ${ELECTRON_LAUNCH_REFUSED_MESSAGE}`);
+  process.exit(0);
+}
 
-const result = spawnSync(executable, [join(appDir, 'tests', 'history-insights.node-check.mjs')], {
-  cwd: appDir,
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+const result = spawnElectronSync([join(appRoot, 'tests', 'history-insights.node-check.mjs')], {
+  cwd: appRoot,
+  runAsNode: true,
   stdio: 'inherit',
 });
 
 if (result.error) throw result.error;
-process.exit(result.status ?? 1);
+process.exit(result.exitCode ?? 1);
