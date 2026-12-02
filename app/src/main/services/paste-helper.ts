@@ -1,10 +1,39 @@
 import { spawn } from 'child_process';
 import type { ChildProcessByStdio } from 'child_process';
+import { existsSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { createLogger } from '../lib/logger.js';
-import { buildForegroundSnapshotScript, buildPersistentPasteScript, PasteAbortCode } from './paste-helper-script.js';
 import { foregroundRejections, perfTraceManager, type ForegroundRejection, type ForegroundSnapshotFailure } from './perf-trace.js';
 import type { PasteReadiness } from '../../shared/types.js';
+
+export const PasteAbortCode = {
+  ClipboardChanged: 20,
+  ForegroundChanged: 21,
+  Expired: 22,
+  // The keydown window runs at a higher integrity level than Eve, for example
+  // an app run as administrator. Windows would drop the keys (UIPI).
+  TargetElevated: 23,
+  // SendInput inserted no keys, for example because a secure desktop took over.
+  InputBlocked: 24,
+  // The keydown window's integrity level could not be read (SYSTEM, protected
+  // or another user's process), so Eve cannot tell whether the keys would land.
+  TargetUnverified: 25,
+} as const;
+
+export function resolvePasteHelperPath(): string {
+  if (process.resourcesPath) {
+    const packaged = join(process.resourcesPath, 'paste-helper.exe');
+    if (existsSync(packaged)) return packaged;
+  }
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  // Unbundled tests run from <app>/src/main/services; bundled dev/prod main runs from <app>/dist/main.
+  const appRoot = basename(moduleDir) === 'services'
+    ? resolve(moduleDir, '..', '..', '..')
+    : resolve(moduleDir, '..', '..');
+  return join(appRoot, 'resources', 'generated', 'paste-helper.exe');
+}
 
 // Warm captures take about 2 ms and cold ones 44 ms at p99 under full CPU load.
 // With the CPU oversubscribed 2x, one capture in 32 took 0.8 s. The capture is
@@ -445,10 +474,8 @@ export class PersistentPasteHelper {
   }
 
   private start(channel: HelperChannel): HelperConnection {
-    const contents = channel === 'snapshot' ? buildForegroundSnapshotScript() : buildPersistentPasteScript();
-    const script = Buffer.from(contents, 'utf16le').toString('base64');
     const startedAt = performance.now();
-    const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', script], {
+    const child = spawn(resolvePasteHelperPath(), [channel], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -456,18 +483,20 @@ export class PersistentPasteHelper {
     let stderr = '';
     if (channel === 'paste') this.pasteGeneration++;
     this.connections[channel] = connection;
-    child.on('error', () => this.disconnect(connection, 'Paste helper process failed'));
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'EPERM') {
+        log.error('Paste helper executable unavailable', { channel, code: error.code });
+      }
+      this.disconnect(connection, 'Paste helper process failed');
+    });
     child.on('close', exitCode => {
       this.disconnect(connection, 'Paste helper exited');
       if (connection.startupFailed) {
-        // Compiler diagnostics can contain paths and arbitrary text. Log only known markers.
-        // PowerShell can emit CLIXML progress on stderr, so other_stderr can
-        // mean progress output alone. Use the exit code alongside it.
+        // Diagnostics can contain paths and arbitrary text. Log only known markers.
         const lines = stderr.split(/\r?\n/);
-        const diagnostic = lines.includes('EVE_HELPER_ADD_TYPE_FAILED') ? 'add_type_failed'
-          : lines.includes('EVE_HELPER_TRACKER_START_TIMEOUT') ? 'tracker_start_timeout'
-            : lines.includes('EVE_HELPER_TRACKER_START_FAILED') ? 'tracker_start_failed'
-              : stderr ? 'other_stderr' : 'no_stderr';
+        const diagnostic = lines.includes('EVE_HELPER_TRACKER_START_TIMEOUT') ? 'tracker_start_timeout'
+          : lines.includes('EVE_HELPER_TRACKER_START_FAILED') ? 'tracker_start_failed'
+            : stderr ? 'other_stderr' : 'no_stderr';
         log.warn('Paste helper startup diagnostics', { channel, exitCode, diagnostic });
       }
     });

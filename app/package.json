@@ -70,9 +70,14 @@
     "files": [
       "dist/**/*",
       "!dist/**/*.map",
-      "resources/**/*"
+      "resources/**/*",
+      "!resources/generated/**/*"
     ],
     "extraResources": [
+      {
+        "from": "resources/generated/paste-helper.exe",
+        "to": "paste-helper.exe"
+      },
       {
         "from": "resources/generated/legal",
         "to": "legal",
@@ -132,7 +137,8 @@
       {
         "provider": "github",
         "owner": "burntcookiedough",
-        "repo": "eve-windows-dictation"
+        "repo": "eve-windows-dictation",
+        "publishAutoUpdate": false
       }
     ],
     "beforePack": "./scripts/before-pack.cjs"

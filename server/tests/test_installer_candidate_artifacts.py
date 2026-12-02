@@ -1,5 +1,4 @@
 """Behavioral QA artifact/source controls; no packaging, install, app or model launch."""
-import base64
 import hashlib
 import json
 import os
@@ -48,31 +47,20 @@ def staged(tmp_path):
     source.mkdir()
     unpacked.mkdir()
     (unpacked / "Eve.exe").write_bytes(b"fictional unpacked content")
+    legal_dir = unpacked / "resources" / "legal"
+    legal_dir.mkdir(parents=True)
+    for legal_name in ("THIRD_PARTY_NOTICES.txt", "LICENSE.txt", "NOTICE.txt"):
+        (legal_dir / legal_name).write_text("fictional legal notice\n", encoding="utf-8")
     names = {
         "Eve.Web.Setup.0.9.0-beta.3.exe": unsigned_pe(),
         "murmur-0.9.0-beta.3-x64.nsis.7z": b"fixture payload",
     }
     for name, content in names.items():
         (source / name).write_bytes(content)
-    wrapper, payload = names.values()
-    latest = (
-        "version: 0.9.0-beta.3\nfiles:\n  - url: Eve.Web.Setup.0.9.0-beta.3.exe\n"
-        f"    sha512: {base64.b64encode(hashlib.sha512(wrapper).digest()).decode()}\n"
-        "path: Eve.Web.Setup.0.9.0-beta.3.exe\n"
-        f"sha512: {base64.b64encode(hashlib.sha512(wrapper).digest()).decode()}\n"
-        "releaseDate: '2026-10-28T00:00:00.000Z'\npackages:\n  x64:\n"
-        "    file: murmur-0.9.0-beta.3-x64.nsis.7z\n"
-        "    path: murmur-0.9.0-beta.3-x64.nsis.7z\n"
-        f"    size: {len(payload)}\n"
-        f"    sha512: {base64.b64encode(hashlib.sha512(payload).digest()).decode()}\n"
-    )
-    (source / "latest.yml").write_text(latest)
-    notices = tmp_path / "notices.txt"
-    notices.write_text("Generated from the exact pre-package closure\n")
-    values = dict(SRC=source, UNPACKED=unpacked, NOTICES=notices, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
+    values = dict(SRC=source, UNPACKED=unpacked, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
     prepare = (
         "New-CandidateArtifactSet -SourceBuildDir $env:SRC -WinUnpackedDir $env:UNPACKED "
-        "-LegalNoticesFile $env:NOTICES -TargetDir $env:TARGET -CandidateVersion '0.9.0-beta.3' "
+        "-TargetDir $env:TARGET -CandidateVersion '0.9.0-beta.3' "
         "-ExpectedCommit $env:COMMIT -RepoRoot $env:REPO"
     )
     result = run_ps(prepare, **values)
@@ -96,13 +84,43 @@ def binding(retained, candidate):
 
 def test_prepares_self_contained_verified_set(staged):
     retained, candidate, _, _ = staged
-    assert len([p for p in retained.iterdir() if p.is_file()]) == 7
+    assert sorted(p.name for p in retained.iterdir() if p.is_file()) == sorted([
+        "Eve.Web.Setup.0.9.0-beta.3.exe",
+        "murmur-0.9.0-beta.3-x64.nsis.7z",
+        "SHA256SUMS.txt",
+        "eve-v0.9.0-beta.3-artifact-manifest.json",
+    ])
     provenance = json.loads((retained / "qa/candidate-provenance.json").read_text(encoding="utf-8-sig"))
     assert provenance["commit"] == HEAD
     assert provenance["tools"]["bundledPython"] == "fixture-runtime"
+    assert provenance["checksumsSha256"] == hashlib.sha256(
+        (retained / "SHA256SUMS.txt").read_bytes()).hexdigest()
     assert provenance["payloadManifestSha256"] == hashlib.sha256(
         (candidate / "candidate-payload-manifest.json").read_bytes()).hexdigest()
     assert binding(retained, candidate).returncode == 0
+
+
+def test_rejects_unexpected_latest_yml_and_missing_bundled_legal_notices(tmp_path):
+    source, unpacked, retained = (tmp_path / name for name in ("source", "unpacked", "retained"))
+    source.mkdir()
+    unpacked.mkdir()
+    (unpacked / "Eve.exe").write_bytes(b"fictional unpacked content")
+    (source / "Eve.Web.Setup.0.9.0-beta.3.exe").write_bytes(unsigned_pe())
+    (source / "murmur-0.9.0-beta.3-x64.nsis.7z").write_bytes(b"fixture payload")
+    (source / "latest.yml").write_text("version: 0.9.0-beta.3\n", encoding="utf-8")
+    prepare = (
+        "New-CandidateArtifactSet -SourceBuildDir $env:SRC -WinUnpackedDir $env:UNPACKED "
+        "-TargetDir $env:TARGET -CandidateVersion '0.9.0-beta.3' "
+        "-ExpectedCommit $env:COMMIT -RepoRoot $env:REPO"
+    )
+    with_yml = run_ps(prepare, SRC=source, UNPACKED=unpacked, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
+    assert with_yml.returncode != 0
+    assert "Unexpected latest.yml" in with_yml.stdout + with_yml.stderr
+
+    (source / "latest.yml").unlink()
+    missing_legal = run_ps(prepare, SRC=source, UNPACKED=unpacked, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
+    assert missing_legal.returncode != 0
+    assert "Bundled candidate legal resource is missing" in missing_legal.stdout + missing_legal.stderr
 
 
 @pytest.mark.parametrize("target", ["installer", "payload", "qa-manifest", "retained-qa", "retained-manifest", "source"])
@@ -172,12 +190,12 @@ def test_workflow_upload_allowlist_excludes_other_qa_files(staged):
     block = upload.split("path: |\n", 1)[1].split("retention-days", 1)[0]
     entries = [line.strip() for line in block.splitlines() if line.strip()]
     prefix = "${{ runner.temp }}/eve-candidate-artifacts-${{ github.run_id }}/"
-    assert len(entries) == 10
+    assert len(entries) == 7
     assert all(entry.startswith(prefix) for entry in entries)
     patterns = [entry[len(prefix):] for entry in entries]
     selected = {path.relative_to(retained).as_posix() for pattern in patterns for path in retained.glob(pattern.strip())}
     generated = {path.relative_to(retained).as_posix() for path in retained.rglob("*") if path.is_file()}
-    assert len(selected) == 10
+    assert len(selected) == 7
     assert selected == generated - {"qa/not-for-upload.txt"}
 
 

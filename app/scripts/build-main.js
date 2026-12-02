@@ -1,6 +1,8 @@
 import * as esbuild from 'esbuild';
+import { existsSync, statSync, watch } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { buildPasteHelper, PASTE_HELPER_SOURCE } from './paste-helper-build.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(__dirname, '..');
@@ -43,7 +45,18 @@ const preloadMainOptions = {
   outfile: resolve(projectRoot, 'dist/main/preload/main.js'),
 };
 
+function assertBuiltFile(filePath) {
+  if (!existsSync(filePath) || statSync(filePath).size === 0) {
+    throw new Error(`Build produced no output at ${filePath}`);
+  }
+}
+
 async function build() {
+  const helperPath = buildPasteHelper();
+  if (process.platform === 'win32') {
+    if (!helperPath) throw new Error('Build produced no paste helper output');
+    assertBuiltFile(helperPath);
+  }
   if (isWatch) {
     const mainCtx = await esbuild.context(mainOptions);
     const preloadOverlayCtx = await esbuild.context(preloadOverlayOptions);
@@ -53,11 +66,26 @@ async function build() {
     await preloadOverlayCtx.watch();
     await preloadMainCtx.watch();
 
+    let helperRebuildTimer;
+    watch(PASTE_HELPER_SOURCE, () => {
+      clearTimeout(helperRebuildTimer);
+      helperRebuildTimer = setTimeout(() => {
+        try {
+          buildPasteHelper();
+        } catch (err) {
+          console.error(err);
+        }
+      }, 100);
+    });
+
     console.log('Watching for changes...');
   } else {
     await esbuild.build(mainOptions);
     await esbuild.build(preloadOverlayOptions);
     await esbuild.build(preloadMainOptions);
+    assertBuiltFile(mainOptions.outfile);
+    assertBuiltFile(preloadOverlayOptions.outfile);
+    assertBuiltFile(preloadMainOptions.outfile);
   }
 }
 

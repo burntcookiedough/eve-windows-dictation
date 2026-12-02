@@ -115,7 +115,7 @@ into a small timer pill while you talk, and disappears when the text is pasted.
 3. Open Eve. On first launch it downloads the speech model from Hugging Face. When it is ready,
    hold <kbd>Ctrl</kbd>+<kbd>Win</kbd> and speak.
 
-Checksums (`SHA256SUMS.txt`, `SHA512SUMS.txt`) are published with each release.
+Checksums (`SHA256SUMS.txt`) are published with each release.
 
 ## Privacy
 
