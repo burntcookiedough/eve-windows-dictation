@@ -243,8 +243,8 @@ with `candidate_source` and its numeric `candidate_id`.
 The gate runs the selected bytes against every pinned baseline in
 `Get-UpgradeBaselines` (currently `v0.8.2-alpha.5` and `v0.9.0-beta.3`) for
 baseline schema initialization, fictional History seeding, renderer
-read/filter/render, designated deletion, relaunch persistence, settings and
-GPU-pack sentinel carry-over, and rollback via loopback CDP. It retains one
+read/filter/render, designated deletion, relaunch persistence, settings,
+profile/cache/GPU-pack sentinel carry-over, and rollback via loopback CDP. It retains one
 aggregate evidence JSON file for seven days. Execution requires its own approved
 run. The [release gates](release-gates.md) cover beta, RC, and stable acceptance.
 

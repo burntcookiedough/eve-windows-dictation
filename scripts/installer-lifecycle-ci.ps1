@@ -118,8 +118,8 @@ function Download-VerifiedBaseline {
     $installerName = "Eve.Web.Setup.$version.exe"
     $payloadName = "murmur-$version-x64.nsis.7z"
     $manifestName = [string]$Baseline.ManifestName
-    $downloadNames = @($installerName, $payloadName, 'SHA256SUMS.txt')
-    if ($manifestName) { $downloadNames += $manifestName }
+    if (-not $manifestName) { throw "Pinned baseline $tag is missing ManifestName." }
+    $downloadNames = @($installerName, $payloadName, 'SHA256SUMS.txt', $manifestName)
 
     foreach ($pin in $pins | Where-Object { $_.Name -in $downloadNames }) {
         $asset = @($assets | Where-Object { $_.name -eq $pin.Name })[0]
@@ -139,50 +139,35 @@ function Download-VerifiedBaseline {
     $checksumLines = Get-Content -LiteralPath (Join-Path $Destination 'SHA256SUMS.txt')
     $seenChecksums = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
-    if ($manifestName) {
-        $manifestPath = Join-Path $Destination $manifestName
-        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -Depth 20
-        if ($manifest.schema -ne 1 -or $manifest.tag -ne $tag -or $manifest.version -ne $version -or
-            $manifest.commit -ne $resolvedTagCommit -or @($manifest.assets).Count -ne [int]$Baseline.ManifestAssetCount) {
-            throw "Published $tag artifact manifest identity or schema is invalid."
-        }
-        foreach ($entry in @($manifest.assets)) {
-            $pin = @($pins | Where-Object { $_.Name -eq $entry.name })
-            if ($pin.Count -ne 1 -or [int64]$entry.bytes -ne $pin[0].Bytes -or [string]$entry.sha256 -notmatch '^[0-9a-f]{64}$' -or [string]$entry.sha512 -notmatch '^[0-9a-f]{128}$' -or ('sha256:' + [string]$entry.sha256) -ne $pin[0].Digest) {
-                throw "Published $tag manifest entry is malformed: $($entry.name)"
-            }
-        }
-        foreach ($line in $checksumLines) {
-            if ($line -notmatch '^([0-9a-fA-F]{64}) \*?(.+)$') { throw "Published $tag SHA256SUMS.txt contains a malformed entry." }
-            $name = $Matches[2]
-            $entry = @($manifest.assets | Where-Object { $_.name -eq $name })
-            if (-not $seenChecksums.Add($name) -or $entry.Count -ne 1 -or $Matches[1].ToLowerInvariant() -ne $entry[0].sha256) {
-                throw "Published $tag checksum does not agree with the manifest: $name"
-            }
-        }
-        foreach ($name in @($installerName, $payloadName)) {
-            if (-not $seenChecksums.Contains($name)) { throw "Published $tag SHA256SUMS.txt is missing required entry: $name" }
-            $entry = @($manifest.assets | Where-Object { $_.name -eq $name })[0]
-            $file = Get-Item -LiteralPath (Join-Path $Destination $name)
-            if ($file.Length -ne [int64]$entry.bytes -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA512).Hash.ToLowerInvariant() -ne $entry.sha512) {
-                throw "Published $tag artifact does not match its SHA-512 manifest entry: $name"
-            }
-        }
-        Write-Step "Verified published $tag release assets against release ID $($Baseline.ReleaseId) and its manifest."
-    } else {
-        foreach ($line in $checksumLines) {
-            if ($line -notmatch '^([0-9a-fA-F]{64}) \*?(.+)$') { throw "Published $tag SHA256SUMS.txt contains a malformed entry." }
-            $name = $Matches[2]
-            $pin = @($pins | Where-Object { $_.Name -eq $name })
-            if (-not $seenChecksums.Add($name) -or $pin.Count -ne 1 -or ('sha256:' + $Matches[1].ToLowerInvariant()) -ne $pin[0].Digest) {
-                throw "Published $tag checksum does not agree with its pin: $name"
-            }
-        }
-        foreach ($name in @($installerName, $payloadName)) {
-            if (-not $seenChecksums.Contains($name)) { throw "Published $tag SHA256SUMS.txt is missing required entry: $name" }
-        }
-        Write-Step "Verified published $tag release assets against release ID $($Baseline.ReleaseId) and SHA256SUMS.txt."
+    $manifestPath = Join-Path $Destination $manifestName
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -Depth 20
+    if ($manifest.schema -ne 1 -or $manifest.tag -ne $tag -or $manifest.version -ne $version -or
+        $manifest.commit -ne $resolvedTagCommit -or @($manifest.assets).Count -ne [int]$Baseline.ManifestAssetCount) {
+        throw "Published $tag artifact manifest identity or schema is invalid."
     }
+    foreach ($entry in @($manifest.assets)) {
+        $pin = @($pins | Where-Object { $_.Name -eq $entry.name })
+        if ($pin.Count -ne 1 -or [int64]$entry.bytes -ne $pin[0].Bytes -or [string]$entry.sha256 -notmatch '^[0-9a-f]{64}$' -or [string]$entry.sha512 -notmatch '^[0-9a-f]{128}$' -or ('sha256:' + [string]$entry.sha256) -ne $pin[0].Digest) {
+            throw "Published $tag manifest entry is malformed: $($entry.name)"
+        }
+    }
+    foreach ($line in $checksumLines) {
+        if ($line -notmatch '^([0-9a-fA-F]{64}) \*?(.+)$') { throw "Published $tag SHA256SUMS.txt contains a malformed entry." }
+        $name = $Matches[2]
+        $entry = @($manifest.assets | Where-Object { $_.name -eq $name })
+        if (-not $seenChecksums.Add($name) -or $entry.Count -ne 1 -or $Matches[1].ToLowerInvariant() -ne $entry[0].sha256) {
+            throw "Published $tag checksum does not agree with the manifest: $name"
+        }
+    }
+    foreach ($name in @($installerName, $payloadName)) {
+        if (-not $seenChecksums.Contains($name)) { throw "Published $tag SHA256SUMS.txt is missing required entry: $name" }
+        $entry = @($manifest.assets | Where-Object { $_.name -eq $name })[0]
+        $file = Get-Item -LiteralPath (Join-Path $Destination $name)
+        if ($file.Length -ne [int64]$entry.bytes -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA512).Hash.ToLowerInvariant() -ne $entry.sha512) {
+            throw "Published $tag artifact does not match its SHA-512 manifest entry: $name"
+        }
+    }
+    Write-Step "Verified published $tag release assets against release ID $($Baseline.ReleaseId) and its manifest."
 }
 
 function Assert-NoNvidiaDriver {
@@ -639,19 +624,16 @@ if (-not (Assert-PathWithin -Path $script:RetainedArtifactDir -Root $env:RUNNER_
 
 $script:CandidateArtifactDir = Join-Path $script:RunRoot 'candidate'
 $script:BaselineArtifactDir = Join-Path $script:RunRoot 'baseline'
-$script:InstallDir = Join-Path $script:RunRoot 'install\Programs\Eve'
-$script:ProfileRoot = Join-Path $script:RunRoot 'profile'
 $script:CacheRoot = Join-Path $script:RunRoot 'hf'
 $script:GpuPackRoot = Join-Path $env:LOCALAPPDATA 'Eve\gpu-packs'
 foreach ($directory in @($script:CandidateArtifactDir, $script:BaselineArtifactDir, $script:CacheRoot, $script:GpuPackRoot)) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
 }
-$script:CurrentInstallDir = $script:InstallDir
+$script:ProfileRoot = ''
+$script:CurrentInstallDir = ''
 
 $script:UninstallKey = Get-UninstallKeyPath
 Assert-RegistryState -ExpectedVersion ''
-if (Test-Path -LiteralPath $script:InstallDir) { throw 'Test install destination exists before the run.' }
-if (Test-Path -LiteralPath (Join-Path $script:ProfileRoot 'Eve')) { throw 'Synthetic app profile exists before the first install.' }
 
 $candidateStatusPath = Join-Path $script:RetainedArtifactDir 'qa/candidate-phase-status.json'
 if ($Mode -eq 'RetainedHistory') {

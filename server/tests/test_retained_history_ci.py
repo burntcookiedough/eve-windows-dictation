@@ -680,7 +680,7 @@ assert.deepEqual(result.observations.records,[records[0],records[2]]);
     assert res.returncode == 0, res.stdout + res.stderr
 
 
-@pytest.mark.parametrize('mode', ['success', 'verification-failure', 'settings-failure', 'sentinels-failure', 'baseline-initialize', 'baseline-read',
+@pytest.mark.parametrize('mode', ['success', 'verification-failure', 'settings-failure', 'sentinels-failure', 'gpu-pack-removed', 'baseline-initialize', 'baseline-read',
     'candidate-upgrade-read-mutate', 'candidate-relaunch-verify', 'baseline-rollback-read', 'beta3_baseline_rollback_read', 'cleanup-failure'])
 def test_real_history_sequence_never_passes_failed_observation(tmp_path, mode):
     res = subprocess.run(['pwsh', '-NoProfile', '-File',

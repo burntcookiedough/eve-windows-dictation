@@ -17,6 +17,8 @@ Tiered acceptance gates for **beta**, **release candidate (RC)**, and **stable**
 | Sim score vs previous beta | [`scripts/sim_acceptance/score.py`](../../scripts/sim_acceptance/score.py) | Compare every scored row against the previous published beta's report; any `PASS → FAIL` regression blocks publishing unless the owner signs it off. |
 | Artifact integrity and size | [`scripts/release-artifacts.ps1`](../../scripts/release-artifacts.ps1), [release sizes](../releases/release-sizes.md) | The 3 assets (`Eve.Web.Setup.<ver>.exe`, `murmur-<ver>-x64.nsis.7z`, `SHA256SUMS.txt`) verify against provenance-bound `SHA256SUMS.txt`; download or unpacked growth above 5% is reviewed before publish. |
 
+Note: While `trunk` remains on `0.9.0-beta.3`, the `v0.9.0-beta.3` leg exercises a same-version reinstall until `trunk`'s version is bumped.
+
 ## Release candidate (RC)
 
 Requires every **Beta** gate, plus full simulation, GPU pack lifecycle, and real-world physical verification:

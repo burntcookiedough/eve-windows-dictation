@@ -71,22 +71,22 @@ def test_upgrade_baselines_pin_alpha5_and_beta3():
     )
 
 
-@pytest.mark.parametrize('has_manifest,defect,expected', [
-    (True, None, 'DOWNLOAD_VERIFIED'),
-    (True, 'commit', 'tag commit differs from the pinned baseline'),
-    (True, 'digest', 'asset metadata differs from its pin'),
-    (True, 'tamper', 'failed size or digest validation'),
-    (False, None, 'DOWNLOAD_VERIFIED'),
-    (False, 'checksum', 'checksum does not agree with its pin'),
+@pytest.mark.parametrize('defect,expected', [
+    (None, 'DOWNLOAD_VERIFIED'),
+    ('commit', 'tag commit differs from the pinned baseline'),
+    ('digest', 'asset metadata differs from its pin'),
+    ('tamper', 'failed size or digest validation'),
+    ('checksum', 'checksum does not agree with the manifest'),
+    ('missing-manifest', 'missing ManifestName'),
 ])
-def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, has_manifest, defect, expected):
+def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, defect, expected):
     version = '0.9.0-beta.4'
     tag = f'v{version}'
     commit = 'b' * 40
     repo = 'burntcookiedough/eve-windows-dictation'
     installer_name = f'Eve.Web.Setup.{version}.exe'
     payload_name = f'murmur-{version}-x64.nsis.7z'
-    manifest_name = f'eve-{tag}-artifact-manifest.json' if has_manifest else ''
+    manifest_name = '' if defect == 'missing-manifest' else f'eve-{tag}-artifact-manifest.json'
 
     fixtures = {
         installer_name: b'fictional-installer-bytes',
@@ -99,7 +99,7 @@ def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, has_ma
         f"{sha256_of(fixtures[payload_name])} *{payload_name}",
     ]
     fixtures['SHA256SUMS.txt'] = ('\n'.join(checksum_lines) + '\n').encode('ascii')
-    if has_manifest:
+    if manifest_name:
         manifest_obj = {
             'schema': 1, 'tag': tag, 'commit': commit, 'version': version,
             'assets': [
@@ -128,7 +128,7 @@ def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, has_ma
     baseline_pin = {
         'Id': 'beta4', 'Tag': tag, 'Version': version, 'Commit': commit,
         'ReleaseId': '999999', 'Prerelease': True,
-        'ManifestName': manifest_name, 'ManifestAssetCount': 3 if has_manifest else 0,
+        'ManifestName': manifest_name, 'ManifestAssetCount': 3 if manifest_name else 0,
         'Assets': assets_pin,
     }
     pin_path = tmp_path / 'pin.json'

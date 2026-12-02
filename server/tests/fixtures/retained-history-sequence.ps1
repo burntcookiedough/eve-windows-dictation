@@ -22,9 +22,9 @@ $allowed = @(
     'Write-Step', 'Assert-NoNvidiaDriver', 'Set-FunctionalHistoryPhase',
     'Assert-RetainedCandidateStaging', 'Download-VerifiedBaseline',
     'Initialize-PreseededSettings', 'Initialize-SyntheticSentinels',
-    'Invoke-Installer', 'Assert-Installed', 'Observe-RetainedHistoryLaunch',
-    'Invoke-HistoryDatabaseSeed', 'Uninstall-Current', 'Assert-CandidateBinding',
-    'Stop-OwnedHistoryProcess', 'Write-FunctionalHistoryEvidence',
+    'Invoke-Installer', 'Assert-Installed', 'Assert-SyntheticSentinels',
+    'Observe-RetainedHistoryLaunch', 'Invoke-HistoryDatabaseSeed', 'Uninstall-Current',
+    'Assert-CandidateBinding', 'Stop-OwnedHistoryProcess', 'Write-FunctionalHistoryEvidence',
     'Join-Path', 'New-Item', 'Out-Null', 'Test-Path', 'Split-Path', 'Get-Content', 'Set-Content', 'Copy-Item',
     'ConvertTo-Json'
 )
@@ -60,6 +60,10 @@ $script:Stopped = $false
 $script:FunctionalHistoryComplete = $false
 
 . (Join-Path $PSScriptRoot '../../../scripts/installer-candidate-artifacts.ps1')
+$lifecycleAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../../../scripts/installer-lifecycle-ci.ps1'), [ref]$null, [ref]$null)
+$sentinelFn = @($lifecycleAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-SyntheticSentinels' }, $true))
+if ($sentinelFn.Count -ne 1) { throw 'Expected production Assert-SyntheticSentinels definition.' }
+Invoke-Expression $sentinelFn[0].Extent.Text
 $baselines = @(Get-UpgradeBaselines)
 
 $evidenceDir = Join-Path $script:RunRoot 'evidence'
@@ -140,6 +144,10 @@ function Initialize-SyntheticSentinels {
     if ($Mode -eq 'sentinels-failure' -and $script:FunctionalHistoryEvidence.currentPhase -eq 'alpha5_qa_profile_setup') {
         throw 'Synthetic sentinel initialization failure.'
     }
+    New-Item -ItemType Directory -Path $UserDataDir, $CacheRoot, $GpuPackRoot -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $UserDataDir 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-profile-sentinel' -NoNewline
+    Set-Content -LiteralPath (Join-Path $CacheRoot 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-cache-sentinel' -NoNewline
+    Set-Content -LiteralPath (Join-Path $GpuPackRoot 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-gpu-pack-sentinel' -NoNewline
     $script:Events += 'sentinels'
 }
 
@@ -151,6 +159,9 @@ function Invoke-Installer {
         $script:Installed = $script:CandidateVersion
         $script:InstalledIsCandidate = $true
         $kind = "candidate:$script:CandidateVersion"
+        if ($Mode -eq 'gpu-pack-removed' -and $script:FunctionalHistoryEvidence.currentPhase -eq 'alpha5_candidate_upgrade') {
+            Remove-Item -LiteralPath (Join-Path $script:GpuPackRoot 'installer-lifecycle-sentinel.txt')
+        }
     } elseif ($matchedBaseline.Count -eq 1) {
         $script:Installed = $matchedBaseline[0].Version
         $script:InstalledIsCandidate = $false
@@ -308,6 +319,11 @@ if ($Mode -eq 'success') {
         $expectedPhase = 'candidate_final_binding'
         $expectedFailure = 'Generic error: cleanup failed.'
         $expectedPrefix = $expectedEvents
+    } elseif ($Mode -eq 'gpu-pack-removed') {
+        $expectedPhase = 'alpha5_candidate_upgrade'
+        $expectedFailure = 'Synthetic GPU pack sentinel was removed or changed.'
+        $stopIndex = [array]::IndexOf($expectedEvents, 'observe:alpha5_candidate_upgrade_read_mutate')
+        $expectedPrefix = $expectedEvents[0..($stopIndex - 1)]
     } elseif ($Mode -like 'beta3_*') {
         $expectedPhase = $Mode
         $expectedFailure = "Synthetic failure during observation phase $Mode."
