@@ -8,7 +8,7 @@ FastAPI/WebSocket service in `server/`. Read the relevant docs before changes.
 - Run `bun`, `uv`, Python tests, dependency changes, builds, and packaging only
   from Windows PowerShell. Never create Linux/WSL `.venv` or `node_modules`.
 - Use the current clone path; do not copy environments or depend on user paths.
-- For app work: `Set-Location app; bun run <script>`.
+- For app work: `Set-Location app; bun run <script>`. Full local `bun test` is safe: Electron-backed tests route through `app/tests/support/launch-electron.mjs` and skip unless `CI=true` or `EVE_ALLOW_LOCAL_ELECTRON=1`.
 - For server work: `Set-Location server; uv sync --extra whisper --group dev --frozen; uv run pytest`.
 - Use `uv sync --python 3.11 --no-dev --extra release --frozen` for release-runtime
   preparation. The release extra is the only shipped model-runtime closure; future

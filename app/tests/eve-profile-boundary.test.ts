@@ -23,6 +23,10 @@ import {
   type UserDataRootFileSystem,
 } from '../src/main/user-data-root';
 import { EVE_USER_DATA_DIRECTORY_NAME } from '../src/main/identity';
+import {
+  isElectronLaunchAllowed,
+  spawnElectronSync,
+} from './support/launch-electron.mjs';
 
 const temporaryRoots: string[] = [];
 const appRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -58,7 +62,7 @@ afterEach(() => {
 });
 
 describe('user-data root preparation', () => {
-  test.skipIf(process.platform !== 'win32')('sets controlled Eve paths before a real Electron singleton lock', () => {
+  test.skipIf(process.platform !== 'win32' || !isElectronLaunchAllowed())('sets controlled Eve paths before a real Electron singleton lock', () => {
     const fixture = createFixtureRoot();
     const appData = path.join(fixture, 'Roaming');
     const localAppData = path.join(fixture, 'Local');
@@ -72,13 +76,20 @@ describe('user-data root preparation', () => {
     const preBootstrapUserData = path.join(fixture, 'PreBootstrapUserData');
     const qaAppData = path.join(fixture, 'QaRoaming');
     const qaRequestedUserData = path.join(qaAppData, 'eve');
-    const electronPath = path.join(
-      appRoot,
-      'node_modules',
-      'electron',
-      'dist',
-      'electron.exe'
-    );
+    const isolatedEnv = {
+      APPDATA: appData,
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      HOME: userProfile,
+      TEMP: temp,
+      TMP: temp,
+      PATH: process.env.PATH,
+      PATHEXT: process.env.PATHEXT,
+      SystemRoot: process.env.SystemRoot,
+      windir: process.env.windir,
+      ComSpec: process.env.ComSpec,
+      ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
+    };
 
     mkdirSync(legacyRoot, { recursive: true });
     mkdirSync(localAppData);
@@ -182,31 +193,15 @@ const events = [];
       'utf8'
     );
 
-    const result = Bun.spawnSync({
-      cmd: [
-        electronPath,
-        `--user-data-dir=${preBootstrapUserData}`,
-        runnerPath,
-      ],
-      cwd: fixture,
-      env: {
-        APPDATA: appData,
-        LOCALAPPDATA: localAppData,
-        USERPROFILE: userProfile,
-        HOME: userProfile,
-        TEMP: temp,
-        TMP: temp,
-        PATH: process.env.PATH,
-        PATHEXT: process.env.PATHEXT,
-        SystemRoot: process.env.SystemRoot,
-        windir: process.env.windir,
-        ComSpec: process.env.ComSpec,
-        ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
-      },
-      timeout: 30_000,
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
+    const result = spawnElectronSync(
+      [`--user-data-dir=${preBootstrapUserData}`, runnerPath],
+      {
+        cwd: fixture,
+        env: isolatedEnv,
+        replaceEnv: true,
+        timeoutMs: 30_000,
+      }
+    );
 
     expect(result.success).toBeTrue();
     expect(result.exitCode).toBe(0);
@@ -241,32 +236,15 @@ const events = [];
     expect(readdirSync(legacyRoot)).toEqual(['legacy-sentinel.txt']);
 
     const normalProfileMetadataBeforeQa = snapshotMetadata(appData);
-    const qaResult = Bun.spawnSync({
-      cmd: [
-        electronPath,
-        '--eve-qa-isolation',
-        `--eve-qa-user-data-root=${qaRequestedUserData}`,
-        runnerPath,
-      ],
-      cwd: fixture,
-      env: {
-        APPDATA: appData,
-        LOCALAPPDATA: localAppData,
-        USERPROFILE: userProfile,
-        HOME: userProfile,
-        TEMP: temp,
-        TMP: temp,
-        PATH: process.env.PATH,
-        PATHEXT: process.env.PATHEXT,
-        SystemRoot: process.env.SystemRoot,
-        windir: process.env.windir,
-        ComSpec: process.env.ComSpec,
-        ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
-      },
-      timeout: 30_000,
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
+    const qaResult = spawnElectronSync(
+      ['--eve-qa-isolation', `--eve-qa-user-data-root=${qaRequestedUserData}`, runnerPath],
+      {
+        cwd: fixture,
+        env: isolatedEnv,
+        replaceEnv: true,
+        timeoutMs: 30_000,
+      }
+    );
 
     expect(qaResult.success).toBeTrue();
     expect(qaResult.exitCode).toBe(0);
@@ -301,27 +279,15 @@ const events = [];
     expect(readdirSync(legacyRoot)).toEqual(['legacy-sentinel.txt']);
 
     const normalProfileMetadataBeforeInvalidQa = snapshotMetadata(appData);
-    const invalidQaResult = Bun.spawnSync({
-      cmd: [electronPath, '--eve-qa-isolation', runnerPath],
-      cwd: fixture,
-      env: {
-        APPDATA: appData,
-        LOCALAPPDATA: localAppData,
-        USERPROFILE: userProfile,
-        HOME: userProfile,
-        TEMP: temp,
-        TMP: temp,
-        PATH: process.env.PATH,
-        PATHEXT: process.env.PATHEXT,
-        SystemRoot: process.env.SystemRoot,
-        windir: process.env.windir,
-        ComSpec: process.env.ComSpec,
-        ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
-      },
-      timeout: 30_000,
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
+    const invalidQaResult = spawnElectronSync(
+      ['--eve-qa-isolation', runnerPath],
+      {
+        cwd: fixture,
+        env: isolatedEnv,
+        replaceEnv: true,
+        timeoutMs: 30_000,
+      }
+    );
 
     expect(invalidQaResult.success).toBeFalse();
     expect(invalidQaResult.exitCode).toBe(1);
