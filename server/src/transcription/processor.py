@@ -235,6 +235,11 @@ class TranscriptionProcessor:
         if result is None:
             return  # Stop arrived before a needed retry; the final owns this audio.
         resume = uncovered_start(self._context.speech_activity, Decode(chunk, result))
+        if resume is not None and resume <= chunk.logical_start_sample:
+            # The decode heard only overlap; the next decode starts at the pause.
+            self._committed.overlap_samples = chunk.logical_start_sample - resume
+            self._tail = None
+            return
         if resume is not None:
             # The decode stopped at a pause; later speech stays in the tail.
             chunk = replace(chunk, end_sample=resume, logical_end_sample=resume)
@@ -381,9 +386,13 @@ class TranscriptionProcessor:
                     if resume is None:
                         state.append(Decode(tail, result))
                         return state.to_result()
-                    # The decode stopped at a pause; decode the speech after it.
-                    state.append(Decode(replace(tail, end_sample=resume, logical_end_sample=resume), result))
-                    tail = AudioChunk(1, 1, resume, total, resume, total)
+                    if resume <= tail.logical_start_sample:
+                        # The decode heard only overlap; decode again from the pause.
+                        tail = replace(tail, start_sample=resume)
+                    else:
+                        # The decode stopped at a pause; decode the speech after it.
+                        state.append(Decode(replace(tail, end_sample=resume, logical_end_sample=resume), result))
+                        tail = AudioChunk(1, 1, resume, total, resume, total)
                     audio = audio_buffer.get_audio_range_float32(resume, total)
         except IncompleteTranscriptionError as error:
             if state.texts:

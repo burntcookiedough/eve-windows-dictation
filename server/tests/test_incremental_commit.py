@@ -15,7 +15,7 @@ import audio.speech_activity as activity_module
 from session.context import SessionContext
 import transcription.processor as processor_module
 from transcription.errors import IncompleteTranscriptionError, VramExhaustedError
-from transcription.incremental import CommittedTranscript, Decode, is_settled, plan_seal
+from transcription.incremental import CommittedTranscript, Decode, is_settled, plan_seal, uncovered_start
 from transcription.long_dictation import AudioChunk
 from transcription.types import TranscribeOptions, TranscribeResult, TranscribeSegment, TranscribeWord
 
@@ -888,28 +888,100 @@ async def test_complete_final_decode_runs_once(engine, phrases, timed) -> None:
         context.audio_buffer.close()
 
 
-async def test_pause_that_starts_in_the_overlap_is_still_recovered(early_stop) -> None:
-    # A forced seal left 0.75 s of overlap. Speech in that overlap ends
-    # before the committed end, then a pause, then new speech: a decode that
-    # stops after the overlap speech must not hide the new speech.
+# w3 ends phrase 1 and lies inside the overlap; w0-w3 were committed earlier.
+OVERLAP_CASES = [
+    (0.36, 0.75, "w3 w4 w5 w6"),  # The pause midpoint lies past the committed end.
+    (0.60, 0.75, "w4 w5 w6"),  # The pause straddles the committed end; w3 is cut.
+    (1.20, 1.60, "w4 w5 w6"),  # The whole pause lies in the overlap: decode again from it.
+]
+
+
+@pytest.mark.parametrize("committed_after_s,overlap_s,tail_text", OVERLAP_CASES)
+async def test_pause_that_starts_in_the_overlap_is_still_recovered(
+    early_stop, committed_after_s, overlap_s, tail_text,
+) -> None:
+    # A forced seal left overlap. Speech in that overlap ends before or near
+    # the committed end, then a pause, then new speech: a decode that stops
+    # after the overlap speech must not hide the new speech.
     audio, _ = _speech([4, 3], pause_s=0.96)
     phrase_end = int((EDGE_QUIET_S + 4 * WORD_S + 3 * WORD_GAP_S) * RATE)
-    committed_end = phrase_end + int(0.36 * RATE)
+    committed_end = phrase_end + int(committed_after_s * RATE)
     context = _context()
     processor = processor_module.TranscriptionProcessor(context)
     try:
         _append(context, 0, audio)
         processor._committed = CommittedTranscript(
-            end_sample=committed_end, overlap_samples=int(0.75 * RATE), texts=["committed words"],
+            end_sample=committed_end, overlap_samples=int(overlap_s * RATE), texts=["committed words"],
         )
 
         result = await processor.transcribe_final()
 
-        assert result.text.endswith("w4 w5 w6")
+        assert result.text == f"committed words {tail_text}"
         assert len(early_stop.calls) == 2
     finally:
         processor.close()
         context.audio_buffer.close()
+
+
+@pytest.mark.parametrize("committed_after_s,overlap_s,tail_text", OVERLAP_CASES)
+async def test_commit_that_heard_only_overlap_speech_keeps_later_speech(
+    early_stop, committed_after_s, overlap_s, tail_text,
+) -> None:
+    audio, _ = _speech([4, 3], pause_s=0.96, trailing_s=0.6)
+    phrase_end = int((EDGE_QUIET_S + 4 * WORD_S + 3 * WORD_GAP_S) * RATE)
+    committed_end = phrase_end + int(committed_after_s * RATE)
+    overlap = int(overlap_s * RATE)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        _append(context, 0, audio)
+        processor._committed = CommittedTranscript(
+            end_sample=committed_end, overlap_samples=overlap, texts=["committed words"],
+        )
+        boundary = len(audio) - int(0.3 * RATE)  # A pause seal after the new speech.
+        await processor._commit(AudioChunk(1, 1, committed_end - overlap, boundary, committed_end, boundary), 0)
+        assert processor._committed.end_sample >= committed_end
+
+        result = await processor.transcribe_final()
+
+        assert result.text == f"committed words {tail_text}"
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+WINDOW_S = activity_module.WINDOW_SAMPLES / RATE
+
+
+def _resume(speech_windows: list[tuple[int, int]], *, covered_w: int | None, floor_w: int) -> float | None:
+    """``uncovered_start`` for speech in 32 ms windows, in windows from the chunk start."""
+    audio = np.zeros(activity_module.WINDOW_SAMPLES * 100, dtype=np.int16)
+    for first, last in speech_windows:
+        audio[first * activity_module.WINDOW_SAMPLES:last * activity_module.WINDOW_SAMPLES] = 3000
+    activity = activity_module.SpeechActivity()
+    activity.append(audio)
+    floor = floor_w * activity_module.WINDOW_SAMPLES
+    chunk = AudioChunk(1, 1, 0, len(audio), floor, len(audio))
+    result = TranscribeResult("heard", 0.9, None if covered_w is None else covered_w * WINDOW_S)
+    cut = uncovered_start(activity, Decode(chunk, result))
+    return None if cut is None else cut / activity_module.WINDOW_SAMPLES
+
+
+# Speech in windows 10-20, a 0.512 s pause (windows 20-36), speech in 36-60.
+@pytest.mark.parametrize("speech,covered_w,floor_w,expected", [
+    ([(10, 20), (36, 60)], 22, 0, 28),  # Stopped in the pause: cut at its middle.
+    ([(10, 20), (36, 60)], 36, 0, 36),  # Stopped exactly where speech resumes.
+    ([(10, 20), (36, 60)], 40, 0, None),  # Reached the later speech.
+    ([(10, 20), (26, 60)], 22, 0, None),  # 0.19 s is no real pause.
+    ([(10, 20), (36, 43)], 22, 0, None),  # 0.22 s of later speech is too little.
+    ([(10, 20), (36, 60)], 22, 30, 30 + 1 / activity_module.WINDOW_SAMPLES),  # Pause straddles the floor.
+    ([(10, 20), (36, 60)], 22, 40, 28),  # Whole pause before the floor: decode again from it.
+    ([(10, 20), (36, 45)], 22, 50, None),  # Later speech is all overlap.
+    ([(10, 20), (36, 60)], None, 0, 28),  # Heard nothing: speech after the pause is uncovered.
+    ([(10, 60)], None, 0, None),  # Heard nothing and no pause: a second decode cannot help.
+])
+def test_uncovered_start_boundaries(speech, covered_w, floor_w, expected) -> None:
+    assert _resume(speech, covered_w=covered_w, floor_w=floor_w) == expected
 
 
 def _buffer(samples: np.ndarray) -> AudioBuffer:
