@@ -3,7 +3,6 @@ import { IPC_CHANNELS } from '../../shared/constants.js';
 import type {
   RecordingStatePayload,
   TranscriptionPayload,
-  ConnectionStatePayload,
   RecordingWarningPayload,
   RecordingStatusPayload,
   AudioCaptureErrorPayload,
@@ -19,14 +18,6 @@ const murmurAPI = {
     };
     ipcRenderer.on(IPC_CHANNELS.STATE_RECORDING, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.STATE_RECORDING, handler);
-  },
-
-  onConnectionState: (callback: (state: ConnectionStatePayload) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, payload: ConnectionStatePayload) => {
-      callback(payload);
-    };
-    ipcRenderer.on(IPC_CHANNELS.STATE_CONNECTION, handler);
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.STATE_CONNECTION, handler);
   },
 
   onTranscription: (callback: (data: TranscriptionPayload) => void) => {
@@ -83,15 +74,9 @@ const murmurAPI = {
     ipcRenderer.send(IPC_CHANNELS.PERF_OVERLAY_EVENT, payload);
   },
 
-  // Commands (Renderer → Main)
-  copyToClipboard: (text: string) => {
-    ipcRenderer.send(IPC_CHANNELS.COMMAND_COPY_TO_CLIPBOARD, text);
-  },
-
   // Cleanup
   removeAllListeners: () => {
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_RECORDING);
-    ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_CONNECTION);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_TRANSCRIPTION);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_WARNING);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_STATUS);

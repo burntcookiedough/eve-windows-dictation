@@ -23,11 +23,6 @@ export const IPC_CHANNELS = {
   COMMAND_COPY_TO_CLIPBOARD: 'command:copy-to-clipboard',
   COMMAND_COPY_DIAGNOSTICS: 'command:copy-diagnostics',
 
-  // Main window controls
-  MAIN_WINDOW_CLOSE: 'main-window:close',
-  MAIN_WINDOW_MINIMIZE: 'main-window:minimize',
-  MAIN_WINDOW_MAXIMIZE: 'main-window:maximize',
-
   // Request/Response
   GET_APP_VERSION: 'get:app-version',
   GET_SETTINGS: 'get:settings',
@@ -54,13 +49,11 @@ export const IPC_CHANNELS = {
 
   // Insights
   INSIGHTS_GET: 'insights:get',
-  INSIGHTS_REBUILD: 'insights:rebuild',
 
   // Recording test controls
   RECORDING_GET_STATE: 'recording:get-state',
   RECORDING_START: 'recording:start',
   RECORDING_STOP: 'recording:stop',
-  RECORDING_TOGGLE: 'recording:toggle',
 
   // Server management - Request/Response
   SERVER_GET_STATUS: 'server:get-status',
@@ -109,8 +102,6 @@ export const OVERLAY_CONFIG = {
 // Audio processing constants
 export const AUDIO_CONFIG = {
   SAMPLE_RATE: 16000,
-  FRAME_SIZE: 1600, // 100ms at 16kHz
-  LEVEL_UPDATE_FPS: 30,
   WAVEFORM_BARS: 26,
 } as const;
 

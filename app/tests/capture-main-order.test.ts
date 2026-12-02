@@ -122,7 +122,7 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
       isRecording: false, isStopping: false, startLongAfterStop: null, recordingPerfTraceId: undefined,
       currentRecordingState: { state: 'processing' },
       recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
-      transcriptionService: null, captureSession: null, latestTranscription: null, latestStatus: null,
+      transcriptionService: null, captureSession: null, latestTranscription: null,
       historyService: null, LOCAL_SERVER_URL: 'ws://localhost',
       beginOverlaySession: () => 1,
       isPerfTraceEnabled: () => false,
@@ -153,7 +153,6 @@ test('recording snapshots auto-paste and captures the foreground only when enabl
         onRecordingState() {}
         onConnectionState() {}
         onTranscription(callback: typeof onTranscription) { onTranscription = callback; }
-        onStatus() {}
         onClose(callback: typeof onClose) { onClose = callback; }
         onFinal(callback: typeof onFinal) { onFinal = callback; }
         async connect() {}

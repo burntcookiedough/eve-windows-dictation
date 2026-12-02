@@ -44,7 +44,7 @@ describe('Gate 5 information architecture', () => {
     expect(settingsView).toContain('label="Server"');
     expect(settingsView).toContain('title="Troubleshooting"');
     expect(settingsView).toContain('data-server-diagnostics');
-    expect(settingsView).toContain('<ServerView embedded />');
+    expect(settingsView).toContain('<ServerView />');
 
     for (const operation of [
       'startServer',
