@@ -171,7 +171,7 @@ def test_release_extra_is_cpu_whisper_closure() -> None:
     extras = project["optional-dependencies"]
 
     assert extras["release"] == ["murmur[whisper]"]
-    assert set(extras) == {"whisper", "release", "dev", "ui"}
+    assert set(extras) == {"whisper", "release"}
     assert all("nemotron" not in dependency for values in extras.values() for dependency in values)
 
     murmur = next(
