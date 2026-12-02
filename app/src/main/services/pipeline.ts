@@ -150,6 +150,7 @@ async function deliverToClipboard(
   if (settings.delivery === 'paste_leave_text' && delivery.kind === 'skipped_unsafe'
       && (delivery.reason === 'no_target' || delivery.reason === 'paste_unavailable')) {
     const copy = await copyToClipboard(entry.text, perfTraceId, signal, deadlineUnixMs);
+    if (copy.kind === 'copy_skipped') return delivery;
     return copy.kind === 'copied' ? { ...delivery, copied: true } : copy;
   }
   return delivery;

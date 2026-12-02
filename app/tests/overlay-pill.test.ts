@@ -94,6 +94,7 @@ describe('derivePillView', () => {
     ['notice', 'admin_copied', 'Admin app: copied, not pasted', true],
     ['notice', 'admin_saved', 'Admin app: saved to History', true],
     ['notice', 'paste_skipped', 'Paste skipped', true],
+    ['notice', 'copy_skipped', 'Copy skipped', true],
     ['error', 'failed', 'Delivery failed', true],
     ['error', 'history_failed', 'History save failed', true],
   ] as const)('shows %s delivery %s with a compact status label', (state, delivery, label, isAlert) => {

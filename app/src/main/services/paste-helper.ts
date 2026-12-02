@@ -265,8 +265,8 @@ export class PersistentPasteHelper {
     this.disconnect(connection, 'Auto-paste disabled');
   }
 
-  private async warmChannel(channel: HelperChannel, onDemand = false): Promise<void> {
-    if (this.stopped || !this.autoPaste) return;
+  private async warmChannel(channel: HelperChannel, onDemand = false, clipboardCopy = false): Promise<void> {
+    if (this.stopped || (!this.autoPaste && !clipboardCopy)) return;
     if (onDemand && !this.warmRetries[channel] && !this.connections[channel]) {
       delete this.warmRetryCount[channel];
     }
@@ -374,10 +374,16 @@ export class PersistentPasteHelper {
   }
 
   /**
-   * Reads the native clipboard sequence, giving up at answerByUnixMs at the
-   * latest. 0 means nothing has written to the clipboard in this session.
+   * Reads the native clipboard sequence before answerByUnixMs. 0 means nothing
+   * has written to the clipboard in this session. Copy callers may start the
+   * helper first and bound that wait with their own signal.
    */
-  async clipboardSequence(answerByUnixMs = Infinity): Promise<number | null> {
+  async clipboardSequence(answerByUnixMs = Infinity, startForCopy = false): Promise<number | null> {
+    if (startForCopy && !this.connections.paste?.ready && Date.now() < answerByUnixMs) {
+      // Copy-only delivery needs the clipboard helper, with auto-paste and
+      // foreground capture still disabled.
+      await this.warmChannel('paste', true, true);
+    }
     if (!this.connections.paste?.ready) return null;
     const timeoutMs = Math.min(SEQUENCE_TIMEOUT_MS, answerByUnixMs - Date.now());
     if (!(timeoutMs > 0)) return null;
@@ -398,17 +404,16 @@ export class PersistentPasteHelper {
 
   /**
    * Writes CF_UNICODETEXT (or clears the clipboard when text is null) inside
-   * the native helper under OpenClipboard. When expectedSequence is provided,
-   * verifies GetClipboardSequenceNumber() under the lock and returns 'changed'
-   * without writing if another copy landed first.
+   * the native helper under OpenClipboard. Returns 'changed' if the baseline
+   * moved before the write or the helper lost ownership before sampling.
    */
   async writeClipboardText(
     text: string | null,
-    expectedSequence?: number,
+    expectedSequence: number,
     answerByUnixMs = Infinity,
   ): Promise<NativeClipboardWriteOutcome> {
     if (!this.connections.paste?.ready) return { kind: 'unavailable' };
-    if (expectedSequence !== undefined && !isClipboardBaseline(expectedSequence)) {
+    if (!isClipboardBaseline(expectedSequence)) {
       throw new Error('Invalid expected clipboard sequence');
     }
     const timeoutMs = Math.min(CLIPBOARD_WRITE_TIMEOUT_MS, answerByUnixMs - Date.now());

@@ -89,6 +89,7 @@ export function derivePillView(input: PillInput): PillView {
           // Windows blocks keys sent to an app run as administrator.
           : input.delivery === 'admin_copied' ? 'Admin app: copied, not pasted'
           : input.delivery === 'admin_saved' ? 'Admin app: saved to History'
+          : input.delivery === 'copy_skipped' ? 'Copy skipped'
           : 'Paste skipped',
         isOpen: true, isAlert: true,
       };

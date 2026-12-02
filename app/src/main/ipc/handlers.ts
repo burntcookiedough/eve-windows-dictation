@@ -119,7 +119,7 @@ export function setupIpcHandlers(
   // Handle clipboard copy requests
   ipcMain.handle(IPC_CHANNELS.COMMAND_COPY_TO_CLIPBOARD, async (_event, text: unknown) => {
     if (typeof text !== 'string') throw new TypeError('Clipboard text must be a string.');
-    if ((await copyToClipboard(text)).kind === 'failed') throw new Error('Could not write to clipboard.');
+    if ((await copyToClipboard(text)).kind !== 'copied') throw new Error('Could not write to clipboard.');
   });
 
   ipcMain.handle(IPC_CHANNELS.COMMAND_COPY_DIAGNOSTICS, async () => {
@@ -129,7 +129,7 @@ export function setupIpcHandlers(
       architecture: arch(),
       serverState: serverManagerRef?.getState(),
     });
-    if ((await copyToClipboard(report)).kind === 'failed') throw new Error('Could not write to clipboard.');
+    if ((await copyToClipboard(report)).kind !== 'copied') throw new Error('Could not write to clipboard.');
   });
 
   // Handle settings requests

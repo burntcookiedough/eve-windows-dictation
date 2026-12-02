@@ -142,6 +142,14 @@ public class NativePaste {
   public static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
   [DllImport("user32.dll", SetLastError=true)]
   public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetClipboardOwner();
+  [DllImport("user32.dll")]
+  public static extern bool IsClipboardFormatAvailable(uint format);
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetClipboardData(uint format);
+  [DllImport("ole32.dll")]
+  public static extern IntPtr OleDuplicateData(IntPtr source, ushort format, uint flags);
   [DllImport("user32.dll", SetLastError=true)]
   public static extern bool CloseClipboard();
   [DllImport("user32.dll", SetLastError=true)]
@@ -180,7 +188,7 @@ public class NativePaste {
   private const int VK_LWIN = 0x5B;
   private const int VK_RWIN = 0x5C;
   public const int SW_RESTORE = 9;
-  public const uint CF_UNICODETEXT = 13;
+  public const ushort CF_UNICODETEXT = 13;
   public const uint GMEM_MOVEABLE = 0x0002;
   public const int ClipboardOpenMaxAttempts = 6;
   public const int ClipboardOpenRetryDelayMs = 25;
@@ -315,17 +323,18 @@ public class NativePaste {
 
   // Atomically checks the expected clipboard sequence while holding OpenClipboard,
   // then replaces the clipboard with CF_UNICODETEXT (or clears it when text is null).
-  // Returns the post-CloseClipboard sequence so Windows synthesized formats are included.
-  public static ClipboardWriteResult WriteClipboardText(string text, bool hasExpectedSequence, uint expectedSequence, long deadlineUnixMs) {
+  // Returns the post-CloseClipboard sequence only while this helper still owns it.
+  public static ClipboardWriteResult WriteClipboardText(string text, uint expectedSequence, long deadlineUnixMs) {
     IntPtr owner = EnsureClipboardWindow();
     if (owner == IntPtr.Zero) {
       return ClipboardWriteResult.Failed("Could not create clipboard owner window.");
     }
     bool opened = false;
     IntPtr hGlobal = IntPtr.Zero;
+    IntPtr previousText = IntPtr.Zero;
     try {
       for (int attempt = 0; attempt < ClipboardOpenMaxAttempts; attempt++) {
-        if (hasExpectedSequence && GetClipboardSequenceNumber() != expectedSequence) {
+        if (GetClipboardSequenceNumber() != expectedSequence) {
           return ClipboardWriteResult.Changed();
         }
         if (deadlineUnixMs > 0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= deadlineUnixMs) {
@@ -346,7 +355,7 @@ public class NativePaste {
       if (!opened) {
         return ClipboardWriteResult.Busy();
       }
-      if (hasExpectedSequence && GetClipboardSequenceNumber() != expectedSequence) {
+      if (GetClipboardSequenceNumber() != expectedSequence) {
         return ClipboardWriteResult.Changed();
       }
       if (text != null) {
@@ -354,28 +363,50 @@ public class NativePaste {
         if (hGlobal == IntPtr.Zero) {
           return ClipboardWriteResult.Failed("Could not allocate clipboard buffer.");
         }
+        if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+          IntPtr priorData = GetClipboardData(CF_UNICODETEXT);
+          if (priorData != IntPtr.Zero) {
+            previousText = OleDuplicateData(priorData, CF_UNICODETEXT, GMEM_MOVEABLE);
+          }
+          if (previousText == IntPtr.Zero) {
+            return ClipboardWriteResult.Failed("Could not back up clipboard text.");
+          }
+          // Reading delayed clipboard data can itself advance the sequence.
+          if (GetClipboardSequenceNumber() != expectedSequence) {
+            return ClipboardWriteResult.Changed();
+          }
+        }
+      }
+      if (deadlineUnixMs > 0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= deadlineUnixMs) {
+        return ClipboardWriteResult.Busy();
       }
       if (!EmptyClipboard()) {
         return ClipboardWriteResult.Failed("EmptyClipboard failed.");
       }
       if (text != null) {
         if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero) {
+          if (previousText != IntPtr.Zero && SetClipboardData(CF_UNICODETEXT, previousText) != IntPtr.Zero) {
+            previousText = IntPtr.Zero;
+            return ClipboardWriteResult.Failed("SetClipboardData failed; previous clipboard text was restored.");
+          }
           return ClipboardWriteResult.Failed("SetClipboardData failed after EmptyClipboard.", true);
         }
         // Ownership transferred to the OS once SetClipboardData succeeds.
         hGlobal = IntPtr.Zero;
       }
-      opened = false;
       if (!CloseClipboard()) {
         return ClipboardWriteResult.Failed("CloseClipboard failed.");
       }
+      opened = false;
       // Must read after CloseClipboard(): Windows synchronously synthesizes
-      // CF_TEXT/CF_OEMTEXT/CF_LOCALE inside CloseClipboard() (+3 bumps), so a
-      // pre-close sequence would mismatch every subsequent check. Reading here
-      // on the same call stack closes the 1-50 ms IPC/main-thread gap.
-      return ClipboardWriteResult.Written(GetClipboardSequenceNumber());
+      // extra text formats. Check the owner *after* sampling the sequence,
+      // so a newer copy's sequence cannot be attributed to our window.
+      uint sequence = GetClipboardSequenceNumber();
+      return GetClipboardOwner() == owner && sequence != 0
+        ? ClipboardWriteResult.Written(sequence) : ClipboardWriteResult.Changed();
     } finally {
       if (hGlobal != IntPtr.Zero) GlobalFree(hGlobal);
+      if (previousText != IntPtr.Zero) GlobalFree(previousText);
       if (opened) CloseClipboard();
     }
   }
@@ -783,9 +814,13 @@ public static class PasteHelperProgram {
             text = (string)rawText;
           }
           uint expectedSequence;
-          bool hasExpectedSequence = TryGetUInt32(request, "expectedSequence", out expectedSequence);
+          if (!TryGetUInt32(request, "expectedSequence", out expectedSequence)) {
+            reply["type"] = "failed";
+            reply["error"] = "Expected clipboard sequence is required.";
+            break;
+          }
           long deadlineUnixMs = GetLong(request, "deadlineUnixMs");
-          ClipboardWriteResult written = NativePaste.WriteClipboardText(text, hasExpectedSequence, expectedSequence, deadlineUnixMs);
+          ClipboardWriteResult written = NativePaste.WriteClipboardText(text, expectedSequence, deadlineUnixMs);
           reply["type"] = written.Status;
           if (written.Status == "written") {
             reply["sequence"] = written.Sequence;

@@ -9,6 +9,7 @@ export type RecordingDelivery =
   | 'admin_copied'
   | 'admin_saved'
   | 'paste_skipped'
+  | 'copy_skipped'
   | 'failed'
   | 'history_failed';
 export type DictationSessionMode = 'quick' | 'long';
