@@ -76,6 +76,7 @@ let sampleModifiers: () => Promise<ModifierSample> = async () => ({
 });
 mock.module('../../src/main/services/paste-helper.js', () => ({
   MODIFIER_MASK,
+  MODIFIER_RESAMPLE_TIMEOUT_MS: 1500,
   pasteHelper: {
     modifierState: () => sampleModifiers(),
   },
@@ -131,7 +132,7 @@ test('a tap rejected during delivery cannot seed Long or release Quick', () => {
   }
 });
 
-test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s keeps a rejected Quick press suppressed until release', event => {
+test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s keeps a rejected Quick press suppressed until release', async event => {
   let finalizing = true;
   const events: string[] = [];
   setupHotkeyService({
@@ -151,6 +152,7 @@ test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s keeps a rej
     down(100); // Rejected while delivery is still busy.
     finalizing = false;
     powerMonitor.emit(event);
+    await flushMicrotasks();
     down(29); // Auto-repeat of the still-held rejected press after the session reset.
     down(3675);
     down(100);
@@ -536,12 +538,133 @@ test('shortcut capture ignores stale libuiohook shift flags and stale recovery-t
   }
 });
 
-test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s discards pending Quick and ends an accepted hold once', event => {
+test.each(['unlock-screen', 'resume'])('%s keeps fresh Ctrl+Win on the recovery tick when resample is unavailable', async event => {
+  const p = recordDispatches(1000);
+  try {
+    sampleModifiers = async () => null;
+    powerMonitor.emit(event);
+    p.down(29, 1000);
+    p.down(3675, 1000);
+    await flushMicrotasks();
+    p.advance(14);
+    p.up(3675, 1014);
+    p.up(29, 1014);
+    expect(p.events).toEqual([['quick', 1014, 1000], ['release', 1014]]);
+
+    // Fresh Ctrl+Win on the same tick after null resample also works like PR base.
+    p.events.length = 0;
+    powerMonitor.emit(event);
+    await flushMicrotasks();
+    p.down(29, 1014);
+    p.down(3675, 1014);
+    p.advance(14);
+    p.up(3675, 1028);
+    p.up(29, 1028);
+    expect(p.events).toEqual([['quick', 1028, 1014], ['release', 1028]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('a hung resample falls back after the timeout and flushes buffered recovery-tick Ctrl+Win as Quick', async () => {
+  const p = recordDispatches(1000);
+  try {
+    let resolveLate!: (value: ModifierSample) => void;
+    sampleModifiers = () => new Promise<ModifierSample>(resolve => { resolveLate = resolve; });
+    powerMonitor.emit('resume');
+    p.down(29, 1000);
+    p.down(3675, 1000);
+    p.advance(1500);
+    p.advance(14);
+    p.up(3675, 2514);
+    p.up(29, 2514);
+    expect(p.events).toEqual([['quick', 2514, 1000], ['release', 2514]]);
+
+    // A late resample reply after timeout must not re-seed stale modifiers.
+    resolveLate({ mask: MODIFIER_MASK.Shift, tick: 2600 });
+    await flushMicrotasks();
+    p.advance(86);
+    p.events.length = 0;
+    p.down(29, 2600);
+    p.down(3675, 2600);
+    p.advance(14);
+    p.up(3675, 2614);
+    p.up(29, 2614);
+    expect(p.events).toEqual([['quick', 2614, 2600], ['release', 2614]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('holding Shift through resume and pressing Ctrl+Win while sampling dispatches Long instead of Quick', async () => {
+  const p = recordDispatches(1000);
+  try {
+    let resolveSample!: (value: ModifierSample) => void;
+    sampleModifiers = () => new Promise<ModifierSample>(resolve => { resolveSample = resolve; });
+    p.down(42);
+    p.setHookModifiers({ shiftKey: true });
+    powerMonitor.emit('resume');
+    p.advance(1);
+    // User presses Ctrl+Win while Shift is still held and resample is in flight.
+    p.down(29, 1001);
+    p.down(3675, 1001);
+    expect(p.events).toEqual([]);
+    resolveSample({ mask: MODIFIER_MASK.Shift, tick: 1001 });
+    await flushMicrotasks();
+    p.advance(20);
+    p.up(3675);
+    p.up(29);
+    p.up(42);
+    expect(p.events).toEqual([['long', 1001, 1001]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('pressing Ctrl+Win while sampling dispatches Quick when Shift was released on another desktop', async () => {
+  const p = recordDispatches(1000);
+  try {
+    let resolveSample!: (value: ModifierSample) => void;
+    sampleModifiers = () => new Promise<ModifierSample>(resolve => { resolveSample = resolve; });
+    p.down(42);
+    p.setHookModifiers({ shiftKey: true }); // libuiohook cache stays poisoned.
+    powerMonitor.emit('resume');
+    p.advance(1);
+    p.down(29, 1001);
+    p.down(3675, 1001);
+    expect(p.events).toEqual([]);
+    resolveSample({ mask: 0, tick: 1001 });
+    await flushMicrotasks();
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual([['quick', 1015, 1001], ['release', 1015]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('Ctrl held at startup plus F17 matches the configured Ctrl+F17 chord via initial hook flags', () => {
+  const p = recordDispatches(1000);
+  try {
+    hotkeys.hotkey = { keycode: 100, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+    p.setHookModifiers({ ctrlKey: true }); // Ctrl was already held before hook start; no Ctrl keydown arrived.
+    p.down(100, 1000);
+    p.advance(10);
+    p.up(100, 1010);
+    expect(p.events).toEqual([['quick', 1000, 1000], ['release', 1010]]);
+  } finally {
+    p.close();
+  }
+});
+
+test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s discards pending Quick and ends an accepted hold once', async event => {
   const p = recordDispatches();
   try {
     p.down(29);
     p.down(3675);
     powerMonitor.emit(event);
+    await flushMicrotasks();
     p.advance(20);
     expect(p.events).toEqual([]);
 
@@ -551,6 +674,7 @@ test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s discards pe
     p.advance(14);
     powerMonitor.emit(event);
     powerMonitor.emit(event);
+    await flushMicrotasks();
     p.up(3675);
     p.up(29);
     expect(p.events).toEqual([['quick', 1035, 1021], ['release', 1035]]);
@@ -595,7 +719,7 @@ function recordingProbe(holdToTalk: boolean) {
   return { ...dispatchProbe(callbacks), events, state };
 }
 
-test.each(['quick', 'long'])('power transitions keep an active %s toggle recording running', mode => {
+test.each(['quick', 'long'])('power transitions keep an active %s toggle recording running', async mode => {
   const p = recordingProbe(mode === 'long');
   const press = () => {
     p.down(29);
@@ -610,6 +734,7 @@ test.each(['quick', 'long'])('power transitions keep an active %s toggle recordi
     powerMonitor.emit('suspend');
     powerMonitor.emit('resume');
     powerMonitor.emit('unlock-screen');
+    await flushMicrotasks();
     p.advance(1);
     p.up(3675);
     if (mode === 'long') p.up(42);

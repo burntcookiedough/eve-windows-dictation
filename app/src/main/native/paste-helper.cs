@@ -193,13 +193,10 @@ public class NativePaste {
     int state = 0;
     if (GetAsyncKeyState(VK_LCONTROL) < 0) state |= MOD_CTRL_L;
     if (GetAsyncKeyState(VK_RCONTROL) < 0) state |= MOD_CTRL_R;
-    if ((state & (MOD_CTRL_L | MOD_CTRL_R)) == 0 && GetAsyncKeyState(VK_CONTROL) < 0) state |= MOD_CTRL_L;
     if (GetAsyncKeyState(VK_LMENU) < 0) state |= MOD_ALT_L;
     if (GetAsyncKeyState(VK_RMENU) < 0) state |= MOD_ALT_R;
-    if ((state & (MOD_ALT_L | MOD_ALT_R)) == 0 && GetAsyncKeyState(VK_MENU) < 0) state |= MOD_ALT_L;
     if (GetAsyncKeyState(VK_LSHIFT) < 0) state |= MOD_SHIFT_L;
     if (GetAsyncKeyState(VK_RSHIFT) < 0) state |= MOD_SHIFT_R;
-    if ((state & (MOD_SHIFT_L | MOD_SHIFT_R)) == 0 && GetAsyncKeyState(VK_SHIFT) < 0) state |= MOD_SHIFT_L;
     if (GetAsyncKeyState(VK_LWIN) < 0) state |= MOD_META_L;
     if (GetAsyncKeyState(VK_RWIN) < 0) state |= MOD_META_R;
     mask = state;
