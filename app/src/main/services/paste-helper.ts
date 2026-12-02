@@ -15,7 +15,7 @@ export const PasteAbortCode = {
   // The keydown window runs at a higher integrity level than Eve, for example
   // an app run as administrator. Windows would drop the keys (UIPI).
   TargetElevated: 23,
-  // No keys were inserted. A modifier was already down or Windows blocked the send.
+  // No keys were inserted. A modifier stayed down or Windows blocked the send.
   InputBlocked: 24,
   // The keydown window's integrity level could not be read (SYSTEM, protected
   // or another user's process), so Eve cannot tell whether the keys would land.

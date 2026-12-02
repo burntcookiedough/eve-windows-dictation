@@ -1,6 +1,7 @@
 import { uIOhook } from 'uiohook-napi';
 import type { UiohookKeyboardEvent } from 'uiohook-napi';
 import { app, powerMonitor } from 'electron';
+import { uptime } from 'node:os';
 import type { Hotkey } from '../../shared/types.js';
 import { getSetting } from './settings.js';
 import {
@@ -39,6 +40,7 @@ interface HotkeyCallbacks {
 
 let callbacks: HotkeyCallbacks | null = null;
 let isStarted = false;
+let hookRestartTick: number | null = null;
 let heldCtrl = false;
 let heldAlt = false;
 let heldShift = false;
@@ -108,11 +110,20 @@ function keyUpSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
   };
 }
 
+function wasQueuedBeforeRestart(eventTick: number): boolean {
+  if (hookRestartTick === null) return false;
+  // On Windows, Node's uptime uses GetTickCount64. Recover the event's full
+  // tick using its 32-bit age so the comparison also works across wraparound.
+  const now = Math.round(uptime() * 1000);
+  const age = (now - eventTick) >>> 0;
+  return now - age <= hookRestartTick;
+}
+
 export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   callbacks = hotkeyCallbacks;
 
   uIOhook.on('keydown', (e) => {
-    if (!isStarted) return;
+    if (!isStarted || wasQueuedBeforeRestart(e.time)) return;
     const hotkeyAt = isPerfTraceEnabled() ? performance.now() : undefined;
     const keydownTick = e.time;
     updateHeldModifiers(e, true);
@@ -157,7 +168,7 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   });
 
   uIOhook.on('keyup', (e) => {
-    if (!isStarted) return;
+    if (!isStarted || wasQueuedBeforeRestart(e.time)) return;
     updateHeldModifiers(e, false);
     const snapshot = keyUpSnapshot(e);
     dispatchPendingQuick();
@@ -201,6 +212,8 @@ function restoreSessionKeyState(): void {
       uIOhook.stop();
       isStarted = false;
     }
+    // Callbacks from the stopped hook can still arrive on the JS queue.
+    hookRestartTick = Math.round(uptime() * 1000);
     uIOhook.start();
     isStarted = true;
   } catch (error) {
@@ -213,6 +226,7 @@ export function unregisterHotkey(): void {
   powerMonitor.off('suspend', resetSessionKeyState);
   powerMonitor.off('unlock-screen', restoreSessionKeyState);
   powerMonitor.off('resume', restoreSessionKeyState);
+  hookRestartTick = null;
   resetKeyState();
   if (isStarted) {
     isStarted = false;
@@ -263,8 +277,8 @@ export function startHotkeyCapture(): Promise<HotkeyCaptureResult> {
     };
 
     capture.listener = (e: UiohookKeyboardEvent) => {
-      // A key event already queued for an older request must not affect a newer one.
-      if (activeCapture !== capture) {
+      // Queued events from an older capture or hook must not resolve this request.
+      if (activeCapture !== capture || wasQueuedBeforeRestart(e.time)) {
         return;
       }
 
