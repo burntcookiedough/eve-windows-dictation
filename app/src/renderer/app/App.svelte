@@ -20,7 +20,7 @@
   type PrimaryView = 'home' | 'insights' | 'history' | 'settings';
   type View = PrimaryView | 'test';
 
-  const loadLab = import.meta.env.DEV ? () => import('./views/TestView.svelte') : null;
+  const loadLab = __EVE_DEV_LAB__ ? () => import('./views/TestView.svelte') : null;
 
   let activeView = $state<View>('home');
   let visited = $state<Record<PrimaryView, boolean>>({

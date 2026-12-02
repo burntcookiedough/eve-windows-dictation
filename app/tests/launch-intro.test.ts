@@ -151,7 +151,7 @@ beforeAll(async () => {
       try {
         let controls;
         const dispose = $effect.root(() => {
-          ${appDecls.map((stmt) => stmt.getText(appSource)).join('\n').replaceAll('import.meta.env.DEV', 'env.dev')}
+          ${appDecls.map((stmt) => stmt.getText(appSource)).join('\n').replaceAll('__EVE_DEV_LAB__', 'Boolean(env.dev)')}
           const runWithWindow = (fn) => (...args) => {
             const saved = globalThis.window;
             globalThis.window = window;
@@ -264,7 +264,7 @@ beforeAll(async () => {
   const noopModuleUrl = pathToFileURL(noopModulePath).href;
   const svelteInternalServer = import.meta.resolve('svelte/internal/server');
 
-  const transpiledAppScript = new Bun.Transpiler({ loader: 'ts' }).transformSync(appScript);
+  const transpiledAppScript = new Bun.Transpiler({ loader: 'ts' }).transformSync(appScript).replaceAll('__EVE_DEV_LAB__', 'false');
   const appMarkup = appSvelte.replace(/<script lang="ts">[\s\S]*?<\/script>/, `<script>\n${transpiledAppScript}\n</script>`);
   const compiledAppSsr = compile(appMarkup, { filename: 'App.svelte', generate: 'server', dev: false }).js.code
     .replaceAll('svelte/internal/server', svelteInternalServer)

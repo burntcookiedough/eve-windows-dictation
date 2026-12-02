@@ -1,5 +1,43 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { migrateLegacySettings } from '../src/main/services/settings-migration.js';
+
+const appRoot = fileURLToPath(new URL('..', import.meta.url));
+const settingsModuleUrl = new URL('../src/main/services/settings.ts', import.meta.url).href;
+
+function runSettingsSession<T>(userDataDir: string, actionCode: string): T {
+  const script = `
+    import { mock } from 'bun:test';
+    const userDataDir = process.env.EVE_TEST_USER_DATA;
+    const electronMock = {
+      app: {
+        getPath: () => userDataDir,
+        getVersion: () => '0.9.0-beta.4',
+      },
+      ipcMain: {
+        on: () => {},
+      },
+    };
+    mock.module('electron', () => ({ ...electronMock, default: electronMock }));
+    const settingsService = await import(${JSON.stringify(settingsModuleUrl)});
+    const result = await (${actionCode})(settingsService);
+    if (result !== undefined) process.stdout.write(JSON.stringify(result));
+  `;
+  const proc = Bun.spawnSync([process.execPath, '-e', script], {
+    cwd: appRoot,
+    env: { ...process.env, EVE_TEST_USER_DATA: userDataDir },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (proc.exitCode !== 0) {
+    throw new Error(`Settings subprocess failed (${proc.exitCode}): ${proc.stderr.toString()}`);
+  }
+  const stdout = proc.stdout.toString().trim();
+  return (stdout ? JSON.parse(stdout) : undefined) as T;
+}
 
 describe('legacy text settings', () => {
   test.each([
@@ -71,4 +109,66 @@ test.each([
   { spokenLineBreaks: false, appendPeriod: false, delivery: 'copy_only', holdToTalk: false },
 ])('leaves profiles without legacy settings alone: %j', (saved) => {
   expect(migrateLegacySettings(saved)).toEqual({});
+});
+
+test('migrates a synthetic settings file on startup and preserves values across reopen', () => {
+  const userDataDir = mkdtempSync(join(tmpdir(), 'eve-settings-startup-'));
+  const settingsPath = join(userDataDir, 'settings.json');
+  try {
+    writeFileSync(settingsPath, JSON.stringify({
+      dictationMode: 'command',
+      appendPeriod: false,
+      autoCopy: true,
+      autoPaste: false,
+      restoreClipboardAfterPaste: true,
+      appearance: 'light',
+      hotwordsCsl: 'Eve',
+    }));
+
+    const firstLaunch = runSettingsSession<{
+      settings: Record<string, unknown>;
+      deliveryMode: string;
+      autoPasteEnabled: boolean;
+    }>(userDataDir, '(svc) => ({ settings: svc.getSettings(), deliveryMode: svc.deliveryMode, autoPasteEnabled: svc.autoPasteEnabled })');
+
+    expect(firstLaunch.settings).toMatchObject({
+      spokenLineBreaks: true,
+      appendPeriod: false,
+      delivery: 'copy_only',
+      appearance: 'light',
+      hotwordsCsl: 'Eve',
+    });
+    expect(firstLaunch.deliveryMode).toBe('copy_only');
+    expect(firstLaunch.autoPasteEnabled).toBeFalse();
+
+    const persistedAfterLaunch = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+    expect(persistedAfterLaunch).toMatchObject({
+      spokenLineBreaks: true,
+      appendPeriod: false,
+      delivery: 'copy_only',
+    });
+
+    const reopenBeforeEdits = runSettingsSession<Record<string, unknown>>(userDataDir, `(svc) => {
+      const current = svc.getSettings();
+      svc.updateSetting('spokenLineBreaks', false);
+      svc.updateSetting('delivery', 'history_only');
+      return current;
+    }`);
+    expect(reopenBeforeEdits).toMatchObject({
+      spokenLineBreaks: true,
+      appendPeriod: false,
+      delivery: 'copy_only',
+      appearance: 'light',
+      hotwordsCsl: 'Eve',
+    });
+
+    const reopenAfterEdits = runSettingsSession<Record<string, unknown>>(userDataDir, '(svc) => svc.getSettings()');
+    expect(reopenAfterEdits).toMatchObject({
+      spokenLineBreaks: false,
+      appendPeriod: false,
+      delivery: 'history_only',
+    });
+  } finally {
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
 });
