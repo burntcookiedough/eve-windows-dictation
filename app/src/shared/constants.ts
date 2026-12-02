@@ -104,8 +104,6 @@ export const OVERLAY_CONFIG = {
 // Audio processing constants
 export const AUDIO_CONFIG = {
   SAMPLE_RATE: 16000,
-  FRAME_SIZE: 1600, // 100ms at 16kHz
-  LEVEL_UPDATE_FPS: 30,
   WAVEFORM_BARS: 26,
 } as const;
 

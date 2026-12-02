@@ -5,7 +5,6 @@ export interface ControlFrameStart {
   frame: 'control';
   type: 'start';
   silence_timeout: number;
-  partial_emission_interval?: number;
   speculative_partials?: true;
   hotwords?: string;
   trace_id?: string;
@@ -50,15 +49,6 @@ export interface ControlFrameClosing {
   type: 'closing';
   reason: 'stop_received' | 'silence_timeout';
 }
-
-export type ControlFrame =
-  | ControlFrameStart
-  | ControlFrameStop
-  | ControlFrameReady
-  | ControlFrameError
-  | ControlFrameWarning
-  | ControlFrameStatus
-  | ControlFrameClosing;
 
 // Text frames
 export interface TextFramePartial {
@@ -107,9 +97,6 @@ export type ServerFrame =
 
 // Audio frame header constants
 export const AUDIO_HEADER_SIZE = 5; // 2 (seq) + 2 (sample count) + 1 (flags)
-export const AUDIO_SAMPLE_RATE = 16000;
-export const AUDIO_BIT_DEPTH = 16;
-export const AUDIO_CHANNELS = 1;
 
 // Create audio frame binary data
 export function createAudioFrame(sequence: number, samples: Int16Array): ArrayBuffer {

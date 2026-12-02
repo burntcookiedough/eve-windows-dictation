@@ -189,7 +189,3 @@ export function showMainWindow(mainWindow: BrowserWindow): void {
   mainWindow.show();
   mainWindow.focus();
 }
-
-export function hideMainWindow(mainWindow: BrowserWindow): void {
-  mainWindow.hide();
-}

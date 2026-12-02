@@ -591,11 +591,6 @@ function setupDisplayChangeHandlers() {
     }
   });
 
-  screen.on('display-added', (_event, newDisplay) => {
-    log.info('Display added', { displayId: newDisplay.id, bounds: newDisplay.bounds });
-    // No action needed - overlay will position correctly on next show
-  });
-
   screen.on('display-metrics-changed', (_event, display, changedMetrics) => {
     log.info('Display metrics changed', { displayId: display.id, changedMetrics });
     if (isRecording && overlayWindow) {
@@ -743,14 +738,6 @@ async function startApplication(): Promise<void> {
   // Handle app lifecycle
   app.on('window-all-closed', () => {
     // Don't quit - we live in the tray
-  });
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createOverlayWindow().then(win => {
-        overlayWindow = win;
-      });
-    }
   });
 }
 

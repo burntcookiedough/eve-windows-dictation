@@ -32,7 +32,7 @@
             variant="content"
           >
             <div data-server-diagnostics class="min-w-0 space-y-6">
-              <ServerView embedded />
+              <ServerView />
             </div>
           </SettingsSection>
         </div>

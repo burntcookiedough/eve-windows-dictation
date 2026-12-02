@@ -187,10 +187,6 @@ export interface RecordingStatusPayload {
   audioDuration?: number;
 }
 
-export interface AudioLevelPayload {
-  levels: number[]; // RMS values for waveform bars
-}
-
 export interface TranscriptionPayload {
   type: 'partial' | 'final';
   text: string;
