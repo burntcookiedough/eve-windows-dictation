@@ -204,47 +204,52 @@ def test_trace_rejects_unsafe_ids_and_arbitrary_content():
 
 @pytest.mark.asyncio
 async def test_real_processor_traces_lock_and_worker_boundaries(monkeypatch):
-    """Exercise real lock/executor wrappers with controlled work; no model speed claim."""
-    import time
+    """Trace lock acquisition and worker execution using a controlled clock."""
     import numpy as np
     import transcription.processor as processor_module
     from session.context import SessionContext
     from types import SimpleNamespace
     from transcription.types import TranscribeResult
 
-    monkeypatch.setenv('MURMUR_PERF_TRACE', '1')
-    class SlowSession:
+    now = 1.0
+    lock = asyncio.Lock()
+    acquire_lock = lock.acquire
+
+    async def acquire_with_wait():
+        nonlocal now
+        acquired = await acquire_lock()
+        now += 0.125
+        return acquired
+
+    class FakeSession:
         def transcribe(self, *args, **kwargs):
-            time.sleep(.02)
+            nonlocal now
+            now += 0.25
             return TranscribeResult(text="chunk 1", confidence=.9, last_speech_end=1.0)
-        def close(self):
-            pass
-    session = SlowSession()
+
+    monkeypatch.setenv('MURMUR_PERF_TRACE', '1')
+    monkeypatch.setattr(processor_module, 'time', SimpleNamespace(perf_counter=lambda: now))
+    monkeypatch.setattr(processor_module, 'get_inference_lock', lambda: lock)
+    monkeypatch.setattr(lock, 'acquire', acquire_with_wait)
+    session = FakeSession()
     monkeypatch.setattr(processor_module, 'get_settings', lambda: SimpleNamespace(min_audio_for_transcription=.1))
     monkeypatch.setattr(processor_module, 'get_model_runtime', lambda: SimpleNamespace(open_session=lambda _: SimpleNamespace(session=session, close=lambda: None)))
     context = SessionContext(trace_id='correlated-trial')
     context.audio_buffer.append(0, np.zeros(16000, dtype=np.int16))
-    context.stop_received_at = time.perf_counter()
+    context.stop_received_at = now
     context.partial_task_active_at_stop = True
     processor = processor_module.TranscriptionProcessor(context)
-    lock = processor_module.get_inference_lock()
-    await lock.acquire()
-    task = asyncio.create_task(processor.transcribe_final())
     try:
-        await asyncio.sleep(.025)
-        lock.release()
-        result = await task
+        result = await processor.transcribe_final()
         assert result.text == 'chunk 1'
         assert result.perf.session_id == 'correlated-trial'
-        assert result.perf.lock_wait_ms >= 15
-        assert result.perf.model_inference_ms >= 15
-        assert result.perf.final_inference_end_offset_ms > result.perf.final_inference_start_offset_ms
-        # No background job was in flight, so the final waited behind none.
-        assert 0 <= result.perf.outstanding_partial_wait_ms < result.perf.lock_wait_ms
+        assert result.perf.lock_wait_ms == 125
+        assert result.perf.model_inference_ms == 250
+        assert result.perf.final_inference_start_offset_ms == 125
+        assert result.perf.final_inference_end_offset_ms == 375
+        assert result.perf.outstanding_partial_wait_ms == 0
         assert result.perf.partial_task_active_at_stop is True
         assert result.perf.ws_send_duration_ms is None
     finally:
-        if lock.locked(): lock.release()
-        await asyncio.gather(task, return_exceptions=True)
         processor.close()
         context.audio_buffer.close()
