@@ -92,7 +92,7 @@ Initiates a transcription session.
 | `frame` | string | yes | `"control"` |
 | `type` | string | yes | `"start"` |
 | `trace_id` | string | no | Optional correlation token (1–64 chars `[a-zA-Z0-9_.-]`); see [Optional test timing diagnostics](#optional-test-timing-diagnostics) |
-| `silence_timeout` | number | yes | Seconds of silence before auto-stop |
+| `silence_timeout` | number | yes | Finite positive number of seconds of silence before auto-stop |
 | `speculative_partials` | boolean | no | Defaults to false. The developer Lab sends true to receive live drafts below the long dictation threshold. |
 | `hotwords` | string | no | Comma-separated hint phrases to bias recognition toward custom terms |
 
@@ -100,6 +100,9 @@ Initiates a transcription session.
 - Valid: respond with `ready`, begin accepting audio frames
 - Already received `start` this session: ignore silently
 - Missing/invalid fields: respond with `error` (code `invalid_start`), close connection
+
+Long dictation stops after 10 minutes of silence. Toggle Quick uses the
+configured silence timeout and defaults to 15 seconds.
 
 Omitting `speculative_partials` now selects final-only dictation, including
 hold-to-talk Quick, toggle Quick, and Long. The server processes incoming PCM

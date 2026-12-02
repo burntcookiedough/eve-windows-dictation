@@ -2,6 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import {
+  isElectronLaunchAllowed,
+  spawnElectronSync,
+} from './support/launch-electron.mjs';
 
 const APP_ROOT = path.resolve(import.meta.dir, '..');
 const REQUIRED_ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];
@@ -70,7 +74,7 @@ describe('Gate 5B cactus resources', () => {
     }
   });
 
-  test('keeps all derivatives reproducible from the tracked master', () => {
+  test('keeps icon build script wiring and master contract', () => {
     const packageJson = read('package.json').toString('utf8');
     expect(packageJson).toContain('"build:icons": "electron scripts/build-icons.mjs"');
 
@@ -78,14 +82,14 @@ describe('Gate 5B cactus resources', () => {
     expect(script).toContain("const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]");
     expect(script).toContain("process.argv.includes('--check')");
     expect(script).not.toContain('sharp');
+  });
 
-    const result = Bun.spawnSync({
-      cmd: [process.execPath, 'run', 'build:icons', '--', '--check'],
+  test.skipIf(!isElectronLaunchAllowed())('keeps all derivatives reproducible from the tracked master', () => {
+    const result = spawnElectronSync([path.join(APP_ROOT, 'scripts', 'build-icons.mjs'), '--check'], {
       cwd: APP_ROOT,
-      stdout: 'pipe',
-      stderr: 'pipe',
+      timeoutMs: 30_000,
     });
-    const output = `${result.stderr.toString()}${result.stdout.toString()}`;
+    const output = `${result.stderr}${result.stdout}`;
     expect(result.exitCode, output).toBe(0);
   });
 });

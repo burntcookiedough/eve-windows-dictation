@@ -1,5 +1,9 @@
 # Alpha quality gates and B4 evidence runbook
 
+> Superseded as the active release-gate policy by [release gates](release-gates.md).
+> Retained for the detailed B4 physical-gate definitions (G1–G10) and verification
+> procedures A–E referenced by RC checks and historical beta release plans.
+
 This is an evidence index for the existing release controls, not authorization or
 another release mechanism. The earlier alpha milestone is superseded by the beta
 channel (`v0.9.0-beta.3` published; M1 closed with simulated CPU acceptance), while

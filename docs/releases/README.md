@@ -1,6 +1,6 @@
 # Release notes format
 
-Record each release's download and unpacked sizes in [release sizes](release-sizes.md). Growth above 5% over the previous release needs review.
+See [release gates](../development/release-gates.md) for the tiered beta, RC, and stable acceptance gates. Record each release's download and unpacked sizes in [release sizes](release-sizes.md). Growth above 5% over the previous release needs review.
 
 Release notes from `v0.9.0-beta.2` forward separate plain-language user changes from technical verification evidence. Older published release notes (`v0.9.0-beta.1` and earlier) are retained as published historical records.
 

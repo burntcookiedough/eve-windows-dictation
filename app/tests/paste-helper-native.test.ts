@@ -16,6 +16,13 @@ const NATIVE_STATE = `
   public static int CountError = 0;
   public static IntPtr Foreground = new IntPtr(12345);
   public static int InputsAccepted = -1;
+  public static int ModifierKey = 0;
+  public static short ModifierState = 0;
+  public static int ModifierReads = 0;
+  public static int ModifierReadsBeforeRelease = int.MaxValue;
+  public static int ModifierPollDelayMs = 0;
+  public static long ForegroundAfterModifierWait = 0;
+  public static uint SequenceAfterModifierWait = 0;
   public static uint KeysSent = 0;
   public static uint Restores = 0;
   public static uint Activations = 0;
@@ -29,6 +36,13 @@ const NATIVE_STATE = `
 // TOKEN_MANDATORY_LABEL whose SID (S-1-16-RID) follows it in the same buffer.
 const NATIVE_API: Record<string, string> = {
   SendInput: 'uint accepted = InputsAccepted < 0 ? nInputs : (uint)InputsAccepted; KeysSent += accepted; return accepted;',
+  GetAsyncKeyState: `if (vKey != ModifierKey) return 0;
+    if (++ModifierReads > 1) {
+      if (ModifierReads == 2 && ModifierPollDelayMs > 0) Thread.Sleep(ModifierPollDelayMs);
+      if (ForegroundAfterModifierWait != 0) Foreground = new IntPtr(ForegroundAfterModifierWait);
+      if (SequenceAfterModifierWait != 0) SequenceNow = SequenceAfterModifierWait;
+    }
+    return ModifierReads <= ModifierReadsBeforeRelease ? ModifierState : (short)0;`,
   SetForegroundWindow: 'Activations++; if (CanActivate) Foreground = hWnd; return CanActivate;',
   IsWindow: 'return TargetExists;',
   ShowWindow: 'Restores++; if (ForegroundAfterRestore != 0) Foreground = new IntPtr(ForegroundAfterRestore); return true;',
@@ -104,6 +118,12 @@ public static class NativePasteTestRunner {
     if (spec.TryGetValue("countError", out v)) NativePaste.CountError = Convert.ToInt32(v, CultureInfo.InvariantCulture);
     if (spec.TryGetValue("foreground", out v)) NativePaste.Foreground = new IntPtr(Convert.ToInt64(v, CultureInfo.InvariantCulture));
     if (spec.TryGetValue("inputsAccepted", out v)) NativePaste.InputsAccepted = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("modifierKey", out v)) NativePaste.ModifierKey = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("modifierState", out v)) NativePaste.ModifierState = Convert.ToInt16(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("modifierReadsBeforeRelease", out v)) NativePaste.ModifierReadsBeforeRelease = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("modifierPollDelayMs", out v)) NativePaste.ModifierPollDelayMs = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("foregroundAfterModifierWait", out v)) NativePaste.ForegroundAfterModifierWait = Convert.ToInt64(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("sequenceAfterModifierWait", out v)) NativePaste.SequenceAfterModifierWait = Convert.ToUInt32(v, CultureInfo.InvariantCulture);
     if (spec.TryGetValue("targetReadable", out v)) NativePaste.TargetReadable = Convert.ToBoolean(v);
     if (spec.TryGetValue("ownReadable", out v)) NativePaste.OwnReadable = Convert.ToBoolean(v);
     if (spec.TryGetValue("targetIntegrity", out v)) NativePaste.TargetIntegrity = Convert.ToInt32(v, CultureInfo.InvariantCulture);
@@ -479,6 +499,41 @@ test.skipIf(process.platform !== 'win32').each([
     target: 12345, sequence: 77, deadline: farFuture, activationDeadline: farFuture, stopForeground: 23456,
   });
   expect([gotCode, gotKeys, gotActivations]).toEqual([String(code), String(keys), String(activations)]);
+});
+
+test.skipIf(process.platform !== 'win32').each([
+  ['Shift down', 0x10, -32768, PasteAbortCode.InputBlocked, 0],
+  ['Ctrl down', 0x11, -32768, PasteAbortCode.InputBlocked, 0],
+  ['Alt down', 0x12, -32768, PasteAbortCode.InputBlocked, 0],
+  ['left Win down', 0x5B, -32768, PasteAbortCode.InputBlocked, 0],
+  ['right Win down', 0x5C, -32768, PasteAbortCode.InputBlocked, 0],
+  ['Win recently pressed but now up', 0x5B, 1, 0, 4],
+] as const)('native paste with %s', (_case, modifierKey, modifierState, code, keys) => {
+  const [gotCode, gotKeys] = runNativeProbe({
+    op: 'paste', modifierKey, modifierState, target: 12345, sequence: 77,
+    deadline: farFuture, activationDeadline: farFuture, stopForeground: 23456,
+  });
+  expect([gotCode, gotKeys]).toEqual([String(code), String(keys)]);
+});
+
+test.skipIf(process.platform !== 'win32').each([
+  ['the keydown window and clipboard stay unchanged', {}, 0, 4],
+  ['the user changes windows', { foregroundAfterModifierWait: 34567 }, PasteAbortCode.ForegroundChanged, 0],
+  ['the clipboard changes', { sequenceAfterModifierWait: 78 }, PasteAbortCode.ClipboardChanged, 0],
+] as const)('native paste after Ctrl releases while %s', (_case, changes, code, keys) => {
+  const [gotCode, gotKeys] = runNativeProbe({
+    op: 'paste', modifierKey: 0x11, modifierState: -32768, modifierReadsBeforeRelease: 1, ...changes,
+    target: 12345, sequence: 77, deadline: farFuture, activationDeadline: farFuture, stopForeground: 23456,
+  });
+  expect([gotCode, gotKeys]).toEqual([String(code), String(keys)]);
+});
+
+test.skipIf(process.platform !== 'win32')('native paste blocks when a delayed poll finds Ctrl released after the modifier timeout', () => {
+  const [gotCode, gotKeys] = runNativeProbe({
+    op: 'paste', modifierKey: 0x11, modifierState: -32768, modifierReadsBeforeRelease: 1, modifierPollDelayMs: 750,
+    target: 12345, sequence: 77, deadline: farFuture, activationDeadline: farFuture, stopForeground: 23456,
+  });
+  expect([gotCode, gotKeys]).toEqual([String(PasteAbortCode.InputBlocked), '0']);
 });
 
 test.skipIf(process.platform !== 'win32')('native paste reports a send that Windows inserted no keys for as not pasted', () => {

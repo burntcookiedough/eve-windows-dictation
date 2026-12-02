@@ -16,7 +16,7 @@ public static class PasteAbortCode {
   // The keydown window runs at a higher integrity level than Eve, for example
   // an app run as administrator. Windows would drop the keys (UIPI).
   public const int TargetElevated = 23;
-  // SendInput inserted no keys, for example because a secure desktop took over.
+  // No keys were inserted. A modifier stayed down or Windows blocked the send.
   public const int InputBlocked = 24;
   // The keydown window's integrity level could not be read (SYSTEM, protected
   // or another user's process), so Eve cannot tell whether the keys would land.
@@ -66,6 +66,8 @@ public class NativePaste {
   [DllImport("user32.dll", SetLastError=true)]
   public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")]
+  public static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")]
   public static extern bool IsWindow(IntPtr hWnd);
@@ -94,11 +96,17 @@ public class NativePaste {
 
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
+  private const int VK_SHIFT = 0x10;
   public const ushort VK_CONTROL = 0x11;
+  private const int VK_MENU = 0x12;
   public const ushort VK_V = 0x56;
+  private const int VK_LWIN = 0x5B;
+  private const int VK_RWIN = 0x5C;
   public const int SW_RESTORE = 9;
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
+  private const int MODIFIER_WAIT_MS = 600;
+  private const int MODIFIER_POLL_MS = 25;
   private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
   private const uint TOKEN_QUERY = 0x0008;
   private const int TOKEN_INTEGRITY_LEVEL = 25;
@@ -221,14 +229,32 @@ public class NativePaste {
     inputs[2].type = INPUT_KEYBOARD; inputs[2].U.ki.wVk = VK_V; inputs[2].U.ki.dwFlags = KEYEVENTF_KEYUP;
     inputs[3].type = INPUT_KEYBOARD; inputs[3].U.ki.wVk = VK_CONTROL; inputs[3].U.ki.dwFlags = KEYEVENTF_KEYUP;
     int inputSize = Marshal.SizeOf(typeof(INPUT));
-    if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
-      return PasteAbortCode.ClipboardChanged;
-    }
-    if (GetForegroundWindow() != new IntPtr(targetWindowHandle)) {
-      return PasteAbortCode.ForegroundChanged;
-    }
-    if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= deadlineUnixMs) {
-      return PasteAbortCode.Expired;
+    // A custom chord can stop recording before its modifiers are released.
+    // Wait briefly without injecting releases. Recheck the clipboard and
+    // keydown window on every poll, including the one that permits dispatch.
+    Stopwatch modifierWait = null;
+    while (true) {
+      bool modifierDown = GetAsyncKeyState(VK_SHIFT) < 0 || GetAsyncKeyState(VK_CONTROL) < 0
+        || GetAsyncKeyState(VK_MENU) < 0 || GetAsyncKeyState(VK_LWIN) < 0 || GetAsyncKeyState(VK_RWIN) < 0;
+      if (expectedClipboardSequence == 0 || GetClipboardSequenceNumber() != expectedClipboardSequence) {
+        return PasteAbortCode.ClipboardChanged;
+      }
+      if (GetForegroundWindow() != new IntPtr(targetWindowHandle)) {
+        return PasteAbortCode.ForegroundChanged;
+      }
+      long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+      if (now >= deadlineUnixMs) {
+        return PasteAbortCode.Expired;
+      }
+      if (modifierWait == null) {
+        if (!modifierDown) break;
+        modifierWait = Stopwatch.StartNew();
+      }
+      // A delayed poll can see all modifiers released after the wait expired.
+      long remaining = MODIFIER_WAIT_MS - modifierWait.ElapsedMilliseconds;
+      if (remaining <= 0) return PasteAbortCode.InputBlocked;
+      if (!modifierDown) break;
+      Thread.Sleep((int)Math.Min(MODIFIER_POLL_MS, Math.Min(remaining, deadlineUnixMs - now)));
     }
     uint sent = SendInput((uint)inputs.Length, inputs, inputSize);
     // No key was inserted, so nothing was pasted. A partial batch stays an

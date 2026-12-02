@@ -570,57 +570,52 @@ describe('History retention policy & SQLite behavior', () => {
     }
   });
 
-  test('a persistent 1-year jump pauses after 3 runs, losing at most 3x48h of the oldest entries and none of the recent ones', () => {
-    for (const count of [2, 15, 25]) {
-      const dbPath = path.join(createTempDir(), `jump-${count}.db`);
-      const entries: TranscriptionEntry[] = [
-        transcription('oldest-29d', now - 29 * MS_PER_DAY, 'Oldest -29d'),
-        transcription('recent-1m', now - 60_000, 'One minute ago'),
-      ];
-      if (count > 2) {
-        entries.push(transcription('oldest-25d', now - 25 * MS_PER_DAY, 'Within 3x48h window'));
-      }
-      for (let i = 0; i < count - 3; i += 1) {
-        entries.push(transcription(`recent-${i}`, now - 10 * MS_PER_DAY + i * 60_000, `Recent ${i}`));
-      }
-      seedPriorSession(dbPath, entries);
+  test('a persistent 1-year jump pauses after 3 runs, deleting at most 6 days of the oldest entries', () => {
+    const service = new HistoryService(':memory:');
+    service.initialize();
+    try {
+      // Insert prior-session rows directly so the current-session guard doesn't protect them.
+      const db = (service as unknown as { db: BunBetterSqliteAdapter }).db;
+      const insert = db.prepare(
+        "INSERT INTO transcriptions (id, timestamp, text) VALUES (@id, @timestamp, 'Test entry')",
+      );
+      insert.run({ id: 'day-29', timestamp: now - 29 * MS_PER_DAY });
+      insert.run({ id: 'day-27', timestamp: now - 27 * MS_PER_DAY });
+      insert.run({ id: 'day-25', timestamp: now - 25 * MS_PER_DAY });
+      insert.run({ id: 'day-23', timestamp: now - 23 * MS_PER_DAY });
+      insert.run({ id: 'recent-1m', timestamp: now - 60_000 });
 
-      const expectedRemaining = count === 2 ? 1 : count - 2;
+      enableRetentionInTest(service, '30d', now);
+      const jumpBase = now + 365 * MS_PER_DAY;
 
-      const service = new HistoryService(dbPath);
-      service.initialize();
-      try {
-        enableRetentionInTest(service, '30d', now);
-        const jumpBase = now + 365 * MS_PER_DAY;
+      const run1 = service.pruneExpiredEntries('30d', jumpBase, { automatic: true });
+      expect(run1.paused).toBe(false);
+      expect(run1.catchingUp).toBe(true);
+      expect(run1.effectiveCutoff).toBe(now - 28 * MS_PER_DAY);
+      expect(run1.deletedIds).toEqual(['day-29']);
 
-        // 3 automatic runs spaced >= 20h apart under persistent +1y clock jump -> pauses on run 3.
-        const run1 = service.pruneExpiredEntries('30d', jumpBase, { automatic: true });
-        expect(run1.paused).toBe(false);
-        expect(run1.catchingUp).toBe(true);
-        expect(run1.effectiveCutoff).toBe(now - 28 * MS_PER_DAY);
+      const run2 = service.pruneExpiredEntries('30d', jumpBase + MS_PER_DAY, { automatic: true });
+      expect(run2.paused).toBe(false);
+      expect(run2.catchingUp).toBe(true);
+      expect(run2.effectiveCutoff).toBe(now - 26 * MS_PER_DAY);
+      expect(run2.deletedIds).toEqual(['day-27']);
 
-        const run2 = service.pruneExpiredEntries('30d', jumpBase + MS_PER_DAY, { automatic: true });
-        expect(run2.paused).toBe(false);
-        expect(run2.catchingUp).toBe(true);
-        expect(run2.effectiveCutoff).toBe(now - 26 * MS_PER_DAY);
+      const run3 = service.pruneExpiredEntries('30d', jumpBase + 2 * MS_PER_DAY, { automatic: true });
+      expect(run3.paused).toBe(true);
+      expect(run3.pauseReason).toBe('clock_jump');
+      expect(run3.catchingUp).toBe(false);
+      expect(run3.effectiveCutoff).toBe(now - 24 * MS_PER_DAY);
+      expect(run3.deletedIds).toEqual(['day-25']);
 
-        const run3 = service.pruneExpiredEntries('30d', jumpBase + 2 * MS_PER_DAY, { automatic: true });
-        expect(run3.paused).toBe(true);
-        expect(run3.pauseReason).toBe('clock_jump');
-        expect(run3.catchingUp).toBe(false);
-        expect(run3.effectiveCutoff).toBe(now - 24 * MS_PER_DAY);
-
-        // Run 4 and Run 5 stay paused and advance nothing; all recent entries remain untouched.
-        const run4 = service.pruneExpiredEntries('30d', jumpBase + 3 * MS_PER_DAY, { automatic: true });
-        expect(run4.deletedCount).toBe(0);
-        expect(run4.paused).toBe(true);
-        expect(run4.skippedReason).toBe('paused_needs_confirmation');
-        expect(run4.effectiveCutoff).toBe(now - 24 * MS_PER_DAY);
-        expect(service.getById('recent-1m')).not.toBeNull();
-        expect(service.getEntryIds()).toHaveLength(expectedRemaining);
-      } finally {
-        service.close();
-      }
+      // The fourth run would reach day -23 if the pause didn't persist.
+      const run4 = service.pruneExpiredEntries('30d', jumpBase + 3 * MS_PER_DAY, { automatic: true });
+      expect(run4.deletedCount).toBe(0);
+      expect(run4.paused).toBe(true);
+      expect(run4.skippedReason).toBe('paused_needs_confirmation');
+      expect(run4.effectiveCutoff).toBe(now - 24 * MS_PER_DAY);
+      expect(service.getEntryIds()).toEqual(['recent-1m', 'day-23']);
+    } finally {
+      service.close();
     }
   });
 

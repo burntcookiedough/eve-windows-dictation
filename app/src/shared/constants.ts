@@ -1,3 +1,5 @@
+export const LONG_SILENCE_TIMEOUT_S = 600;
+
 // IPC Channel names
 export const IPC_CHANNELS = {
   // Main → Renderer (state updates)
