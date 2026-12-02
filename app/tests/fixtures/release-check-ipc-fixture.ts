@@ -28,7 +28,7 @@ const electronMock = {
   },
   app: {
     getPath: () => '.',
-    getVersion: () => '0.9.0-beta.3',
+    getVersion: () => '0.9.0-beta.4',
     isPackaged: false,
     getLoginItemSettings: () => ({ openAtLogin: false, launchItems: [] }),
     setLoginItemSettings: () => {},
@@ -96,7 +96,7 @@ describe('release update IPC toggle and external link behavior', () => {
     let persisted: ReleaseCheckStoreState = {};
     let fetchCount = 0;
     const checker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.3',
+      currentVersion: '0.9.0-beta.4',
       isEnabled: () => memorySettings.get('checkForUpdates') !== false,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
@@ -105,8 +105,8 @@ describe('release update IPC toggle and external link behavior', () => {
         return new Response(
           JSON.stringify([
             {
-              tag_name: 'v0.9.0-beta.4',
-              html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+              tag_name: 'v0.9.0-beta.5',
+              html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5',
               prerelease: true,
               draft: false,
             },
@@ -135,8 +135,8 @@ describe('release update IPC toggle and external link behavior', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fetchCount).toBe(1);
     expect(await getNotice(event)).toEqual({
-      version: '0.9.0-beta.4',
-      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+      version: '0.9.0-beta.5',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5',
     });
     expect(sentMessages.some((m) => m.channel === IPC_CHANNELS.RELEASE_UPDATE_CHANGED && m.payload !== null)).toBeTrue();
 
@@ -155,21 +155,21 @@ describe('release update IPC toggle and external link behavior', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fetchCount).toBe(1);
     expect(await getNotice(event)).toEqual({
-      version: '0.9.0-beta.4',
-      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+      version: '0.9.0-beta.5',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5',
     });
 
     // Dismiss clears notice.
-    await dismissNotice(event, '0.9.0-beta.4');
+    await dismissNotice(event, '0.9.0-beta.5');
     expect(await getNotice(event)).toBeNull();
 
     // Open release accepts tag page and rejects download/external URLs.
-    await openRelease(event, 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4');
+    await openRelease(event, 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5');
     expect(openedUrls).toEqual([
-      'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4',
+      'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5',
     ]);
     await expect(
-      openRelease(event, 'https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe'),
+      openRelease(event, 'https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.5/Eve.Web.Setup.0.9.0-beta.5.exe'),
     ).rejects.toThrow('Invalid release URL');
     await expect(openRelease(event, 'https://example.com')).rejects.toThrow('Invalid release URL');
     expect(openedUrls).toHaveLength(1);

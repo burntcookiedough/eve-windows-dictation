@@ -24,7 +24,7 @@ $script:CacheRoot = Join-Path $Root 'cache'
 $script:GpuPackRoot = Join-Path $Root 'gpu-packs'
 $script:InstallDir = Join-Path $Root 'install'
 $script:CurrentInstallDir = $script:InstallDir
-$script:CandidateVersion = '0.9.0-beta.3'
+$script:CandidateVersion = '0.9.0-beta.4'
 $script:CandidateArtifactDir = Join-Path $Root 'candidate'
 $script:BaselineArtifactDir = Join-Path $Root 'baseline'
 $script:RetainedArtifactDir = Join-Path $Root 'retained'
@@ -56,7 +56,7 @@ function Assert-CandidateBinding {
 function Assert-NoNvidiaDriver {}
 function Move-And-CleanBuildOutput {
     param($CandidateDir)
-    foreach ($name in @('Eve.Web.Setup.0.9.0-beta.3.exe', 'murmur-0.9.0-beta.3-x64.nsis.7z')) { Set-Content (Join-Path $CandidateDir $name) 'synthetic' }
+    foreach ($name in @('Eve.Web.Setup.0.9.0-beta.4.exe', 'murmur-0.9.0-beta.4-x64.nsis.7z')) { Set-Content (Join-Path $CandidateDir $name) 'synthetic' }
 }
 function Download-VerifiedBaseline {
     param($Baseline, $Destination)
@@ -166,8 +166,8 @@ if ($Mode -eq 'success') {
     }
     $candidateInstalls = @(for ($i = 0; $i -lt $script:events.Count; $i++) { if ($script:events[$i] -eq 'install:candidate') { $i } })
     if ($candidateInstalls.Count -ne ($expectedBaselines.Count + 1)) { throw 'Expected one candidate install per baseline plus the clean install.' }
-    $expectedInstaller = Join-Path $script:CandidateArtifactDir 'Eve.Web.Setup.0.9.0-beta.3.exe'
-    $expectedPayload = Join-Path $script:CandidateArtifactDir 'murmur-0.9.0-beta.3-x64.nsis.7z'
+    $expectedInstaller = Join-Path $script:CandidateArtifactDir 'Eve.Web.Setup.0.9.0-beta.4.exe'
+    $expectedPayload = Join-Path $script:CandidateArtifactDir 'murmur-0.9.0-beta.4-x64.nsis.7z'
     $expectedBinding = "binding|$expectedInstaller|$expectedPayload"
     foreach ($i in $candidateInstalls) {
         if ($i -eq 0 -or $script:events[$i - 1] -ne $expectedBinding) { throw 'Candidate installer ran without an immediately preceding binding check for the candidate installer and payload.' }
