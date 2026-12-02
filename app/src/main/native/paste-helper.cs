@@ -48,11 +48,12 @@ public sealed class ClipboardWriteResult {
     return result;
   }
 
-  public static ClipboardWriteResult Failed(string error, bool emptied = false) {
+  public static ClipboardWriteResult Failed(string error, bool emptied = false, uint sequence = 0) {
     ClipboardWriteResult result = new ClipboardWriteResult();
     result.Status = "failed";
     result.Error = error;
     result.Emptied = emptied;
+    result.Sequence = sequence;
     return result;
   }
 }
@@ -383,27 +384,33 @@ public class NativePaste {
       if (!EmptyClipboard()) {
         return ClipboardWriteResult.Failed("EmptyClipboard failed.");
       }
+      string writeError = null;
+      bool emptied = false;
       if (text != null) {
         if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero) {
           if (previousText != IntPtr.Zero && SetClipboardData(CF_UNICODETEXT, previousText) != IntPtr.Zero) {
             previousText = IntPtr.Zero;
-            return ClipboardWriteResult.Failed("SetClipboardData failed; previous clipboard text was restored.");
+            writeError = "SetClipboardData failed; previous clipboard text was restored.";
+          } else {
+            emptied = true;
+            writeError = "SetClipboardData failed after EmptyClipboard.";
           }
-          return ClipboardWriteResult.Failed("SetClipboardData failed after EmptyClipboard.", true);
+        } else {
+          // Ownership transferred to the OS once SetClipboardData succeeds.
+          hGlobal = IntPtr.Zero;
         }
-        // Ownership transferred to the OS once SetClipboardData succeeds.
-        hGlobal = IntPtr.Zero;
       }
       if (!CloseClipboard()) {
-        return ClipboardWriteResult.Failed("CloseClipboard failed.");
+        return ClipboardWriteResult.Failed(writeError ?? "CloseClipboard failed.", emptied);
       }
       opened = false;
       // Must read after CloseClipboard(): Windows synchronously synthesizes
       // extra text formats. Check the owner *after* sampling the sequence,
       // so a newer copy's sequence cannot be attributed to our window.
       uint sequence = GetClipboardSequenceNumber();
-      return GetClipboardOwner() == owner && sequence != 0
-        ? ClipboardWriteResult.Written(sequence) : ClipboardWriteResult.Changed();
+      if (GetClipboardOwner() != owner) sequence = 0;
+      if (writeError != null) return ClipboardWriteResult.Failed(writeError, emptied, sequence);
+      return sequence != 0 ? ClipboardWriteResult.Written(sequence) : ClipboardWriteResult.Changed();
     } finally {
       if (hGlobal != IntPtr.Zero) GlobalFree(hGlobal);
       if (previousText != IntPtr.Zero) GlobalFree(previousText);
@@ -827,6 +834,7 @@ public static class PasteHelperProgram {
           } else if (written.Status == "failed") {
             reply["error"] = written.Error ?? "Clipboard write failed.";
             if (written.Emptied) reply["emptied"] = true;
+            if (written.Sequence != 0) reply["sequence"] = written.Sequence;
           }
           break;
         }

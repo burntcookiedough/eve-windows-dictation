@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
@@ -3935,6 +3938,7 @@ describe('native compare-and-write closes sequence-check/write windows (#179)', 
   function makeAtomicHelper(hooks?: {
     beforeWrite?: (request: HelperRequest) => void;
     afterWrite?: (request: HelperRequest) => void;
+    failWrite?: (request: HelperRequest, helper: FakePasteHelper) => boolean;
     forceBusy?: boolean;
   }) {
     let preparedSeq = 0;
@@ -3951,6 +3955,7 @@ describe('native compare-and-write closes sequence-check/write windows (#179)', 
           helper.reply(request, 'changed');
           return;
         }
+        if (hooks?.failWrite?.(request, helper)) return;
         nativeSeq += 5;
         if (request.text === null) {
           setSyntheticClipboard([], '');
@@ -4008,6 +4013,54 @@ describe('native compare-and-write closes sequence-check/write windows (#179)', 
     execFile.mockImplementation(execFileStub);
   });
 
+  test('the hosted CommonJS fixture copies through the helper without Electron', async () => {
+    const helper = makeAtomicHelper();
+    const { build } = await import('esbuild');
+    const fixture = join(import.meta.dir, 'fixtures', 'clipboard-native-hosted.cjs');
+    const requireModule = createRequire(fixture);
+    const done = Promise.withResolvers<number>();
+    const output = mock((_message: string) => {});
+    const bundleModule = { exports: {} };
+    let bundlePath: string | undefined;
+    const fakeProcess = {
+      platform: 'win32',
+      env: {
+        GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted',
+        EVE_HOSTED_CLIPBOARD_ROOT: join(tmpdir(), 'eve-hosted-clipboard-mocked'),
+      },
+      stdout: { write: output, on: () => {} }, stderr: { write: output, on: () => {} },
+    };
+    const electron = {
+      app: { setPath: () => {}, whenReady: async () => {}, quit: () => done.resolve(0), exit: done.resolve },
+      clipboard: { readText: clipboardReadText, read: clipboardRead }, ClipboardItem: MockClipboardItem,
+    };
+    const requireMock = (id: string) => {
+      if (id === 'electron') return electron;
+      if (id === 'child_process') return { spawn, execFile };
+      if (id === 'node:fs') return { ...requireModule(id), mkdirSync: () => {} };
+      if (id === bundlePath) return bundleModule.exports;
+      if (id === 'esbuild') return { build: async (options: Parameters<typeof build>[0]) => {
+        bundlePath = options.outfile;
+        const bundled = await build({ ...options, write: false, logLevel: 'silent' });
+        runInNewContext(bundled.outputFiles![0]!.text, {
+          require: requireMock, module: bundleModule, process: fakeProcess,
+          AbortController, AbortSignal, Buffer, performance, setTimeout, clearTimeout,
+        });
+      } };
+      return requireModule(id);
+    };
+    runInNewContext(readFileSync(fixture, 'utf8'), {
+      require: requireMock, process: fakeProcess, __dirname: join(import.meta.dir, 'fixtures'),
+    });
+
+    expect(await done.promise, output.mock.calls.flat().join('')).toBe(0);
+    expect(output).toHaveBeenCalledWith('HOSTED_CLIPBOARD_PROOF=passed\n');
+    expect(spawn.mock.calls[0]?.slice(0, 2)).toEqual([
+      resolve(import.meta.dir, '../resources/generated/paste-helper.exe'), ['paste'],
+    ]);
+    expect(helper.requests.filter(request => request.type === 'write-clipboard')).toHaveLength(2);
+  });
+
   test('baseline window: user copy landing between baseline read and dictation write is preserved without Electron writeText', async () => {
     const paste = makeAtomicHelper({
       beforeWrite: () => {
@@ -4029,6 +4082,54 @@ describe('native compare-and-write closes sequence-check/write windows (#179)', 
     expect(paste.requests.filter(r => r.type === 'commit')).toHaveLength(0);
     expect(execFile).not.toHaveBeenCalled();
   });
+
+  test.each(['rollback restored text', 'rollback left empty', 'newer clear', 'unverified owner'] as const)(
+    'restores a pending baseline only while Eve owns the failed write (%s)', async (scenario) => {
+      const emptied = scenario !== 'rollback restored text';
+      const helper = makeAtomicHelper({
+        beforeWrite: request => {
+          // A clear by another app looks identical, but moves the sequence.
+          if (request.text === 'Baseline' && scenario === 'newer clear') nativeSeq++;
+        },
+        failWrite: (request, paste) => {
+          if (request.text !== 'Second dictation') return false;
+          nativeSeq += emptied ? 1 : 5;
+          if (emptied) setSyntheticClipboard([], '');
+          paste.reply(request, 'failed', {
+            error: 'Synthetic SetClipboardData failure',
+            emptied,
+            sequence: scenario === 'unverified owner' ? undefined : nativeSeq,
+          });
+          return true;
+        },
+      });
+      await pasteHelper.warmUp();
+      const options = { targetWindowHandle: 12345, restoreClipboard: true };
+      expect(await pasteText('First dictation', options)).toEqual({ kind: 'pasted' });
+      if (emptied) {
+        clipboardRead.mockImplementation(async () => {
+          if (!clipboardFormats.length) throw new Error('Windows reports an empty clipboard');
+          return clipboardItems;
+        });
+      }
+      const save = mock(() => {});
+      const result = await processFinalTranscription({
+        frame: 'text', type: 'final', text: 'Second dictation',
+        confidence: 1, audio_duration: 1, transcription_time: 0.5,
+      }, { ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard', appendPeriod: false }, { save }, 'quick', 12345);
+      expect(result.delivery).toEqual({ kind: 'failed', clipboardWrite: 'uncertain', dispatch: 'not_attempted' });
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ text: 'Second dictation' }));
+      await Bun.sleep(900);
+
+      const shouldRestore = scenario === 'rollback restored text' || scenario === 'rollback left empty';
+      expect(clipboardText).toBe(shouldRestore ? 'Baseline' : '');
+      const restoreRequest = helper.requests.find(request => request.type === 'write-clipboard' && request.text === 'Baseline');
+      if (scenario === 'unverified owner') expect(restoreRequest).toBeUndefined();
+      else expect(restoreRequest?.expectedSequence).toBe(emptied ? 83 : 87);
+      expect(helper.requests.filter(request => request.type === 'commit')).toHaveLength(1);
+      expect(execFile).not.toHaveBeenCalled();
+    },
+  );
 
   test('post-write ownership window: identical-text user copy landing right after CloseClipboard is never treated as owned or restored over', async () => {
     const paste = makeAtomicHelper({

@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
+const { pathToFileURL } = require('node:url');
 const root = path.resolve(process.env.EVE_HOSTED_CLIPBOARD_ROOT);
 if (path.dirname(root) !== path.resolve(os.tmpdir())
   || !path.basename(root).startsWith('eve-hosted-clipboard-')) {
@@ -21,7 +22,8 @@ app.setPath('userData', profile);
 app.whenReady().then(async () => {
   const bundle = path.join(root, 'clipboard.cjs');
   await build({ entryPoints: [path.join(appDir, 'src/main/services/clipboard.ts')],
-    outfile: bundle, bundle: true, platform: 'node', format: 'cjs', external: ['electron'] });
+    outfile: bundle, bundle: true, platform: 'node', format: 'cjs', external: ['electron'],
+    define: { 'import.meta.url': JSON.stringify(pathToFileURL(path.join(appDir, 'src/main/services/paste-helper.ts')).href) } });
   const { copyToClipboard, readFromClipboard } = require(bundle);
   const marker = 'EVE_ALPHA7_HOSTED_SYNTHETIC_CLIPBOARD';
   assert.equal((await copyToClipboard(marker)).kind, 'copied');

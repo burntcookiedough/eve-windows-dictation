@@ -2,12 +2,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, test } from 'bun:test';
+import { buildPasteHelper } from '../scripts/paste-helper-build.js';
 
 const hostedWindows = process.platform === 'win32'
   && process.env.GITHUB_ACTIONS === 'true'
   && process.env.RUNNER_ENVIRONMENT === 'github-hosted';
 
 test.skipIf(!hostedWindows)('native clipboard round trip on disposable hosted Windows', async () => {
+  buildPasteHelper();
   const root = resolve(mkdtempSync(join(tmpdir(), 'eve-hosted-clipboard-')));
   if (dirname(root) !== resolve(tmpdir()) || !basename(root).startsWith('eve-hosted-clipboard-')) {
     throw new Error('Unexpected hosted clipboard test directory.');

@@ -181,7 +181,7 @@ export class PasteHelperUnavailableError extends Error {
 }
 
 export class NativeClipboardWriteError extends Error {
-  constructor(message: string, readonly emptied: boolean) {
+  constructor(message: string, readonly emptied: boolean, readonly ownedSequence: number | null) {
     super(message);
   }
 }
@@ -684,7 +684,7 @@ export class PersistentPasteHelper {
         } else if (type === 'busy') {
           result = { kind: 'busy' };
         } else if (type === 'failed' && typeof error === 'string') {
-          failure = new NativeClipboardWriteError(error, emptied === true);
+          failure = new NativeClipboardWriteError(error, emptied === true, isClipboardSequence(sequence) ? sequence : null);
         } else {
           return false;
         }

@@ -825,17 +825,20 @@ test.skipIf(process.platform !== 'win32')('native compare-and-write distinguishe
   });
 });
 
-test.skipIf(process.platform !== 'win32')('native compare-and-write frees its HGLOBAL and closes the clipboard when SetClipboardData fails', () => {
+test.skipIf(process.platform !== 'win32')('native compare-and-write reports the owned empty sequence when replacement and rollback fail', () => {
   const failed = runNativeJsonProbe({
-    op: 'write-clipboard', sequenceNow: 77, expectedSequence: 77, setDataFail: true, text: 'Will fail',
+    op: 'write-clipboard', expectedSequence: 77, clipboardText: 'Previous copy', setDataFail: true, text: 'Will fail',
   });
   expect(failed).toMatchObject({
     status: 'failed',
+    sequence: 78,
     emptied: true,
+    clipboardHasText: false,
     clipboardOpen: false,
     closeCalls: 1,
-    globalAllocCalls: 1,
-    globalFreeCalls: 1,
+    setDataCalls: 2,
+    globalAllocCalls: 2,
+    globalFreeCalls: 2,
     globalTakenCalls: 0,
   });
 });
@@ -845,9 +848,17 @@ test.skipIf(process.platform !== 'win32')('a failed replacement restores the pre
     op: 'write-clipboard', expectedSequence: 77, clipboardText: 'Previous café 🎉', text: 'Will fail', setDataFailOnce: true,
   });
   expect(failed).toMatchObject({
-    status: 'failed', emptied: false, clipboardText: 'Previous café 🎉', clipboardHasText: true,
+    status: 'failed', sequence: 82, emptied: false, clipboardText: 'Previous café 🎉', clipboardHasText: true,
     openAttempts: 1, closeCalls: 1, setDataCalls: 2, globalFreeCalls: 1, globalTakenCalls: 1,
   });
+});
+
+test.skipIf(process.platform !== 'win32').each([false, true])('a failed write omits the sequence if another app takes ownership (emptied: %s)', (emptied) => {
+  const raced = runNativeJsonProbe({
+    op: 'write-clipboard', expectedSequence: 77, clipboardText: 'Previous copy', text: 'Will fail',
+    setDataFailOnce: true, setDataFail: emptied, copyOnPostCloseSequenceRead: true,
+  });
+  expect(raced).toMatchObject({ status: 'failed', sequence: 0, emptied });
 });
 
 test.skipIf(process.platform !== 'win32')('a same-text copy before post-close sequence sampling is never attributed to Eve', () => {
@@ -892,7 +903,7 @@ test.skipIf(process.platform !== 'win32')('the persistent helper handles write-c
     stdin: Buffer.from('{"id":6,"type":"write-clipboard","text":"Fail","expectedSequence":77}\n'), windowsHide: true,
   });
   expect(failResult.exitCode, failResult.stderr.toString()).toBe(0);
-  expect(JSON.parse(failResult.stdout.toString().trim())).toMatchObject({ id: 6, type: 'failed', emptied: true });
+  expect(JSON.parse(failResult.stdout.toString().trim())).toMatchObject({ id: 6, type: 'failed', sequence: 78, emptied: true });
 });
 
 // Real Win32 probe in an isolated private window station (never touches WinSta0 / user clipboard).

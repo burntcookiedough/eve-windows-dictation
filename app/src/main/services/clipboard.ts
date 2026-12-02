@@ -52,7 +52,7 @@ class ClipboardBusyError extends Error {
 
 interface PasteSequence {
   readonly baselineSnapshot: ClipboardSnapshot;
-  // The dictation as read back after Eve's write.
+  // The dictation as read back after Eve's write, or the empty clipboard after a failed rollback.
   readonly ownedSignature: string;
   readonly ownedSequence: number;
   restoreTimer: ReturnType<typeof setTimeout> | null;
@@ -88,7 +88,7 @@ export async function copyToClipboard(
       if (expired() || generation !== latestPasteGeneration) return { kind: 'failed' };
       if (!isClipboardBaseline(baseline)) return { kind: 'copy_skipped' };
       const writeStart = perfTraceId && isPerfTraceEnabled() ? performance.now() : null;
-      const writeOutcome = await pasteHelper.writeClipboardText(text, baseline, deadlineUnixMs);
+      const writeOutcome = await writeDictationToClipboard(text, baseline, deadlineUnixMs);
       if (writeOutcome.kind === 'changed' || writeOutcome.kind === 'unavailable') return { kind: 'copy_skipped' };
       if (writeOutcome.kind !== 'written' || !isClipboardSequence(writeOutcome.sequence)) {
         return { kind: 'failed' };
@@ -195,7 +195,8 @@ const EMPTY_CLIPBOARD: ClipboardSnapshot = {
 // by clearing. Any other rejection still fails the paste.
 async function readBaselineSnapshot(signal: AbortSignal, retryUntil: number): Promise<ClipboardSnapshot> {
   try {
-    return await readSettledSnapshot(signal, retryUntil);
+    const snapshot = await readSettledSnapshot(signal, retryUntil);
+    return snapshot.text === '' && looksEmpty(snapshot) ? EMPTY_CLIPBOARD : snapshot;
   } catch (error) {
     if (error instanceof ClipboardBusyError || signal.aborted) throw error;
     const formats = await pasteHelper.clipboardFormatCount(retryUntil).catch(() => null);
@@ -399,6 +400,22 @@ function schedulePasteRestore(sequence: PasteSequence): void {
   sequence.restoreTimer = restoreTimer;
 }
 
+async function writeDictationToClipboard(text: string, expectedSequence: number, deadline: number) {
+  try {
+    return await pasteHelper.writeClipboardText(text, expectedSequence, deadline);
+  } catch (error) {
+    const pending = activePasteSequence;
+    if (pending?.ownedSequence === expectedSequence && error instanceof NativeClipboardWriteError
+        && error.ownedSequence !== null) {
+      // This write touched the pending dictation's clipboard. Preserve its
+      // original baseline and guard the restore with the new sequence.
+      const ownedSignature = error.emptied ? EMPTY_CLIPBOARD.signature : pending.ownedSignature;
+      schedulePasteRestore(activatePasteSequence(pending.baselineSnapshot, ownedSignature, error.ownedSequence));
+    }
+    throw error;
+  }
+}
+
 async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
   // Cancelled authorization can start a replacement helper. Its startup is
   // already bounded, and waiting here leaves the clipboard queue available.
@@ -431,7 +448,7 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
       contentSignal = AbortSignal.timeout(RESTORE_READ_TIMEOUT_MS);
       const contentBy = Date.now() + RESTORE_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS;
       // A clipboard that stays busy proves nothing, so the dictation stays.
-      const currentSnapshot = await readSettledSnapshot(contentSignal, contentBy).catch(error => {
+      const currentSnapshot = await readBaselineSnapshot(contentSignal, contentBy).catch(error => {
         if (!(error instanceof ClipboardBusyError)) throw error;
         log.warn('Clipboard restore skipped: the clipboard stayed busy');
         return null;
@@ -545,7 +562,7 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
       const writeStart = options.perfTraceId && isPerfTraceEnabled() ? performance.now() : null;
       failureReason = 'clipboard_write_failed';
       clipboardWrite = 'uncertain';
-      const writeOutcome = await pasteHelper.writeClipboardText(text, baselineSequence, deadline);
+      const writeOutcome = await writeDictationToClipboard(text, baselineSequence, deadline);
       if (writeOutcome.kind === 'changed') {
         clipboardWrite = 'not_attempted';
         if (isSuperseded()) return skip('superseded');
