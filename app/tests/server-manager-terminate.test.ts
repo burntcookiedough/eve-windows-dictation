@@ -13,7 +13,7 @@ afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
 mock.module('electron', () => ({
   app: {
     getPath: () => userDataDir,
-    getVersion: () => '0.9.0-beta.3',
+    getVersion: () => '0.9.0-beta.4',
     isPackaged: true,
   },
   BrowserWindow: class {},
@@ -60,7 +60,7 @@ function createRunningDeps(options: {
   let spawnIndex = 0;
   return {
     isPackaged: true,
-    appVersion: '0.9.0-beta.3',
+    appVersion: '0.9.0-beta.4',
     isProcessAlive: options.isProcessAlive,
     isOwnedServerProcess: async () => true,
     readPidFile: options.readPidFile ?? (() => null),
@@ -79,14 +79,14 @@ function createRunningDeps(options: {
     }),
     waitForHealth: async () => ({
       healthy: true,
-      version: '0.9.0-beta.3',
-      runtime: { app_build: '0.9.0-beta.3', server_build: '0.9.0-beta.3', pack_id: null },
+      version: '0.9.0-beta.4',
+      runtime: { app_build: '0.9.0-beta.4', server_build: '0.9.0-beta.4', pack_id: null },
     }),
     waitForProcessExit: options.waitForProcessExit,
     getHealthState: options.getHealthState ?? (async () => ({
       healthy: true,
-      version: '0.9.0-beta.3',
-      runtime: { app_build: '0.9.0-beta.3', server_build: '0.9.0-beta.3', pack_id: null },
+      version: '0.9.0-beta.4',
+      runtime: { app_build: '0.9.0-beta.4', server_build: '0.9.0-beta.4', pack_id: null },
     })),
   };
 }
@@ -318,7 +318,7 @@ describe('ServerManager stop, restart, exit, and termination paths', () => {
 
     const manager = new ServerManager(gpuPackManager as GpuPackManager, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.3',
+      appVersion: '0.9.0-beta.4',
       isProcessAlive: (pid) => (pid === 21040 ? wrapperAlive : pid === 21041 ? daemonAlive : false),
       isOwnedServerProcess: async () => true,
       readPidFile: () => null,
@@ -373,7 +373,7 @@ describe('ServerManager stop, restart, exit, and termination paths', () => {
 
     const manager = new ServerManager(gpuPackManager as GpuPackManager, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.3',
+      appVersion: '0.9.0-beta.4',
       isProcessAlive: (pid) => pid === 21050 || pid === foreignPid,
       isOwnedServerProcess: async (pid) => {
         ownershipChecks.push(pid);
@@ -417,7 +417,7 @@ describe('ServerManager stop, restart, exit, and termination paths', () => {
 
     const manager = new ServerManager(undefined, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.3',
+      appVersion: '0.9.0-beta.4',
       isProcessAlive: (pid) => pid === 21060 || pid === daemonPid,
       isOwnedServerProcess: async (pid) => pid === daemonPid && !pidReused,
       waitForProcessExit: async () => false,

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3"><img src="https://img.shields.io/badge/v0.9.0-beta.3-orange?style=flat-square&amp;label=v0.9.0%20pre-release" alt="v0.9.0-beta.3 pre-release"></a>
+  <a href="docs/releases/eve-v0.9.0-beta.4-release-notes.md"><img src="https://img.shields.io/badge/v0.9.0-beta.4-orange?style=flat-square&amp;label=Candidate" alt="v0.9.0-beta.4 candidate"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-111111?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/engine-Faster--Whisper-111111?style=flat-square" alt="Faster-Whisper">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT License"></a>
@@ -35,6 +35,9 @@
 <br>
 
 > [!NOTE]
+> The **v0.9.0-beta.4** candidate is awaiting acceptance. See the
+> [candidate notes](docs/releases/eve-v0.9.0-beta.4-release-notes.md).
+>
 > The current published pre-release is **v0.9.0-beta.3**. Read its
 > [release notes](docs/releases/eve-v0.9.0-beta.3-release-notes.md) before installing.
 > The previous pre-release was [v0.9.0-beta.2](docs/releases/eve-v0.9.0-beta.2-release-notes.md).
