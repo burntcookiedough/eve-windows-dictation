@@ -146,22 +146,34 @@ const clipboardSequence = 77;
 const KEYDOWN_TICK = 4242;
 let sequenceRead: ReturnType<typeof spyOn>;
 let formatCount: ReturnType<typeof spyOn>;
+let nativeWrite: ReturnType<typeof spyOn>;
 beforeEach(() => {
   sequenceRead = spyOn(pasteHelper, 'clipboardSequence').mockResolvedValue(clipboardSequence);
   formatCount = spyOn(pasteHelper, 'clipboardFormatCount').mockImplementation(async () => clipboardFormats.length);
+  nativeWrite = spyOn(pasteHelper, 'writeClipboardText').mockImplementation(async (text: string | null) => {
+    if (text === null) {
+      clipboardClear();
+    } else {
+      await clipboardWriteText(text);
+    }
+    return { kind: 'written', sequence: clipboardSequence };
+  });
 });
 afterEach(() => {
   sequenceRead.mockRestore();
   formatCount.mockRestore();
+  nativeWrite.mockRestore();
 });
 
 interface HelperRequest {
   id: number;
-  type: 'ready' | 'foreground' | 'sequence' | 'paste' | 'commit' | 'discard';
+  type: 'ready' | 'foreground' | 'sequence' | 'write-clipboard' | 'paste' | 'commit' | 'discard';
   targetWindowHandle?: number;
   clipboardSequence?: number;
   deadlineUnixMs?: number;
   keydownTick?: number;
+  text?: string | null;
+  expectedSequence?: number;
 }
 
 class FakePasteHelper extends EventEmitter {
@@ -179,6 +191,18 @@ class FakePasteHelper extends EventEmitter {
       if (handleRequest) handleRequest(request, this);
       else {
         if (request.type === 'discard') return;
+        if (request.type === 'write-clipboard') {
+          if (request.text === null) {
+            clipboardClear();
+          } else if (typeof request.text === 'string') {
+            clipboardText = request.text;
+            clipboardFormats = ['text/plain'];
+            clipboardItems = [new MockClipboardItem({ 'text/plain': request.text })];
+            clipboardWrites.push(request.text);
+          }
+          this.reply(request, 'written', { sequence: clipboardSequence });
+          return;
+        }
         const type = { ready: 'ready', foreground: 'foreground', sequence: 'sequence', paste: 'prepared', commit: 'pasted' }[request.type];
         const data = request.type === 'foreground' ? { handle: 12345 }
           : request.type === 'sequence' ? { sequence: clipboardSequence } : {};
@@ -307,7 +331,7 @@ describe('pasteText', () => {
   });
 
   test('does not report copied when the native clipboard owner changes during read-back', async () => {
-    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(clipboardSequence + 1);
+    sequenceRead.mockResolvedValueOnce(clipboardSequence + 1);
 
     await expect(copyToClipboard('Synthetic dictation')).resolves.toEqual({ kind: 'failed' });
   });
@@ -618,10 +642,15 @@ describe('pasteText', () => {
   });
 
   test('a dictation right after one whose sequence was lost still restores the original clipboard', async () => {
-    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
+    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
     expect(await pasteText('first dictation', { restoreClipboard: true, targetWindowHandle: 12345 }))
       .toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
     sequenceRead.mockResolvedValue(clipboardSequence + 1);
+    nativeWrite.mockImplementation(async (text: string | null) => {
+      if (text === null) clipboardClear();
+      else await clipboardWriteText(text);
+      return { kind: 'written', sequence: clipboardSequence + 1 };
+    });
     expect(await pasteText('second dictation', { restoreClipboard: true, targetWindowHandle: 12345 })).toEqual({ kind: 'pasted' });
     await new Promise((resolve) => setTimeout(resolve, 850));
     expect(clipboardWrites).toEqual(['first dictation', 'second dictation', 'previous']);
@@ -1157,10 +1186,17 @@ describe('persistent paste helper', () => {
   for (const expectedSequence of [clipboardSequence, 0]) {
     test(`samples the native clipboard sequence immediately after the write (${expectedSequence})`, async () => {
       sequenceRead.mockRestore();
+      nativeWrite.mockRestore();
       let clipboardAtSample = '';
       const child = nextHelper((request, helper) => {
         switch (request.type) {
           case 'ready': helper.reply(request, 'ready'); break;
+          case 'write-clipboard':
+            if (typeof request.text === 'string') {
+              setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+            }
+            helper.reply(request, 'written', { sequence: expectedSequence });
+            break;
           case 'sequence':
             clipboardAtSample = clipboardText;
             helper.reply(request, 'sequence', { sequence: expectedSequence });
@@ -1182,10 +1218,10 @@ describe('persistent paste helper', () => {
         : { kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: true });
       expect(clipboardText).toBe('Synthetic dictation');
       expect(child.requests.map(({ type }) => type)).toEqual(
-        // One read before the write proves a dropped write; the two around the read-back own the paste.
-        expectedSequence ? ['ready', 'sequence', 'sequence', 'sequence', 'paste', 'commit'] : ['ready', 'sequence', 'sequence', 'sequence']
+        // Native write returns its sequence directly; one sequence read after read-back confirms ownership.
+        expectedSequence ? ['ready', 'write-clipboard', 'sequence', 'paste', 'commit'] : ['ready', 'write-clipboard', 'sequence']
       );
-      if (expectedSequence) expect(child.requests[4]?.clipboardSequence).toBe(expectedSequence);
+      if (expectedSequence) expect(child.requests[3]?.clipboardSequence).toBe(expectedSequence);
       expect(onDispatch).toHaveBeenCalledTimes(expectedSequence ? 1 : 0);
       expect(execFile).not.toHaveBeenCalled();
     });
@@ -1802,27 +1838,32 @@ describe('persistent paste helper', () => {
     confidence: 1, audio_duration: 1, transcription_time: 0.5,
   } as const;
 
-  test('keeps History and preserves the clipboard if either baseline sequence is unavailable', async () => {
+  test('keeps History and preserves the clipboard if baseline sequence or compare-and-write helper is unavailable', async () => {
     const paste = await readyPasteHelper();
     const baseline = 'Synthetic baseline';
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': baseline })], baseline);
     clipboardWriteText.mockClear();
-    sequenceRead.mockResolvedValueOnce(null).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
+    sequenceRead.mockResolvedValueOnce(null).mockResolvedValueOnce(clipboardSequence);
+    nativeWrite.mockResolvedValueOnce({ kind: 'unavailable' });
     const saved = process.env.MURMUR_PERF_TRACE;
     process.env.MURMUR_PERF_TRACE = '1';
     try {
-      for (const stage of ['before baseline read', 'after baseline read']) {
+      const expected = [
+        ['before baseline read', 'clipboard_sequence_unavailable', 'clipboard_sequence_unavailable'],
+        ['after baseline read', 'paste_unavailable', 'paste_helper_not_ready'],
+      ] as const;
+      for (const [stage, skipReason, traceReason] of expected) {
         const traceId = perfTraceManager.startTrace(stage)!.correlationId;
         const save = mock(() => {});
         const { delivery } = await processFinalTranscription(syntheticFinal, {
           ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard', appendPeriod: false,
         }, { save }, 'quick', 12345, traceId);
 
-        expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_sequence_unavailable', copied: false });
+        expect(delivery).toEqual({ kind: 'skipped_unsafe', reason: skipReason, copied: false });
         expect(save).toHaveBeenCalledTimes(1);
         perfTraceManager.completeTrace(traceId);
         const trace = perfTraceManager.getRecentTraces().find(trace => trace.correlationId === traceId);
-        expect(trace?.pastePreDispatchReason).toBe('clipboard_sequence_unavailable');
+        expect(trace?.pastePreDispatchReason).toBe(traceReason);
       }
       expect(types(paste)).toEqual(['ready']);
       expect(clipboardWriteText).not.toHaveBeenCalled();
@@ -1838,7 +1879,7 @@ describe('persistent paste helper', () => {
     const paste = await readyPasteHelper();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     clipboardWriteText.mockClear();
-    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
+    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
     const save = mock(() => {});
     const { delivery } = await processFinalTranscription(syntheticFinal, {
       ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard',
@@ -1857,7 +1898,7 @@ describe('persistent paste helper', () => {
     await readyPasteHelper();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     clipboardWriteText.mockClear();
-    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
+    sequenceRead.mockResolvedValueOnce(clipboardSequence).mockResolvedValueOnce(null);
     const { delivery } = await processFinalTranscription(syntheticFinal, {
       ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard', appendPeriod: false,
     }, { save: () => {} }, 'quick', 12345);
@@ -1936,8 +1977,15 @@ describe('persistent paste helper', () => {
     const controller = new AbortController();
     const authorizationStarted = Promise.withResolvers<void>();
     const authorizationRead = Promise.withResolvers<string>();
+    const restored = Promise.withResolvers<void>();
+    const nativeWrites: Array<string | null> = [];
     const original = await readyPasteHelper((request, helper) => {
       if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: clipboardSequence });
+      if (request.type === 'write-clipboard') {
+        nativeWrites.push(request.text ?? null);
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
+      }
       if (request.type !== 'paste') return;
       clipboardReadText.mockImplementationOnce(() => {
         authorizationStarted.resolve();
@@ -1947,8 +1995,15 @@ describe('persistent paste helper', () => {
     });
     const replacement = nextHelper((request, helper) => {
       if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: clipboardSequence });
+      if (request.type === 'write-clipboard') {
+        nativeWrites.push(request.text ?? null);
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence + 1 });
+        restored.resolve();
+      }
     });
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     const delivery = pasteText(syntheticFinal.text, {
       targetWindowHandle: 12345, restoreClipboard: true, signal: controller.signal,
     });
@@ -1957,25 +2012,35 @@ describe('persistent paste helper', () => {
     authorizationRead.resolve(syntheticFinal.text);
     await expect(delivery).resolves.toMatchObject({ kind: 'skipped_unsafe', reason: 'superseded' });
     await Bun.sleep(850);
-    expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text]]);
-    expect(types(original)).toEqual(['ready', 'sequence', 'sequence', 'sequence', 'sequence', 'paste']);
+    expect(nativeWrites).toEqual([syntheticFinal.text]);
+    expect(types(original)).toEqual(['ready', 'sequence', 'write-clipboard', 'sequence', 'paste']);
     expect(types(replacement)).toEqual(['ready']);
 
-    const restored = Promise.withResolvers<void>();
-    clipboardWriteText.mockImplementationOnce(async text => {
-      setSyntheticClipboard([new MockClipboardItem({ 'text/plain': text })], text);
-      restored.resolve();
-    });
     replacement.reply(replacement.requests[0]!, 'ready');
     await restored.promise;
-    expect(clipboardWriteText.mock.calls).toEqual([[syntheticFinal.text], [baseline]]);
-    // The restore's sequence read, and its check after the content read.
-    expect(types(replacement)).toEqual(['ready', 'sequence', 'sequence']);
+    expect(nativeWrites).toEqual([syntheticFinal.text, baseline]);
+    expect(clipboardWriteText).not.toHaveBeenCalled();
+    // The restore's pre-check sequence read, then atomic compare-and-write.
+    expect(types(replacement)).toEqual(['ready', 'sequence', 'write-clipboard']);
     expect(execFile).not.toHaveBeenCalled();
   });
 
   test('keeps a user copy made during a stalled baseline read while the helper stays ready', async () => {
-    const paste = await readyPasteHelper();
+    let currentSeq = clipboardSequence;
+    const paste = await readyPasteHelper((request, helper) => {
+      if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: currentSeq });
+      else if (request.type === 'write-clipboard') {
+        if (request.expectedSequence !== undefined && request.expectedSequence !== currentSeq) {
+          helper.reply(request, 'changed');
+        } else {
+          currentSeq++;
+          if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+          helper.reply(request, 'written', { sequence: currentSeq });
+        }
+      }
+    });
+    sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     const baseline = 'Synthetic baseline';
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': baseline })], baseline);
     clipboardWriteText.mockClear();
@@ -1990,14 +2055,14 @@ describe('persistent paste helper', () => {
       ...DEFAULT_SETTINGS, delivery: 'paste_keep_clipboard', appendPeriod: false,
     }, { save }, 'quick', 12345);
     await Promise.race([started.promise, delivery.then(() => { throw new Error('Baseline read did not start'); })]);
-    sequenceRead.mockResolvedValue(clipboardSequence + 1);
+    currentSeq = clipboardSequence + 1;
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'New synthetic copy' })], 'New synthetic copy');
     pending.resolve(baseline);
 
     expect((await delivery).delivery).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
     expect(clipboardWriteText).not.toHaveBeenCalled();
     expect(clipboardText).toBe('New synthetic copy');
-    expect(types(paste)).toEqual(['ready']);
+    expect(types(paste)).toEqual(['ready', 'sequence', 'write-clipboard']);
     expect(save).toHaveBeenCalledTimes(1);
   });
 
@@ -2259,20 +2324,25 @@ describe('persistent paste helper', () => {
   for (const restoreClipboard of [false, true]) {
     test(`a 300 ms sequence reply still pastes once and keeps the helper (restore: ${restoreClipboard})`, async () => {
       sequenceRead.mockRestore();
+      nativeWrite.mockRestore();
       setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
       const paste = await readyPasteHelper((request, helper) => {
         if (request.type === 'sequence') setTimeout(() => helper.reply(request, 'sequence', { sequence: clipboardSequence }), 300);
-        else if (request.type === 'paste') helper.reply(request, 'prepared');
+        else if (request.type === 'write-clipboard') {
+          if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+          helper.reply(request, 'written', { sequence: clipboardSequence });
+        } else if (request.type === 'paste') helper.reply(request, 'prepared');
         else if (request.type === 'commit') helper.reply(request, 'pasted');
       });
       const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard });
       expect(outcome).toEqual({ kind: 'pasted' });
-      const sequences = restoreClipboard ? ['sequence', 'sequence', 'sequence', 'sequence'] : ['sequence', 'sequence', 'sequence'];
-      expect(types(paste)).toEqual(['ready', ...sequences, 'paste', 'commit']);
+      const expectedTypes = restoreClipboard
+        ? ['ready', 'sequence', 'write-clipboard', 'sequence', 'paste', 'commit']
+        : ['ready', 'write-clipboard', 'sequence', 'paste', 'commit'];
+      expect(types(paste)).toEqual(expectedTypes);
       expect(paste.kill).not.toHaveBeenCalled();
       expect(spawn).toHaveBeenCalledTimes(2);
       if (restoreClipboard) {
-        // The restore also waits up to 200 ms for its check after the content read.
         await Bun.sleep(1500);
         expect(clipboardText).toBe('Synthetic baseline');
       }
@@ -2320,7 +2390,7 @@ describe('persistent paste helper', () => {
       });
       const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: false });
       expect(outcome).toEqual({ kind: 'pasted' });
-      expect(types(paste)).toEqual(['ready', 'sequence', 'sequence', 'sequence', 'paste', 'commit']);
+      expect(types(paste)).toEqual(['ready', 'sequence', 'paste', 'commit']);
       expect(paste.kill).not.toHaveBeenCalled();
       expect(spawn).toHaveBeenCalledTimes(2);
     } finally {
@@ -2351,9 +2421,14 @@ describe('persistent paste helper', () => {
 
   test('a cold replacement paste helper pastes on its first request', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     const original = await readyPasteHelper();
     const replacement = nextHelper((request, helper) => {
       if (request.type === 'ready') helper.reply(request, 'ready');
+      else if (request.type === 'write-clipboard') {
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
+      }
       // The first reply from a new process is the slowest one.
       else if (request.type === 'sequence') setTimeout(() => helper.reply(request, 'sequence', { sequence: clipboardSequence }), 300);
       else if (request.type === 'paste') helper.reply(request, 'prepared');
@@ -2363,7 +2438,7 @@ describe('persistent paste helper', () => {
     await pasteHelper.warmUp();
     const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: false });
     expect(outcome).toEqual({ kind: 'pasted' });
-    expect(types(replacement)).toEqual(['ready', 'sequence', 'sequence', 'sequence', 'paste', 'commit']);
+    expect(types(replacement)).toEqual(['ready', 'write-clipboard', 'sequence', 'paste', 'commit']);
     expect(replacement.kill).not.toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledTimes(3);
   });
@@ -2422,6 +2497,7 @@ describe('persistent paste helper', () => {
 
   test('a paste during a startup retry gap starts the helper now and pastes', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     nextHelper((request, helper) => {
       if (request.type === 'ready') helper.crash();
     });
@@ -2434,7 +2510,7 @@ describe('persistent paste helper', () => {
     expect(outcome).toEqual({ kind: 'pasted' });
     // It did not wait for the 500 ms retry timer.
     expect(performance.now() - startedAt).toBeLessThan(450);
-    expect(types(restarted)).toEqual(['ready', 'sequence', 'sequence', 'sequence', 'paste', 'commit']);
+    expect(types(restarted)).toEqual(['ready', 'write-clipboard', 'sequence', 'paste', 'commit']);
     await Bun.sleep(600);
     expect(spawn).toHaveBeenCalledTimes(3);
   });
@@ -2485,32 +2561,45 @@ describe('persistent paste helper', () => {
     expect(paste.kill).not.toHaveBeenCalled();
   });
 
-  test('a restore whose first sequence replies take 1.2 s still restores once its final check matches', async () => {
+  test('a restore whose first sequence replies take 1.2 s still restores once its atomic write matches', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     let reads = 0;
+    let writes = 0;
     await readyPasteHelper((request, helper) => {
       if (request.type === 'sequence') {
-        // Two baseline reads and the two around the read-back are fast; the restore's
-        // first read and its retry are slow, and its check after the content read is fast.
-        const delayMs = ++reads > 4 && reads < 7 ? 1200 : 0;
+        // Baseline and post-read-back are fast; the restore's first pre-check read
+        // and its retry are slow.
+        const delayMs = ++reads > 2 && reads < 5 ? 1200 : 0;
         setTimeout(() => helper.reply(request, 'sequence', { sequence: clipboardSequence }), delayMs);
+      } else if (request.type === 'write-clipboard') {
+        writes++;
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
       } else if (request.type === 'paste') helper.reply(request, 'prepared');
       else if (request.type === 'commit') helper.reply(request, 'pasted');
     });
     expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
     await Bun.sleep(2100);
-    expect(reads).toBe(7); // The restore read, its one retry, and the check after the content read.
+    expect(reads).toBe(4); // Baseline, post-read-back, and the restore's slow pre-check + retry.
+    expect(writes).toBe(2); // Dictation write + atomic compare-and-write restore.
     expect(clipboardText).toBe('Synthetic baseline');
   });
 
   test('a restore without a sequence does not wait for a replacement helper', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     let reads = 0;
     await readyPasteHelper((request, helper) => {
+      if (request.type === 'write-clipboard') {
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
+        return;
+      }
       if (request.type !== 'sequence') return;
-      if (++reads <= 2) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+      if (++reads <= 1) helper.reply(request, 'sequence', { sequence: clipboardSequence });
       else helper.crash(); // The post-write read is lost with the helper.
     });
     const replacement = nextHelper(() => {}); // Never becomes ready.
@@ -2523,16 +2612,21 @@ describe('persistent paste helper', () => {
 
   test('a fresh session whose clipboard sequence is still 0 pastes exactly once', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     let reads = 0;
     const paste = await readyPasteHelper((request, helper) => {
       // Windows reports 0 until the session's first clipboard write.
-      if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: ++reads <= 2 ? 0 : clipboardSequence });
-      else if (request.type === 'paste') helper.reply(request, 'prepared');
+      if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: ++reads <= 1 ? 0 : clipboardSequence });
+      else if (request.type === 'write-clipboard') {
+        expect(request.expectedSequence).toBe(0);
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
+      } else if (request.type === 'paste') helper.reply(request, 'prepared');
       else if (request.type === 'commit') helper.reply(request, 'pasted');
     });
     expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
-    expect(types(paste)).toEqual(['ready', 'sequence', 'sequence', 'sequence', 'sequence', 'paste', 'commit']);
+    expect(types(paste)).toEqual(['ready', 'sequence', 'write-clipboard', 'sequence', 'paste', 'commit']);
     expect(paste.requests.find(request => request.type === 'paste')?.clipboardSequence).toBe(clipboardSequence);
     expect(execFile).not.toHaveBeenCalled();
   });
@@ -2575,14 +2669,17 @@ describe('persistent paste helper', () => {
     expect(snapshot.kill).not.toHaveBeenCalled();
   });
 
-  test('a copy replaced while its second sequence read waits is not reported as copied', async () => {
+  test('a copy replaced while its post-read sequence check waits is not reported as copied', async () => {
     sequenceRead.mockRestore();
-    let reads = 0;
+    nativeWrite.mockRestore();
     await readyPasteHelper((request, helper) => {
-      if (request.type !== 'sequence') return;
-      if (++reads === 1) helper.reply(request, 'sequence', { sequence: clipboardSequence });
-      // The user copies other text, and the second read never answers.
-      else setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'New synthetic copy' })], 'New synthetic copy');
+      if (request.type === 'write-clipboard') {
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
+      } else if (request.type === 'sequence') {
+        // The user copies other text, and the post-read sequence check never answers.
+        setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'New synthetic copy' })], 'New synthetic copy');
+      }
     });
     expect(await copyToClipboard('Synthetic copy')).toEqual({ kind: 'failed' });
     expect(clipboardText).toBe('New synthetic copy');
@@ -2590,38 +2687,46 @@ describe('persistent paste helper', () => {
 
   test('a restore keeps a different copy made while its sequence reads wait', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     let reads = 0;
     await readyPasteHelper((request, helper) => {
       if (request.type === 'sequence') {
-        if (++reads <= 4) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+        if (++reads <= 2) helper.reply(request, 'sequence', { sequence: clipboardSequence });
         // The restore's sequence reads never answer, and the user copies meanwhile.
         else setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'New synthetic copy' })], 'New synthetic copy');
+      } else if (request.type === 'write-clipboard') {
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
       } else if (request.type === 'paste') helper.reply(request, 'prepared');
       else if (request.type === 'commit') helper.reply(request, 'pasted');
     });
     expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
     await Bun.sleep(1800);
-    expect(reads).toBe(6);
+    expect(reads).toBe(4);
     expect(clipboardText).toBe('New synthetic copy');
   });
 
   test('a restore retries its sequence read once and keeps a newer write it reveals', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     let reads = 0;
     await readyPasteHelper((request, helper) => {
       if (request.type === 'sequence') {
         reads++;
-        if (reads <= 4) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+        if (reads <= 2) helper.reply(request, 'sequence', { sequence: clipboardSequence });
         // The first restore read is lost; the retry shows that something wrote since.
-        else if (reads === 6) helper.reply(request, 'sequence', { sequence: clipboardSequence + 1 });
+        else if (reads === 4) helper.reply(request, 'sequence', { sequence: clipboardSequence + 1 });
+      } else if (request.type === 'write-clipboard') {
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
       } else if (request.type === 'paste') helper.reply(request, 'prepared');
       else if (request.type === 'commit') helper.reply(request, 'pasted');
     });
     expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
     await Bun.sleep(1500);
-    expect(reads).toBe(6);
+    expect(reads).toBe(4);
     expect(clipboardText).toBe('Synthetic dictation');
   });
 
@@ -2652,14 +2757,16 @@ describe('persistent paste helper', () => {
     expect(clipboardText).toBe(syntheticFinal.text);
   });
 
-  test('a slow content read is not restored when no sequence read after it answers', async () => {
+  test('a slow content read is not restored when the atomic compare-and-write does not answer', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic baseline' })], 'Synthetic baseline');
     let reads = 0;
+    let writes = 0;
     await readyPasteHelper((request, helper) => {
       if (request.type === 'sequence') {
-        if (++reads <= 4) helper.reply(request, 'sequence', { sequence: clipboardSequence });
-        else if (reads === 5) {
+        if (++reads <= 2) helper.reply(request, 'sequence', { sequence: clipboardSequence });
+        else if (reads === 3) {
           // Both restore sequence reads run to their limits, then the content
           // read takes 500 ms: more than the 200 ms a shared budget would leave.
           clipboardRead.mockImplementationOnce(async () => {
@@ -2667,15 +2774,19 @@ describe('persistent paste helper', () => {
             return clipboardItems;
           });
         }
+      } else if (request.type === 'write-clipboard') {
+        if (++writes === 1) {
+          if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+          helper.reply(request, 'written', { sequence: clipboardSequence });
+        }
+        // The restore write never answers, so it times out without overwriting.
       } else if (request.type === 'paste') helper.reply(request, 'prepared');
       else if (request.type === 'commit') helper.reply(request, 'pasted');
     });
     expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
     await Bun.sleep(3200);
-    // Two restore reads, then the unanswered check after the content read. A
-    // copy made after the content read could only show in that check, so the
-    // dictation stays on the clipboard.
-    expect(reads).toBe(7);
+    expect(reads).toBe(4);
+    expect(writes).toBe(2);
     expect(clipboardText).toBe('Synthetic dictation');
   });
 
@@ -2716,10 +2827,14 @@ describe('persistent paste helper', () => {
 
   test('a quick stop while the paste helper warms waits for it instead of skipping', async () => {
     sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
     let readyRequest: HelperRequest | undefined;
     const paste = nextHelper((request, helper) => {
       if (request.type === 'ready') readyRequest = request;
-      else if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: clipboardSequence });
+      else if (request.type === 'write-clipboard') {
+        if (typeof request.text === 'string') setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        helper.reply(request, 'written', { sequence: clipboardSequence });
+      } else if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: clipboardSequence });
       else if (request.type === 'paste') helper.reply(request, 'prepared');
       else if (request.type === 'commit') helper.reply(request, 'pasted');
     });
@@ -2736,8 +2851,8 @@ describe('persistent paste helper', () => {
     paste.reply(readyRequest!, 'ready');
     await warming;
     expect(await delivery).toEqual({ kind: 'pasted' });
-    expect(types(paste)).toEqual(['ready', 'sequence', 'sequence', 'sequence', 'paste', 'commit']);
-    expect(paste.requests[4]).toMatchObject({ targetWindowHandle: 12345, clipboardSequence });
+    expect(types(paste)).toEqual(['ready', 'write-clipboard', 'sequence', 'paste', 'commit']);
+    expect(paste.requests[3]).toMatchObject({ targetWindowHandle: 12345, clipboardSequence });
   });
 
   test('a paste helper that stays cold keeps the copy fallback inside the delivery deadline', async () => {
@@ -3302,7 +3417,7 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
     clipboardFormats = [];
     clipboardRead.mockRejectedValueOnce(new Error('Synthetic read of a clipboard with no formats'));
     formatCount.mockResolvedValue(0);
-    sequenceRead.mockResolvedValueOnce(0).mockResolvedValueOnce(0);
+    sequenceRead.mockResolvedValueOnce(0).mockResolvedValue(clipboardSequence);
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'pasted' });
     expect(execFile).toHaveBeenCalledTimes(1);
@@ -3366,24 +3481,18 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
     expect(clipboardText).toBe('previous');
   });
 
-  test('a write that a busy clipboard dropped is written again once the sequence proves nothing landed', async () => {
-    clipboardWriteText.mockImplementationOnce(async () => {});
+  test.each([
+    ['keep-clipboard', keep],
+    ['leave-text', leave],
+  ] as const)('a clipboard that stays locked during native write in %s mode skips safely without writing', async (_case, options) => {
+    nativeWrite.mockResolvedValueOnce({ kind: 'busy' });
 
-    expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'pasted' });
-    expect(clipboardWriteText).toHaveBeenCalledTimes(2);
-    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(await pasteText('Synthetic dictation', options)).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
+    expect(nativeWrite).toHaveBeenCalledTimes(1);
+    expect(clipboardWrites).toEqual([]);
+    expect(execFile).not.toHaveBeenCalled();
     await settleRestore();
     expect(clipboardText).toBe('previous');
-  });
-
-  // Review P2 (Hydrogen): leave-text mode also retries a dropped write.
-  test('a write dropped once in leave-text mode is written again and pastes once', async () => {
-    clipboardWriteText.mockImplementationOnce(async () => {});
-
-    expect(await pasteText('Synthetic dictation', leave)).toEqual({ kind: 'pasted' });
-    expect(clipboardWriteText).toHaveBeenCalledTimes(2);
-    expect(execFile).toHaveBeenCalledTimes(1);
-    expect(clipboardText).toBe('Synthetic dictation');
   });
 
   // Really empty data reads the same as a held clipboard, so it fails closed.
@@ -3426,25 +3535,25 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
     expect(clipboardClear).not.toHaveBeenCalled();
   });
 
-  test('a write that stays dropped skips the paste and leaves the clipboard alone', async () => {
-    clipboardWriteText.mockImplementation(async () => {});
+  test('a native compare-and-write that sees a newer sequence skips the paste and leaves the clipboard alone', async () => {
+    nativeWrite.mockResolvedValueOnce({ kind: 'changed' });
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
-    expect(clipboardWriteText).toHaveBeenCalledTimes(5);
+    expect(nativeWrite).toHaveBeenCalledTimes(1);
     expect(execFile).not.toHaveBeenCalled();
     expect(clipboardText).toBe('previous');
   });
 
   test('a different copy after the write is never overwritten by a retry', async () => {
-    clipboardWriteText.mockImplementationOnce(async () => {
+    nativeWrite.mockImplementationOnce(async () => {
       setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Newer synthetic copy' })], 'Newer synthetic copy');
+      return { kind: 'written', sequence: 78 };
     });
-    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValue(79);
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValue(79);
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
-    expect(clipboardWriteText).toHaveBeenCalledTimes(1);
-    // The moved sequence already shows another copy, so no retry is even prepared.
-    expect(sequenceRead).toHaveBeenCalledTimes(4);
+    expect(nativeWrite).toHaveBeenCalledTimes(1);
+    expect(sequenceRead).toHaveBeenCalledTimes(2);
     await settleRestore();
     expect(clipboardText).toBe('Newer synthetic copy');
   });
@@ -3538,7 +3647,11 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
       setSyntheticClipboard([new MockClipboardItem(record)], record['text/plain']);
       return [new MockClipboardItem({ 'text/plain': '' })];
     });
-    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValue(78);
+    nativeWrite.mockImplementationOnce(async (text: string | null) => {
+      if (text !== null) await clipboardWriteText(text);
+      return { kind: 'written', sequence: 78 };
+    });
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValue(78);
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
     expect(execFile).not.toHaveBeenCalled();
@@ -3552,7 +3665,7 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
       clipboardWrites.push(text);
       setSyntheticClipboard([new MockClipboardItem({ 'text/plain': text, 'text/html': `<b>${text}</b>` })], text);
     });
-    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValue(79);
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValue(79);
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
     await settleRestore();
@@ -3561,14 +3674,19 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
   });
 
   test('the next dictation after a blocked read-back keeps the other app\'s copy as its baseline', async () => {
-    clipboardWriteText.mockImplementationOnce(async (text: string) => {
-      clipboardWrites.push(text);
-      setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'App copy during busy read' })], 'App copy during busy read');
+    let writeCall = 0;
+    nativeWrite.mockImplementation(async (text: string | null) => {
+      if (++writeCall === 1) {
+        if (text !== null) clipboardWrites.push(text);
+        setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'App copy during busy read' })], 'App copy during busy read');
+        return { kind: 'written', sequence: 78 };
+      }
+      if (text === null) clipboardClear();
+      else await clipboardWriteText(text);
+      return { kind: 'written', sequence: 80 };
     });
     busyClipboardReads(2, 3, 4, 5, 6);
-    // A failed read-back reads only its first sample, so the second dictation sees 79, 79, then 80.
-    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValueOnce(79)
-      .mockResolvedValueOnce(79).mockResolvedValueOnce(79).mockResolvedValue(80);
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(79).mockResolvedValue(80);
 
     await pasteText('First dictation', keep);
     expect(await pasteText('Second dictation', keep)).toEqual({ kind: 'pasted' });
@@ -3610,20 +3728,15 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
     expect(clipboardWrites).toEqual(['Synthetic dictation']);
   });
 
-  // Review P1 (Hydrogen) / P3 (Opus): a copy made during the retry wait wins.
-  test('a copy made while a dropped write waits to be retried is never overwritten', async () => {
-    clipboardWriteText.mockImplementationOnce(async () => {});
-    let sequenceReads = 0;
-    sequenceRead.mockImplementation(async () => {
-      // Baseline, current and both read-back samples see 77. The user copies
-      // during the retry wait, so the re-check just before the write sees it.
-      if (++sequenceReads <= 4) return 77;
-      if (sequenceReads === 5) setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'User copy' })], 'User copy');
-      return 79;
+  test('a copy made before native compare-and-write acquires the lock is never overwritten', async () => {
+    nativeWrite.mockImplementationOnce(async () => {
+      setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'User copy' })], 'User copy');
+      return { kind: 'changed' };
     });
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
-    expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+    expect(nativeWrite).toHaveBeenCalledTimes(1);
+    expect(clipboardWriteText).not.toHaveBeenCalled();
     expect(execFile).not.toHaveBeenCalled();
     await settleRestore();
     expect(clipboardText).toBe('User copy');
@@ -3631,8 +3744,13 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
 
   test('a dictation after an unread one starts from the clipboard it finds, never an unverified baseline', async () => {
     busyClipboardReads(2, 3, 4, 5, 6);
-    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValueOnce(78)
-      .mockResolvedValueOnce(78).mockResolvedValueOnce(78).mockResolvedValue(80);
+    let writeCall = 0;
+    nativeWrite.mockImplementation(async (text: string | null) => {
+      if (text === null) clipboardClear();
+      else await clipboardWriteText(text);
+      return { kind: 'written', sequence: ++writeCall === 1 ? 78 : 80 };
+    });
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(78).mockResolvedValue(80);
 
     await pasteText('First dictation', keep);
     expect(await pasteText('Second dictation', keep)).toEqual({ kind: 'pasted' });
@@ -3642,8 +3760,13 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
 
   test('a pending baseline whose dictation the clipboard no longer holds is discarded, not inherited', async () => {
     // The first dictation loses its post-write sequence, so its restore relies on content.
-    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValueOnce(null).mockResolvedValueOnce(78)
-      .mockResolvedValueOnce(78).mockResolvedValueOnce(78).mockResolvedValue(79);
+    let writeCall = 0;
+    nativeWrite.mockImplementation(async (text: string | null) => {
+      if (text === null) clipboardClear();
+      else await clipboardWriteText(text);
+      return { kind: 'written', sequence: ++writeCall === 1 ? 78 : 79 };
+    });
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(null).mockResolvedValueOnce(78).mockResolvedValue(79);
     expect(await pasteText('First dictation', keep)).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
     setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'User copy' })], 'User copy');
 
@@ -3688,20 +3811,24 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
     expect(clipboardWrites).toEqual(['Synthetic dictation']);
   });
 
-  // CodeRabbit: with a known sequence, the check after the content read is the
-  // only guard against a copy made after it, so an unreadable check skips.
-  test('a different copy made after the restore\'s content read survives when the final sequence read fails', async () => {
+  // CodeRabbit: with a known sequence, if the native helper is unavailable for
+  // the final compare-and-write, restore skips so any copy made after read-back survives.
+  test('a different copy made after the restore\'s content read survives when the compare-and-write helper is unavailable', async () => {
     const read = clipboardRead.getMockImplementation()!;
     let reads = 0;
     clipboardRead.mockImplementation(async () => {
       const result = await read();
       if (++reads === 5) {
         setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Other synthetic copy' })], 'Other synthetic copy');
-        sequenceRead.mockResolvedValue(null);
+        nativeWrite.mockResolvedValueOnce({ kind: 'unavailable' });
       }
       return result;
     });
-    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValue(78);
+    nativeWrite.mockImplementationOnce(async (text: string | null) => {
+      if (text !== null) await clipboardWriteText(text);
+      return { kind: 'written', sequence: 78 };
+    });
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValue(78);
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'pasted' });
     await settleRestore();
@@ -3720,16 +3847,16 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
   });
 
   test('another app rewriting spoken line breaks as CRLF still pastes once and restores', async () => {
-    clipboardWriteText.mockImplementationOnce(async (text: string) => {
-      const rewritten = text.replace(/\n/g, '\r\n');
+    nativeWrite.mockImplementationOnce(async (text: string | null) => {
+      const rewritten = (text ?? '').replace(/\n/g, '\r\n');
       setSyntheticClipboard([new MockClipboardItem({ 'text/plain': rewritten })], rewritten);
       clipboardWrites.push(rewritten);
+      return { kind: 'written', sequence: 78 };
     });
-    // The rewrite moved the sequence, so no write is retried.
-    sequenceRead.mockResolvedValueOnce(77).mockResolvedValueOnce(77).mockResolvedValue(78);
+    sequenceRead.mockResolvedValueOnce(77).mockResolvedValue(78);
 
     expect(await pasteText('First line\nSecond line', keep)).toEqual({ kind: 'pasted' });
-    expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+    expect(nativeWrite).toHaveBeenCalledTimes(1);
     expect(execFile).toHaveBeenCalledTimes(1);
     await settleRestore();
     expect(clipboardText).toBe('previous');
@@ -3784,5 +3911,185 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
     expect(recordingDelivery({ delivery, entryWithGroup: { id: 'synthetic', dateGroup: 'Today' } as never, historyFailed: false })).toBe('saved_not_pasted');
     await settleRestore();
     expect(clipboardText).toBe('previous');
+  });
+});
+
+describe('native compare-and-write closes sequence-check/write windows (#179)', () => {
+  let children: FakePasteHelper[];
+  let nextChild: number;
+  let nativeSeq: number;
+
+  function makeAtomicHelper(hooks?: {
+    beforeWrite?: (request: HelperRequest) => void;
+    afterWrite?: (request: HelperRequest) => void;
+    forceBusy?: boolean;
+  }) {
+    let preparedSeq = 0;
+    const paste = new FakePasteHelper((request, helper) => {
+      if (request.type === 'ready') helper.reply(request, 'ready');
+      else if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: nativeSeq });
+      else if (request.type === 'write-clipboard') {
+        hooks?.beforeWrite?.(request);
+        if (hooks?.forceBusy) {
+          helper.reply(request, 'busy');
+          return;
+        }
+        if (request.expectedSequence !== undefined && request.expectedSequence !== nativeSeq) {
+          helper.reply(request, 'changed');
+          return;
+        }
+        nativeSeq += 5;
+        if (request.text === null) {
+          setSyntheticClipboard([], '');
+        } else if (typeof request.text === 'string') {
+          setSyntheticClipboard([new MockClipboardItem({ 'text/plain': request.text })], request.text);
+        }
+        const writtenSeq = nativeSeq;
+        hooks?.afterWrite?.(request);
+        helper.reply(request, 'written', { sequence: writtenSeq });
+      } else if (request.type === 'paste') {
+        preparedSeq = request.clipboardSequence ?? 0;
+        helper.reply(request, 'prepared');
+      } else if (request.type === 'commit') {
+        if (preparedSeq === nativeSeq) helper.reply(request, 'pasted');
+        else helper.reply(request, 'aborted', { code: PasteAbortCode.ClipboardChanged });
+      }
+    });
+    const snapshot = new FakePasteHelper();
+    children.push(paste, snapshot);
+    return paste;
+  }
+
+  beforeEach(() => {
+    children = [];
+    nextChild = 0;
+    nativeSeq = 77;
+    sequenceRead.mockRestore();
+    nativeWrite.mockRestore();
+    setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Baseline' })], 'Baseline');
+    clipboardWrites = [];
+    clipboardReadText.mockReset();
+    clipboardReadText.mockImplementation(async () => clipboardText);
+    clipboardRead.mockReset();
+    clipboardRead.mockImplementation(async () => clipboardItems);
+    clipboardWriteText.mockReset();
+    clipboardWriteText.mockImplementation(async (text: string) => {
+      setSyntheticClipboard([new MockClipboardItem({ 'text/plain': text })], text);
+      clipboardWrites.push(text);
+    });
+    clipboardClear.mockClear();
+    execFile.mockClear();
+    spawn.mockClear();
+    spawn.mockImplementation(() => {
+      const child = children[nextChild++];
+      if (!child) throw new Error('Simulated paste helper unavailable');
+      return child;
+    });
+  });
+
+  afterEach(() => {
+    suspendClipboardPaste();
+    spawn.mockImplementation(() => { throw new Error('Simulated paste helper unavailable'); });
+    resumeClipboardPaste();
+    execFile.mockImplementation(execFileStub);
+  });
+
+  test('baseline window: user copy landing between baseline read and dictation write is preserved without Electron writeText', async () => {
+    const paste = makeAtomicHelper({
+      beforeWrite: () => {
+        // User copies right after baseline read finishes, just before OpenClipboard acquires the lock.
+        nativeSeq += 5;
+        setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'User copy in baseline window' })], 'User copy in baseline window');
+      },
+    });
+    await pasteHelper.warmUp();
+
+    const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true });
+    expect(outcome).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
+    expect(clipboardText).toBe('User copy in baseline window');
+    expect(clipboardWriteText).not.toHaveBeenCalled();
+    expect(paste.requests.find(r => r.type === 'write-clipboard')).toMatchObject({
+      text: 'Synthetic dictation',
+      expectedSequence: 77,
+    });
+    expect(paste.requests.filter(r => r.type === 'commit')).toHaveLength(0);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  test('post-write ownership window: identical-text user copy landing right after CloseClipboard is never treated as owned or restored over', async () => {
+    const paste = makeAtomicHelper({
+      afterWrite: (request) => {
+        if (request.text === 'Synthetic dictation') {
+          // Immediately after CloseClipboard, user copies the exact same plain text.
+          nativeSeq += 5;
+          setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic dictation' })], 'Synthetic dictation');
+        }
+      },
+    });
+    await pasteHelper.warmUp();
+
+    const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true });
+    expect(outcome).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
+    expect(clipboardWriteText).not.toHaveBeenCalled();
+    expect(paste.requests.filter(r => r.type === 'commit')).toHaveLength(0);
+    await Bun.sleep(900);
+    // User's identical-text copy must NOT be overwritten with 'Baseline'.
+    expect(clipboardText).toBe('Synthetic dictation');
+  });
+
+  test.each([
+    ['plain text', [new MockClipboardItem({ 'text/plain': 'Baseline' })], 'Baseline', 'Baseline'],
+    ['empty clipboard', [], '', null],
+  ] as const)('restore window (%s): user copy landing after restore read-back is preserved by atomic compare-and-write', async (_kind, initialItems, initialText, expectedRestoreText) => {
+    setSyntheticClipboard([...initialItems], initialText);
+    if (initialItems.length === 0) clipboardFormats = [];
+    let writeCount = 0;
+    const paste = makeAtomicHelper({
+      beforeWrite: () => {
+        if (++writeCount === 2) {
+          // User copies right after restore's readSettledSnapshot, just before OpenClipboard.
+          nativeSeq += 5;
+          setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'User copy in restore window' })], 'User copy in restore window');
+        }
+      },
+    });
+    await pasteHelper.warmUp();
+
+    expect(await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true })).toEqual({ kind: 'pasted' });
+    await Bun.sleep(900);
+    expect(clipboardText).toBe('User copy in restore window');
+    expect(clipboardWriteText).not.toHaveBeenCalled();
+    expect(clipboardClear).not.toHaveBeenCalled();
+    const restoreReq = paste.requests.filter(r => r.type === 'write-clipboard')[1];
+    expect(restoreReq).toMatchObject({ text: expectedRestoreText, expectedSequence: 82 });
+  });
+
+  test('copyToClipboard window: uses native write when helper is ready and detects identical-text copy right after CloseClipboard', async () => {
+    const paste = makeAtomicHelper({
+      afterWrite: () => {
+        nativeSeq += 5;
+        setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'Synthetic copy' })], 'Synthetic copy');
+      },
+    });
+    await pasteHelper.warmUp();
+
+    expect(await copyToClipboard('Synthetic copy')).toEqual({ kind: 'failed' });
+    expect(clipboardWriteText).not.toHaveBeenCalled();
+    expect(paste.requests.map(r => r.type)).toEqual(['ready', 'write-clipboard', 'sequence']);
+  });
+
+  test('copyToClipboard reports honest failure when native clipboard stays locked and falls back to Electron when helper is off', async () => {
+    makeAtomicHelper({ forceBusy: true });
+    await pasteHelper.warmUp();
+
+    expect(await copyToClipboard('Locked copy')).toEqual({ kind: 'failed' });
+    expect(clipboardWriteText).not.toHaveBeenCalled();
+    expect(clipboardText).toBe('Baseline');
+
+    // When auto-paste is disabled (e.g. copy_only), copyToClipboard still works via Electron.
+    suspendClipboardPaste();
+    expect(await copyToClipboard('Fallback copy')).toEqual({ kind: 'copied' });
+    expect(clipboardWriteText).toHaveBeenCalledWith('Fallback copy');
+    expect(clipboardText).toBe('Fallback copy');
   });
 });

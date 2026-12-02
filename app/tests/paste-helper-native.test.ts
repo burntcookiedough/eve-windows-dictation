@@ -23,7 +23,23 @@ const NATIVE_STATE = `
   public static bool TargetReadable = true;
   public static bool OwnReadable = true;
   public static int TargetIntegrity = 0x2000;
-  public static int OwnIntegrity = 0x2000;`;
+  public static int OwnIntegrity = 0x2000;
+  public static IntPtr ClipboardOwnerWindow = new IntPtr(9999);
+  public static bool ClipboardOpen = false;
+  public static int OpenAttempts = 0;
+  public static int OpenFailCount = 0;
+  public static int SequenceBumpOnOpen = 0;
+  public static bool EmptyFail = false;
+  public static bool SetDataFail = false;
+  public static bool CloseFail = false;
+  public static int EmptyCalls = 0;
+  public static int SetDataCalls = 0;
+  public static int CloseCalls = 0;
+  public static int GlobalAllocCalls = 0;
+  public static int GlobalFreeCalls = 0;
+  public static int GlobalTakenCalls = 0;
+  public static string ClipboardText = "initial";
+  public static bool ClipboardHasText = true;`;
 
 // Win32 imports replaced by the state above. GetTokenInformation writes a
 // TOKEN_MANDATORY_LABEL whose SID (S-1-16-RID) follows it in the same buffer.
@@ -48,6 +64,39 @@ const NATIVE_API: Record<string, string> = {
     Marshal.WriteInt32(info, 24, token.ToInt64() == TargetProcess ? TargetIntegrity : OwnIntegrity);
     return true;`,
   CloseHandle: 'return true;',
+  CreateWindowEx: 'return ClipboardOwnerWindow;',
+  OpenClipboard: `if (hWndNewOwner == IntPtr.Zero) return false;
+    OpenAttempts++;
+    if (OpenAttempts <= OpenFailCount) return false;
+    ClipboardOpen = true;
+    if (SequenceBumpOnOpen != 0) { SequenceNow += (uint)SequenceBumpOnOpen; SequenceBumpOnOpen = 0; }
+    return true;`,
+  CloseClipboard: `if (!ClipboardOpen) return false;
+    CloseCalls++;
+    ClipboardOpen = false;
+    if (CloseFail) return false;
+    if (ClipboardHasText) SequenceNow += 3;
+    return true;`,
+  EmptyClipboard: `if (!ClipboardOpen) return false;
+    EmptyCalls++;
+    if (EmptyFail) return false;
+    SequenceNow++;
+    ClipboardText = "";
+    ClipboardHasText = false;
+    return true;`,
+  SetClipboardData: `if (!ClipboardOpen || uFormat != CF_UNICODETEXT || hMem == IntPtr.Zero) return IntPtr.Zero;
+    SetDataCalls++;
+    if (SetDataFail) return IntPtr.Zero;
+    ClipboardText = Marshal.PtrToStringUni(hMem);
+    ClipboardHasText = true;
+    Marshal.FreeHGlobal(hMem);
+    GlobalTakenCalls++;
+    SequenceNow++;
+    return hMem;`,
+  GlobalAlloc: 'GlobalAllocCalls++; return Marshal.AllocHGlobal((int)dwBytes.ToUInt64());',
+  GlobalLock: 'return hMem;',
+  GlobalUnlock: 'return true;',
+  GlobalFree: 'GlobalFreeCalls++; Marshal.FreeHGlobal(hMem); return IntPtr.Zero;',
 };
 
 const TEST_RUNNER_CS = `
@@ -79,6 +128,32 @@ public static class NativePasteTestRunner {
       Console.WriteLine(NativePaste.CountFormats().ToString(CultureInfo.InvariantCulture));
       return 0;
     }
+    if (op == "write-clipboard") {
+      object rawText;
+      string text = spec.TryGetValue("text", out rawText) && rawText != null ? Convert.ToString(rawText, CultureInfo.InvariantCulture) : null;
+      object rawExpected;
+      bool hasExpected = spec.TryGetValue("expectedSequence", out rawExpected) && rawExpected != null;
+      uint expected = hasExpected ? Convert.ToUInt32(rawExpected, CultureInfo.InvariantCulture) : 0U;
+      object rawDeadline;
+      long deadline = spec.TryGetValue("deadline", out rawDeadline) && rawDeadline != null ? Convert.ToInt64(rawDeadline, CultureInfo.InvariantCulture) : 0L;
+      ClipboardWriteResult res = NativePaste.WriteClipboardText(text, hasExpected, expected, deadline);
+      Dictionary<string, object> output = new Dictionary<string, object>();
+      output["status"] = res.Status;
+      output["sequence"] = res.Sequence;
+      output["error"] = res.Error;
+      output["clipboardText"] = NativePaste.ClipboardText;
+      output["clipboardHasText"] = NativePaste.ClipboardHasText;
+      output["clipboardOpen"] = NativePaste.ClipboardOpen;
+      output["openAttempts"] = NativePaste.OpenAttempts;
+      output["emptyCalls"] = NativePaste.EmptyCalls;
+      output["setDataCalls"] = NativePaste.SetDataCalls;
+      output["closeCalls"] = NativePaste.CloseCalls;
+      output["globalAllocCalls"] = NativePaste.GlobalAllocCalls;
+      output["globalFreeCalls"] = NativePaste.GlobalFreeCalls;
+      output["globalTakenCalls"] = NativePaste.GlobalTakenCalls;
+      Console.WriteLine(serializer.Serialize(output));
+      return 0;
+    }
     if (op == "meta") {
       Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0} {1} {2} {3} {4} {5} {6} {7}",
         Marshal.SizeOf(typeof(NativePaste.INPUT)),
@@ -108,6 +183,13 @@ public static class NativePasteTestRunner {
     if (spec.TryGetValue("ownReadable", out v)) NativePaste.OwnReadable = Convert.ToBoolean(v);
     if (spec.TryGetValue("targetIntegrity", out v)) NativePaste.TargetIntegrity = Convert.ToInt32(v, CultureInfo.InvariantCulture);
     if (spec.TryGetValue("ownIntegrity", out v)) NativePaste.OwnIntegrity = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("clipboardOwnerWindow", out v)) NativePaste.ClipboardOwnerWindow = new IntPtr(Convert.ToInt64(v, CultureInfo.InvariantCulture));
+    if (spec.TryGetValue("openFailCount", out v)) NativePaste.OpenFailCount = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("sequenceBumpOnOpen", out v)) NativePaste.SequenceBumpOnOpen = Convert.ToInt32(v, CultureInfo.InvariantCulture);
+    if (spec.TryGetValue("emptyFail", out v)) NativePaste.EmptyFail = Convert.ToBoolean(v);
+    if (spec.TryGetValue("setDataFail", out v)) NativePaste.SetDataFail = Convert.ToBoolean(v);
+    if (spec.TryGetValue("closeFail", out v)) NativePaste.CloseFail = Convert.ToBoolean(v);
+    if (spec.TryGetValue("clipboardText", out v)) NativePaste.ClipboardText = Convert.ToString(v, CultureInfo.InvariantCulture);
   }
 }
 `;
@@ -153,6 +235,15 @@ function runNativeProbe(spec: Record<string, unknown>): string[] {
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   return result.stdout.toString().trim().split(/\s+/);
+}
+
+function runNativeJsonProbe(spec: Record<string, unknown>): Record<string, unknown> {
+  const result = Bun.spawnSync([probeExe], {
+    stdin: Buffer.from(JSON.stringify(spec)),
+    windowsHide: true,
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return JSON.parse(result.stdout.toString().trim()) as Record<string, unknown>;
 }
 
 beforeAll(() => {
@@ -551,4 +642,148 @@ test.skipIf(process.platform !== 'win32')('the persistent helper reports a faile
   expect(result.stdout.toString().trim().split(/\r?\n/).map(line => JSON.parse(line))).toEqual([
     { id: 2, type: 'formats', formats: -1 },
   ]);
+});
+
+test.skipIf(process.platform !== 'win32')('native compare-and-write writes UTF-16 text and returns the post-CloseClipboard sequence when sequence matches', () => {
+  const sample = 'Hello\r\nCafé 🎉';
+  const result = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 77, expectedSequence: 77, text: sample,
+  });
+  // EmptyClipboard (+1), SetClipboardData (+1), CloseClipboard synthesized formats (+3) = 82.
+  expect(result).toMatchObject({
+    status: 'written',
+    sequence: 82,
+    clipboardText: sample,
+    clipboardHasText: true,
+    clipboardOpen: false,
+    openAttempts: 1,
+    emptyCalls: 1,
+    setDataCalls: 1,
+    closeCalls: 1,
+    globalAllocCalls: 1,
+    globalFreeCalls: 0,
+    globalTakenCalls: 1,
+  });
+});
+
+test.skipIf(process.platform !== 'win32')('native compare-and-write treats baseline sequence 0 as a match only while sequence is 0', () => {
+  const matched = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 0, expectedSequence: 0, text: 'First write',
+  });
+  expect(matched).toMatchObject({
+    status: 'written', sequence: 5, clipboardText: 'First write', emptyCalls: 1, setDataCalls: 1,
+  });
+
+  const changed = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 1, expectedSequence: 0, text: 'Late write', clipboardText: 'User copy',
+  });
+  expect(changed).toMatchObject({
+    status: 'changed', clipboardText: 'User copy', emptyCalls: 0, setDataCalls: 0,
+  });
+});
+
+test.skipIf(process.platform !== 'win32')('native compare-and-write refuses without writing when sequence changes before or during OpenClipboard', () => {
+  const beforeOpen = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 78, expectedSequence: 77, text: 'Dictation', clipboardText: 'User copy',
+  });
+  expect(beforeOpen).toMatchObject({
+    status: 'changed', clipboardText: 'User copy', clipboardOpen: false, emptyCalls: 0, setDataCalls: 0, globalAllocCalls: 0,
+  });
+
+  // Sequence still matched before OpenClipboard, then another copy landed before the lock was acquired.
+  const underLock = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 77, expectedSequence: 77, sequenceBumpOnOpen: 1,
+    text: 'Dictation', clipboardText: 'User copy under lock',
+  });
+  expect(underLock).toMatchObject({
+    status: 'changed',
+    clipboardText: 'User copy under lock',
+    clipboardOpen: false,
+    openAttempts: 1,
+    closeCalls: 1,
+    emptyCalls: 0,
+    setDataCalls: 0,
+    globalAllocCalls: 0,
+  });
+});
+
+test.skipIf(process.platform !== 'win32')('native compare-and-write retries a locked clipboard briefly and reports busy when it stays locked', () => {
+  const transient = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 77, expectedSequence: 77, openFailCount: 2, text: 'After lock',
+  });
+  expect(transient).toMatchObject({
+    status: 'written', sequence: 82, clipboardText: 'After lock', openAttempts: 3, emptyCalls: 1, setDataCalls: 1,
+  });
+
+  const stayedLocked = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 77, expectedSequence: 77, openFailCount: 10,
+    text: 'Blocked', clipboardText: 'Untouched',
+  });
+  expect(stayedLocked).toMatchObject({
+    status: 'busy',
+    clipboardText: 'Untouched',
+    clipboardOpen: false,
+    openAttempts: 6,
+    emptyCalls: 0,
+    setDataCalls: 0,
+    globalAllocCalls: 0,
+  });
+});
+
+test.skipIf(process.platform !== 'win32')('native compare-and-write distinguishes empty-clipboard clear (null) from empty string ("")', () => {
+  const cleared = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 77, expectedSequence: 77, text: null,
+  });
+  expect(cleared).toMatchObject({
+    status: 'written', sequence: 78, clipboardHasText: false, emptyCalls: 1, setDataCalls: 0, globalAllocCalls: 0,
+  });
+
+  const emptyString = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 77, expectedSequence: 77, text: '',
+  });
+  expect(emptyString).toMatchObject({
+    status: 'written', sequence: 82, clipboardText: '', clipboardHasText: true, emptyCalls: 1, setDataCalls: 1, globalTakenCalls: 1,
+  });
+});
+
+test.skipIf(process.platform !== 'win32')('native compare-and-write frees its HGLOBAL and closes the clipboard when SetClipboardData fails', () => {
+  const failed = runNativeJsonProbe({
+    op: 'write-clipboard', sequenceNow: 77, expectedSequence: 77, setDataFail: true, text: 'Will fail',
+  });
+  expect(failed).toMatchObject({
+    status: 'failed',
+    clipboardOpen: false,
+    closeCalls: 1,
+    globalAllocCalls: 1,
+    globalFreeCalls: 1,
+    globalTakenCalls: 0,
+  });
+});
+
+test.skipIf(process.platform !== 'win32')('the persistent helper handles write-clipboard written, changed, busy, and failed replies over JSON', () => {
+  const exe = compileStubExe({});
+  const requests = [
+    { id: 1, type: 'write-clipboard', text: 'First', expectedSequence: 77 },
+    { id: 2, type: 'write-clipboard', text: 'Stale', expectedSequence: 77 },
+    { id: 3, type: 'write-clipboard', text: null, expectedSequence: 82 },
+    { id: 4, type: 'write-clipboard', text: 'Unconditional' },
+  ];
+  const result = Bun.spawnSync([exe, 'paste'], {
+    stdin: Buffer.from(requests.map(r => JSON.stringify(r) + '\n').join('')), windowsHide: true,
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().trim().split(/\r?\n/).map(line => JSON.parse(line))).toEqual([
+    { id: 1, type: 'written', sequence: 82 },
+    { id: 2, type: 'changed' },
+    { id: 3, type: 'written', sequence: 83 },
+    { id: 4, type: 'written', sequence: 88 },
+  ]);
+
+  const busyExe = compileStubExe({}, source =>
+    source.replace('public static int OpenFailCount = 0;', 'public static int OpenFailCount = 10;'));
+  const busyResult = Bun.spawnSync([busyExe, 'paste'], {
+    stdin: Buffer.from('{"id":5,"type":"write-clipboard","text":"Locked","expectedSequence":77}\n'), windowsHide: true,
+  });
+  expect(busyResult.exitCode, busyResult.stderr.toString()).toBe(0);
+  expect(JSON.parse(busyResult.stdout.toString().trim())).toEqual({ id: 5, type: 'busy' });
 });

@@ -23,6 +23,38 @@ public static class PasteAbortCode {
   public const int TargetUnverified = 25;
 }
 
+public sealed class ClipboardWriteResult {
+  public string Status;
+  public uint Sequence;
+  public string Error;
+
+  public static ClipboardWriteResult Written(uint sequence) {
+    ClipboardWriteResult result = new ClipboardWriteResult();
+    result.Status = "written";
+    result.Sequence = sequence;
+    return result;
+  }
+
+  public static ClipboardWriteResult Changed() {
+    ClipboardWriteResult result = new ClipboardWriteResult();
+    result.Status = "changed";
+    return result;
+  }
+
+  public static ClipboardWriteResult Busy() {
+    ClipboardWriteResult result = new ClipboardWriteResult();
+    result.Status = "busy";
+    return result;
+  }
+
+  public static ClipboardWriteResult Failed(string error) {
+    ClipboardWriteResult result = new ClipboardWriteResult();
+    result.Status = "failed";
+    result.Error = error;
+    return result;
+  }
+}
+
 public class NativePaste {
   [StructLayout(LayoutKind.Sequential)]
   public struct INPUT {
@@ -91,12 +123,36 @@ public class NativePaste {
   public static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returnLength);
   [DllImport("kernel32.dll")]
   public static extern bool CloseHandle(IntPtr handle);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  public static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern bool CloseClipboard();
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern bool EmptyClipboard();
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern IntPtr GlobalLock(IntPtr hMem);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern bool GlobalUnlock(IntPtr hMem);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern IntPtr GlobalFree(IntPtr hMem);
 
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
   public const ushort VK_CONTROL = 0x11;
   public const ushort VK_V = 0x56;
   public const int SW_RESTORE = 9;
+  public const uint CF_UNICODETEXT = 13;
+  public const uint GMEM_MOVEABLE = 0x0002;
+  public const int ClipboardOpenMaxAttempts = 6;
+  public const int ClipboardOpenRetryDelayMs = 25;
+  private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+  private static IntPtr clipboardWindow = IntPtr.Zero;
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
   private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -153,6 +209,95 @@ public class NativePaste {
     SetLastError(0);
     int count = CountClipboardFormats();
     return count == 0 && LastWin32Error() != 0 ? -1 : count;
+  }
+
+  private static IntPtr EnsureClipboardWindow() {
+    if (clipboardWindow == IntPtr.Zero) {
+      clipboardWindow = CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    }
+    return clipboardWindow;
+  }
+
+  private static IntPtr AllocateUnicodeGlobal(string text) {
+    char[] chars = text.ToCharArray();
+    UIntPtr byteCount = new UIntPtr(checked((ulong)(chars.Length + 1) * 2UL));
+    IntPtr hGlobal = GlobalAlloc(GMEM_MOVEABLE, byteCount);
+    if (hGlobal == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr ptr = GlobalLock(hGlobal);
+    if (ptr == IntPtr.Zero) {
+      GlobalFree(hGlobal);
+      return IntPtr.Zero;
+    }
+    try {
+      if (chars.Length > 0) Marshal.Copy(chars, 0, ptr, chars.Length);
+      Marshal.WriteInt16(ptr, chars.Length * 2, 0);
+    } finally {
+      GlobalUnlock(hGlobal);
+    }
+    return hGlobal;
+  }
+
+  // Atomically checks the expected clipboard sequence while holding OpenClipboard,
+  // then replaces the clipboard with CF_UNICODETEXT (or clears it when text is null).
+  // Returns the post-CloseClipboard sequence so Windows synthesized formats are included.
+  public static ClipboardWriteResult WriteClipboardText(string text, bool hasExpectedSequence, uint expectedSequence, long deadlineUnixMs) {
+    IntPtr owner = EnsureClipboardWindow();
+    if (owner == IntPtr.Zero) {
+      return ClipboardWriteResult.Failed("Could not create clipboard owner window.");
+    }
+    bool opened = false;
+    IntPtr hGlobal = IntPtr.Zero;
+    try {
+      for (int attempt = 0; attempt < ClipboardOpenMaxAttempts; attempt++) {
+        if (hasExpectedSequence && GetClipboardSequenceNumber() != expectedSequence) {
+          return ClipboardWriteResult.Changed();
+        }
+        if (deadlineUnixMs > 0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= deadlineUnixMs) {
+          return ClipboardWriteResult.Busy();
+        }
+        if (OpenClipboard(owner)) {
+          opened = true;
+          break;
+        }
+        if (attempt + 1 >= ClipboardOpenMaxAttempts) {
+          return ClipboardWriteResult.Busy();
+        }
+        if (deadlineUnixMs > 0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + ClipboardOpenRetryDelayMs >= deadlineUnixMs) {
+          return ClipboardWriteResult.Busy();
+        }
+        Thread.Sleep(ClipboardOpenRetryDelayMs);
+      }
+      if (!opened) {
+        return ClipboardWriteResult.Busy();
+      }
+      if (hasExpectedSequence && GetClipboardSequenceNumber() != expectedSequence) {
+        return ClipboardWriteResult.Changed();
+      }
+      if (text != null) {
+        hGlobal = AllocateUnicodeGlobal(text);
+        if (hGlobal == IntPtr.Zero) {
+          return ClipboardWriteResult.Failed("Could not allocate clipboard buffer.");
+        }
+      }
+      if (!EmptyClipboard()) {
+        return ClipboardWriteResult.Failed("EmptyClipboard failed.");
+      }
+      if (text != null) {
+        if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero) {
+          return ClipboardWriteResult.Failed("SetClipboardData failed.");
+        }
+        // Ownership transferred to the OS once SetClipboardData succeeds.
+        hGlobal = IntPtr.Zero;
+      }
+      opened = false;
+      if (!CloseClipboard()) {
+        return ClipboardWriteResult.Failed("CloseClipboard failed.");
+      }
+      return ClipboardWriteResult.Written(GetClipboardSequenceNumber());
+    } finally {
+      if (hGlobal != IntPtr.Zero) GlobalFree(hGlobal);
+      if (opened) CloseClipboard();
+    }
   }
 
   // Bring the keydown window back only soon after the final, and only while
@@ -491,6 +636,7 @@ public static class PasteHelperProgram {
 
   private static int RunPasteLoop() {
     JavaScriptSerializer serializer = new JavaScriptSerializer();
+    serializer.MaxJsonLength = int.MaxValue;
     // Run the sequence reply path once before Ready so the first request is warm.
     try {
       Dictionary<string, object> warm = serializer.DeserializeObject("{\"id\":0,\"type\":\"sequence\"}") as Dictionary<string, object>;
@@ -526,6 +672,25 @@ public static class PasteHelperProgram {
         case "formats":
           reply["formats"] = NativePaste.CountFormats();
           break;
+        case "write-clipboard": {
+          string text = null;
+          object rawText;
+          if (request.TryGetValue("text", out rawText) && rawText != null) {
+            if (!(rawText is string)) throw new ArgumentException("Invalid clipboard text.");
+            text = (string)rawText;
+          }
+          uint expectedSequence;
+          bool hasExpectedSequence = TryGetUInt32(request, "expectedSequence", out expectedSequence);
+          long deadlineUnixMs = GetLong(request, "deadlineUnixMs");
+          ClipboardWriteResult written = NativePaste.WriteClipboardText(text, hasExpectedSequence, expectedSequence, deadlineUnixMs);
+          reply["type"] = written.Status;
+          if (written.Status == "written") {
+            reply["sequence"] = written.Sequence;
+          } else if (written.Status == "failed") {
+            reply["error"] = written.Error ?? "Clipboard write failed.";
+          }
+          break;
+        }
         case "paste": {
           long target = GetLong(request, "targetWindowHandle");
           if (target <= 0) throw new ArgumentException("Invalid paste target window handle.");
@@ -645,5 +810,15 @@ public static class PasteHelperProgram {
   private static uint GetUInt32(Dictionary<string, object> dict, string key) {
     object value;
     return dict.TryGetValue(key, out value) && value != null ? Convert.ToUInt32(value, CultureInfo.InvariantCulture) : 0U;
+  }
+
+  private static bool TryGetUInt32(Dictionary<string, object> dict, string key, out uint result) {
+    object value;
+    if (dict.TryGetValue(key, out value) && value != null) {
+      result = Convert.ToUInt32(value, CultureInfo.InvariantCulture);
+      return true;
+    }
+    result = 0U;
+    return false;
   }
 }

@@ -43,6 +43,8 @@ const FOREGROUND_TIMEOUT_MS = 1500;
 // Warm reads take about 1.3 ms and cold ones 14 ms at p99 under full CPU load.
 // Oversubscribed CPUs delayed single replies by up to 1.5 s.
 const SEQUENCE_TIMEOUT_MS = 1500;
+// Covers bounded native OpenClipboard retries (~125 ms) plus CPU load headroom.
+const CLIPBOARD_WRITE_TIMEOUT_MS = 1500;
 // A read-only request still unanswered this long after it expired means a hung helper.
 const STALE_REPLY_LIMIT_MS = 5000;
 // Leave time for the capture RPC inside the native tracker's 2-second keydown window.
@@ -58,11 +60,20 @@ const MAX_REPLY_LENGTH = 4096;
 const MAX_STDERR_LENGTH = 4096;
 const log = createLogger('PasteHelper');
 
-type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'paste' | 'commit' | 'discard';
+type RequestType = 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'write-clipboard' | 'paste' | 'commit' | 'discard';
 // Requests that only read state. A late reply to one changes nothing.
 const readOnlyRequests: readonly string[] = ['foreground', 'current', 'sequence', 'formats'];
 type HelperChannel = 'paste' | 'snapshot';
 type NativePasteAbortCode = typeof PasteAbortCode[keyof typeof PasteAbortCode];
+
+type NativeClipboardWriteReply =
+  | { kind: 'written'; sequence: number }
+  | { kind: 'changed' }
+  | { kind: 'busy' };
+
+export type NativeClipboardWriteOutcome =
+  | NativeClipboardWriteReply
+  | { kind: 'unavailable' };
 
 export type AuthorizePaste = (dispatch: (onHandoff?: () => void) => void | Promise<void>) => Promise<void>;
 export type ForegroundSnapshot = { handle: number } | { reason: ForegroundSnapshotFailure };
@@ -85,6 +96,8 @@ class ForegroundRejectedError extends Error {
   }
 }
 
+type RequestResult = number | null | NativeClipboardWriteReply;
+
 interface PendingRequest {
   type: Exclude<RequestType, 'discard'> | 'authorizing';
   timeout: ReturnType<typeof setTimeout>;
@@ -93,7 +106,7 @@ interface PendingRequest {
   abandoned?: boolean;
   perfTraceId?: string;
   authorize?: AuthorizePaste;
-  resolve: (handle: number | null) => void;
+  resolve: (value: RequestResult) => void;
   reject: (error: Error) => void;
 }
 
@@ -126,6 +139,8 @@ interface PasteRequest {
   activationDeadlineUnixMs?: number;
   stopForegroundHandle?: number;
   keydownTick?: number;
+  text?: string | null;
+  expectedSequence?: number;
   perfTraceId?: string;
   authorize?: AuthorizePaste;
 }
@@ -375,6 +390,30 @@ export class PersistentPasteHelper {
     return this.request('paste', 'formats', timeoutMs);
   }
 
+  /**
+   * Writes CF_UNICODETEXT (or clears the clipboard when text is null) inside
+   * the native helper under OpenClipboard. When expectedSequence is provided,
+   * verifies GetClipboardSequenceNumber() under the lock and returns 'changed'
+   * without writing if another copy landed first.
+   */
+  async writeClipboardText(
+    text: string | null,
+    expectedSequence?: number,
+    answerByUnixMs = Infinity,
+  ): Promise<NativeClipboardWriteOutcome> {
+    if (!this.connections.paste?.ready) return { kind: 'unavailable' };
+    if (expectedSequence !== undefined && !isClipboardBaseline(expectedSequence)) {
+      throw new Error('Invalid expected clipboard sequence');
+    }
+    const timeoutMs = Math.min(CLIPBOARD_WRITE_TIMEOUT_MS, answerByUnixMs - Date.now());
+    if (!(timeoutMs > 0)) return { kind: 'unavailable' };
+    return this.request('paste', 'write-clipboard', timeoutMs, {
+      text,
+      expectedSequence,
+      deadlineUnixMs: Date.now() + timeoutMs,
+    });
+  }
+
   async paste(
     targetWindowHandle: number,
     clipboardSequence: number,
@@ -416,10 +455,22 @@ export class PersistentPasteHelper {
 
   private request(
     channel: HelperChannel,
+    type: 'write-clipboard',
+    timeoutMs: number,
+    fields?: PasteRequest
+  ): Promise<NativeClipboardWriteReply>;
+  private request(
+    channel: HelperChannel,
     type: 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'paste',
     timeoutMs: number,
     fields?: PasteRequest
-  ): Promise<number | null> {
+  ): Promise<number | null>;
+  private request(
+    channel: HelperChannel,
+    type: 'ready' | 'foreground' | 'current' | 'sequence' | 'formats' | 'write-clipboard' | 'paste',
+    timeoutMs: number,
+    fields?: PasteRequest
+  ): Promise<RequestResult> {
     if (this.stopped) {
       return Promise.reject(new PasteHelperUnavailableError('Paste helper shut down', false));
     }
@@ -438,12 +489,13 @@ export class PersistentPasteHelper {
       const timeout = setTimeout(() => this.expireAfterDrain(connection, id), timeoutMs);
       const {
         perfTraceId, authorize, targetWindowHandle, clipboardSequence, deadlineUnixMs, keydownTick,
-        activationDeadlineUnixMs, stopForegroundHandle,
+        activationDeadlineUnixMs, stopForegroundHandle, text, expectedSequence,
       } = fields ?? {};
       connection.requests.set(id, { type, timeout, expiresAt, perfTraceId, authorize, resolve, reject });
       if (perfTraceId) perfTraceManager.mark(perfTraceId, 'pasteHelperRequestSentAt');
       this.send(connection, {
         id, type, targetWindowHandle, clipboardSequence, keydownTick, activationDeadlineUnixMs, stopForegroundHandle,
+        text, expectedSequence,
         deadlineUnixMs: type === 'foreground' ? Date.now() + timeoutMs : deadlineUnixMs,
       });
     });
@@ -531,6 +583,7 @@ export class PersistentPasteHelper {
     request: {
       id: number; type: RequestType; targetWindowHandle?: number; clipboardSequence?: number;
       deadlineUnixMs?: number; keydownTick?: number; activationDeadlineUnixMs?: number; stopForegroundHandle?: number;
+      text?: string | null; expectedSequence?: number;
     }
   ): void {
     try {
@@ -576,7 +629,7 @@ export class PersistentPasteHelper {
       return true;
     }
 
-    let result: number | null = null;
+    let result: RequestResult = null;
     let failure: Error | null = null;
     switch (pending.type) {
       case 'ready':
@@ -610,6 +663,20 @@ export class PersistentPasteHelper {
         // The helper reports -1 when Windows could not count the formats.
         if (type !== 'formats' || typeof formats !== 'number' || !Number.isSafeInteger(formats) || formats < -1) return false;
         result = formats < 0 ? null : formats;
+        break;
+      case 'write-clipboard':
+        if (type === 'written') {
+          if (!isClipboardBaseline(sequence)) return false;
+          result = { kind: 'written', sequence };
+        } else if (type === 'changed') {
+          result = { kind: 'changed' };
+        } else if (type === 'busy') {
+          result = { kind: 'busy' };
+        } else if (type === 'failed' && typeof error === 'string') {
+          failure = new Error(error);
+        } else {
+          return false;
+        }
         break;
       case 'commit':
         if (type === 'failed' && typeof error === 'string') failure = new Error(error);
@@ -665,7 +732,8 @@ export class PersistentPasteHelper {
     connection.child.kill();
     for (const pending of connection.requests.values()) {
       clearTimeout(pending.timeout);
-      pending.reject(new PasteHelperUnavailableError(reason, !this.stopped && pending.type !== 'commit', timedOut));
+      pending.reject(new PasteHelperUnavailableError(
+        reason, !this.stopped && pending.type !== 'commit' && pending.type !== 'write-clipboard', timedOut));
     }
     connection.requests.clear();
     if (this.autoPaste && !this.stopped) {
