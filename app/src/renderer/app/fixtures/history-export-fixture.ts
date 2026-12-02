@@ -1,7 +1,7 @@
 import '../app.css';
 import { mount } from 'svelte';
 import { toastState } from '$lib/toast.svelte';
-import type { HistoryEntryWithGroup, HistoryExportRequest, HistoryFilters } from '$shared/types';
+import { DEFAULT_SETTINGS, type HistoryEntryWithGroup, type HistoryExportRequest, type HistoryFilters } from '$shared/types';
 import HistoryView from '../views/HistoryView.svelte';
 
 let entries: HistoryEntryWithGroup[] = [
@@ -120,6 +120,17 @@ Object.assign(window, {
       }
     },
     onNewHistoryEntry: () => () => {},
+    getSettings: async () => structuredClone(DEFAULT_SETTINGS),
+    getHistoryRetentionStatus: async () => ({
+      retention: 'forever',
+      lastAutoCutoff: null,
+      lastAutoRunAt: null,
+      catchingUp: false,
+      paused: false,
+    }),
+    onSettingsChanged: () => () => {},
+    onHistoryRetentionStatus: () => () => {},
+    onHistoryRetentionPruned: () => () => {},
   },
 });
 

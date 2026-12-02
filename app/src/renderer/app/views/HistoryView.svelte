@@ -509,32 +509,32 @@
   onMount(() => {
     void loadEntries(true);
     const refreshRetentionStatus = () => {
-      void window.murmurMain?.getHistoryRetentionStatus?.().then((status) => {
+      void window.murmurMain.getHistoryRetentionStatus().then((status) => {
         if (status) {
           historyRetention = status.retention;
           retentionStatus = status;
         }
       }).catch(() => {});
     };
-    void window.murmurMain?.getSettings?.().then((loaded) => {
+    void window.murmurMain.getSettings().then((loaded) => {
       if (loaded?.historyRetention) historyRetention = loaded.historyRetention;
       refreshRetentionStatus();
     }).catch(() => {});
-    const unsubscribeSettings = window.murmurMain?.onSettingsChanged?.((updated) => {
+    const unsubscribeSettings = window.murmurMain.onSettingsChanged((updated) => {
       if (updated?.historyRetention) historyRetention = updated.historyRetention;
-    }) ?? (() => {});
-    const unsubscribeRetentionStatus = window.murmurMain?.onHistoryRetentionStatus?.((status) => {
+    });
+    const unsubscribeRetentionStatus = window.murmurMain.onHistoryRetentionStatus((status) => {
       historyRetention = status.retention;
       retentionStatus = status;
-    }) ?? (() => {});
-    const unsubscribeRetentionPruned = window.murmurMain?.onHistoryRetentionPruned?.((result) => {
+    });
+    const unsubscribeRetentionPruned = window.murmurMain.onHistoryRetentionPruned((result) => {
       if (result.deletedCount > 0) {
         if (bulkDeleteConfirmOpen && !bulkDeleting) {
           closeBulkDeleteDialog();
         }
         void loadEntries(true);
       }
-    }) ?? (() => {});
+    });
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         flushExpiredDeferredHistoryDeletes();

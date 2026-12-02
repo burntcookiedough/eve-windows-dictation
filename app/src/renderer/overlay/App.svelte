@@ -106,7 +106,7 @@
 
   function reportPerf(observer: OverlayPerfObserver | null) {
     if (!observer) return;
-    try { window.murmur.reportPerfObservation?.(observer.snapshot()); } catch { /* diagnostic only */ }
+    try { window.murmur.reportPerfObservation(observer.snapshot()); } catch { /* diagnostic only */ }
   }
 
   async function startAudioCapture(deviceId?: string, sessionId?: number) {
