@@ -4,8 +4,8 @@ import { execFile } from 'child_process';
 import { createLogger } from '../lib/logger.js';
 import { isPerfTraceEnabled, perfTraceManager, type ForegroundSnapshotFailure, type PastePreDispatchReason } from './perf-trace.js';
 import {
-  isClipboardBaseline, isClipboardSequence, isPasteAbortCode, NativePasteAbortedError, NO_ACTIVATION, PasteAbortCode,
-  PasteHelperUnavailableError, pasteHelper, resolvePasteHelperPath,
+  isClipboardBaseline, isClipboardSequence, isPasteAbortCode, NativeClipboardWriteError, NativePasteAbortedError,
+  NO_ACTIVATION, PasteAbortCode, PasteHelperUnavailableError, pasteHelper, resolvePasteHelperPath,
 } from './paste-helper.js';
 import type { AuthorizePaste, PasteActivation } from './paste-helper.js';
 
@@ -120,8 +120,12 @@ export async function copyToClipboard(
       if (writeStart !== null && writtenAt !== null) {
         perfTraceManager.output(perfTraceId, 'clipboard', writtenAt - writeStart, writtenAt);
       }
-    } catch {
-      log.error('Failed to write or verify clipboard text');
+    } catch (error) {
+      if (error instanceof NativeClipboardWriteError && error.emptied) {
+        log.error('Clipboard write failed after clearing the clipboard; previous clipboard was cleared');
+      } else {
+        log.error('Failed to write or verify clipboard text');
+      }
       return { kind: 'failed' };
     }
     return { kind: 'copied' };
@@ -489,9 +493,11 @@ async function restorePasteSequence(sequence: PasteSequence): Promise<void> {
       if (activePasteSequence !== sequence) return;
       restoreStarted = true;
       await clipboard.write(prepared.items);
-    } catch {
+    } catch (error) {
       if ((signal.aborted || contentSignal?.aborted) && !restoreStarted) log.warn('Clipboard restore read timed out');
-      else log.error('Failed to restore clipboard');
+      else if (error instanceof NativeClipboardWriteError && error.emptied) {
+        log.error('Clipboard restore failed after clearing the clipboard; dictation remains in History');
+      } else log.error('Failed to restore clipboard');
     } finally {
       discardPasteSequence(sequence);
     }
@@ -701,7 +707,11 @@ export async function pasteText(text: string, options: PasteTextOptions): Promis
         return skip('foreground_changed', stillCopied, 'native_foreground_changed');
       }
       if (!dispatchAttempted) report(failureReason);
-      log.error('Could not complete clipboard paste');
+      if (error instanceof NativeClipboardWriteError && error.emptied) {
+        log.error('Clipboard write failed after clearing the clipboard; previous clipboard was cleared and dictation remains in History');
+      } else {
+        log.error('Could not complete clipboard paste');
+      }
       return { kind: 'failed', clipboardWrite, dispatch: dispatchAttempted ? 'uncertain' : 'not_attempted' };
     } finally {
       if (sequence && activePasteSequence === sequence) {

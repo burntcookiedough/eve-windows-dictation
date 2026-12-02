@@ -97,6 +97,13 @@ const NATIVE_API: Record<string, string> = {
   GlobalLock: 'return hMem;',
   GlobalUnlock: 'return true;',
   GlobalFree: 'GlobalFreeCalls++; Marshal.FreeHGlobal(hMem); return IntPtr.Zero;',
+  GetMessage: 'message = new MSG(); return 0;',
+  PeekMessage: 'message = new MSG(); return false;',
+  TranslateMessage: 'return false;',
+  DispatchMessage: 'return IntPtr.Zero;',
+  GetThreadDesktop: 'return IntPtr.Zero;',
+  SetThreadDesktop: 'return true;',
+  GetCurrentThreadId: 'return 1;',
 };
 
 const TEST_RUNNER_CS = `
@@ -141,6 +148,7 @@ public static class NativePasteTestRunner {
       output["status"] = res.Status;
       output["sequence"] = res.Sequence;
       output["error"] = res.Error;
+      output["emptied"] = res.Emptied;
       output["clipboardText"] = NativePaste.ClipboardText;
       output["clipboardHasText"] = NativePaste.ClipboardHasText;
       output["clipboardOpen"] = NativePaste.ClipboardOpen;
@@ -752,6 +760,7 @@ test.skipIf(process.platform !== 'win32')('native compare-and-write frees its HG
   });
   expect(failed).toMatchObject({
     status: 'failed',
+    emptied: true,
     clipboardOpen: false,
     closeCalls: 1,
     globalAllocCalls: 1,
@@ -786,4 +795,157 @@ test.skipIf(process.platform !== 'win32')('the persistent helper handles write-c
   });
   expect(busyResult.exitCode, busyResult.stderr.toString()).toBe(0);
   expect(JSON.parse(busyResult.stdout.toString().trim())).toEqual({ id: 5, type: 'busy' });
+
+  const setDataFailExe = compileStubExe({}, source =>
+    source.replace('public static bool SetDataFail = false;', 'public static bool SetDataFail = true;'));
+  const failResult = Bun.spawnSync([setDataFailExe, 'paste'], {
+    stdin: Buffer.from('{"id":6,"type":"write-clipboard","text":"Fail","expectedSequence":77}\n'), windowsHide: true,
+  });
+  expect(failResult.exitCode, failResult.stderr.toString()).toBe(0);
+  expect(JSON.parse(failResult.stdout.toString().trim())).toMatchObject({ id: 6, type: 'failed', emptied: true });
+});
+
+// Real Win32 probe in an isolated private window station (never touches WinSta0 / user clipboard).
+const ISOLATED_WINSTA_RUNNER_CS = `
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+public static class IsolatedClipboardProbeRunner {
+  private const uint MAXIMUM_ALLOWED = 0x02000000;
+  private const uint CF_UNICODETEXT = 13;
+  private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern IntPtr CreateWindowStation(string name, uint flags, uint desiredAccess, IntPtr security);
+  [DllImport("user32.dll", SetLastError=true)]
+  private static extern bool SetProcessWindowStation(IntPtr hWinSta);
+  [DllImport("user32.dll", SetLastError=true)]
+  private static extern bool CloseWindowStation(IntPtr hWinSta);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern IntPtr CreateDesktop(string name, string device, IntPtr devMode, uint flags, uint desiredAccess, IntPtr security);
+  [DllImport("user32.dll", SetLastError=true)]
+  private static extern bool SetThreadDesktop(IntPtr hDesktop);
+  [DllImport("user32.dll", SetLastError=true)]
+  private static extern bool CloseDesktop(IntPtr hDesktop);
+  [DllImport("user32.dll", SetLastError=true)]
+  private static extern IntPtr GetClipboardData(uint uFormat);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+  [DllImport("user32.dll", SetLastError=true)]
+  private static extern bool DestroyWindow(IntPtr hWnd);
+
+  private static string ReadIsolatedText(IntPtr owner) {
+    if (!NativePaste.OpenClipboard(owner)) return null;
+    try {
+      IntPtr h = GetClipboardData(CF_UNICODETEXT);
+      if (h == IntPtr.Zero) return null;
+      IntPtr ptr = NativePaste.GlobalLock(h);
+      if (ptr == IntPtr.Zero) return null;
+      try {
+        return Marshal.PtrToStringUni(ptr);
+      } finally {
+        NativePaste.GlobalUnlock(h);
+      }
+    } finally {
+      NativePaste.CloseClipboard();
+    }
+  }
+
+  public static int Main(string[] args) {
+    Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+    IntPtr winsta = CreateWindowStation(null, 0, MAXIMUM_ALLOWED, IntPtr.Zero);
+    if (winsta == IntPtr.Zero) { Console.Error.WriteLine("CreateWindowStation failed: " + Marshal.GetLastWin32Error()); return 2; }
+    IntPtr desktop = IntPtr.Zero;
+    try {
+      if (!SetProcessWindowStation(winsta)) { Console.Error.WriteLine("SetProcessWindowStation failed: " + Marshal.GetLastWin32Error()); return 3; }
+      desktop = CreateDesktop("eve_isolated_probe", null, IntPtr.Zero, 0, MAXIMUM_ALLOWED, IntPtr.Zero);
+      if (desktop == IntPtr.Zero) { Console.Error.WriteLine("CreateDesktop failed: " + Marshal.GetLastWin32Error()); return 4; }
+      if (!SetThreadDesktop(desktop)) { Console.Error.WriteLine("SetThreadDesktop failed: " + Marshal.GetLastWin32Error()); return 5; }
+
+      NativePaste.WarmClipboardWrite();
+      string sample = "Eve isolated probe \\u00e9 \\ud83c\\udf89";
+      ClipboardWriteResult first = NativePaste.WriteClipboardText(sample, false, 0, 0);
+      uint seqNow = NativePaste.GetClipboardSequenceNumber();
+
+      // Compare-and-write with a stale sequence must refuse without overwriting.
+      ClipboardWriteResult stale = NativePaste.WriteClipboardText("stale overwrite", true, first.Sequence - 1, 0);
+
+      // A second writer on another thread calls EmptyClipboard() which sends
+      // WM_DESTROYCLIPBOARD to our owner window; a pumping owner replies in ~0 ms.
+      string readBack = null;
+      long emptyMs = -1;
+      bool secondOk = false;
+      Exception threadError = null;
+      Thread writer = new Thread(delegate() {
+        try {
+          if (!SetThreadDesktop(desktop)) throw new InvalidOperationException("Second SetThreadDesktop failed");
+          IntPtr secondHwnd = CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+          if (secondHwnd == IntPtr.Zero) throw new InvalidOperationException("Second CreateWindowEx failed");
+          try {
+            readBack = ReadIsolatedText(secondHwnd);
+            if (!NativePaste.OpenClipboard(secondHwnd)) throw new InvalidOperationException("Second OpenClipboard failed");
+            try {
+              Stopwatch sw = Stopwatch.StartNew();
+              secondOk = NativePaste.EmptyClipboard();
+              sw.Stop();
+              emptyMs = sw.ElapsedMilliseconds;
+            } finally {
+              NativePaste.CloseClipboard();
+            }
+          } finally {
+            DestroyWindow(secondHwnd);
+          }
+        } catch (Exception ex) {
+          threadError = ex;
+        }
+      });
+      writer.Start();
+      writer.Join(10000);
+      if (threadError != null) { Console.Error.WriteLine(threadError.ToString()); return 6; }
+
+      JavaScriptSerializer serializer = new JavaScriptSerializer();
+      Dictionary<string, object> output = new Dictionary<string, object>();
+      output["firstStatus"] = first.Status;
+      output["firstSequence"] = first.Sequence;
+      output["seqNow"] = seqNow;
+      output["staleStatus"] = stale.Status;
+      output["readBack"] = readBack;
+      output["secondOk"] = secondOk;
+      output["emptyMs"] = emptyMs;
+      Console.WriteLine(serializer.Serialize(output));
+      return 0;
+    } finally {
+      if (desktop != IntPtr.Zero) CloseDesktop(desktop);
+      CloseWindowStation(winsta);
+    }
+  }
+}
+`;
+
+test.skipIf(process.platform !== 'win32')('real Win32 write in an isolated window station pumps WM_DESTROYCLIPBOARD so a second writer completes immediately', () => {
+  const runnerCsPath = join(tempDir, 'isolated-probe-runner.cs');
+  const isolatedExe = join(tempDir, 'isolated-probe.exe');
+  writeFileSync(runnerCsPath, ISOLATED_WINSTA_RUNNER_CS, 'utf8');
+  buildPasteHelper({
+    sourcePath: PASTE_HELPER_SOURCE,
+    extraSources: [runnerCsPath],
+    mainType: 'IsolatedClipboardProbeRunner',
+    outputPath: isolatedExe,
+    force: true,
+  });
+  const result = Bun.spawnSync([isolatedExe], { windowsHide: true });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const output = JSON.parse(result.stdout.toString().trim()) as Record<string, unknown>;
+  expect(output.firstStatus).toBe('written');
+  expect(output.firstSequence).toBe(output.seqNow);
+  expect(Number(output.firstSequence)).toBeGreaterThan(0);
+  expect(output.staleStatus).toBe('changed');
+  expect(output.readBack).toBe('Eve isolated probe \u00e9 \ud83c\udf89');
+  expect(output.secondOk).toBe(true);
+  // Without a pumping owner thread, EmptyClipboard stalls ~5000 ms on WM_DESTROYCLIPBOARD.
+  expect(Number(output.emptyMs)).toBeLessThan(500);
 });

@@ -3729,9 +3729,16 @@ describe('busy, empty and admin clipboards (#258, #263)', () => {
   });
 
   test('a copy made before native compare-and-write acquires the lock is never overwritten', async () => {
-    nativeWrite.mockImplementationOnce(async () => {
+    let currentSequence = 77;
+    sequenceRead.mockImplementation(async () => currentSequence);
+    nativeWrite.mockImplementationOnce(async (text: string | null, expectedSequence?: number) => {
+      currentSequence = 79;
       setSyntheticClipboard([new MockClipboardItem({ 'text/plain': 'User copy' })], 'User copy');
-      return { kind: 'changed' };
+      if (expectedSequence !== undefined && expectedSequence !== currentSequence) {
+        return { kind: 'changed' };
+      }
+      if (text !== null) await clipboardWriteText(text);
+      return { kind: 'written', sequence: 80 };
     });
 
     expect(await pasteText('Synthetic dictation', keep)).toEqual({ kind: 'skipped_unsafe', reason: 'clipboard_changed', copied: false });
@@ -4091,5 +4098,22 @@ describe('native compare-and-write closes sequence-check/write windows (#179)', 
     expect(await copyToClipboard('Fallback copy')).toEqual({ kind: 'copied' });
     expect(clipboardWriteText).toHaveBeenCalledWith('Fallback copy');
     expect(clipboardText).toBe('Fallback copy');
+  });
+
+  test('SetClipboardData failure after EmptyClipboard reports an honest uncertain write failure', async () => {
+    const paste = new FakePasteHelper((request, helper) => {
+      if (request.type === 'ready') helper.reply(request, 'ready');
+      else if (request.type === 'sequence') helper.reply(request, 'sequence', { sequence: nativeSeq });
+      else if (request.type === 'write-clipboard') {
+        setSyntheticClipboard([], '');
+        helper.reply(request, 'failed', { error: 'SetClipboardData failed after EmptyClipboard.', emptied: true });
+      }
+    });
+    children.push(paste, new FakePasteHelper());
+    await pasteHelper.warmUp();
+
+    const outcome = await pasteText('Synthetic dictation', { targetWindowHandle: 12345, restoreClipboard: true });
+    expect(outcome).toEqual({ kind: 'failed', clipboardWrite: 'uncertain', dispatch: 'not_attempted' });
+    expect(execFile).not.toHaveBeenCalled();
   });
 });

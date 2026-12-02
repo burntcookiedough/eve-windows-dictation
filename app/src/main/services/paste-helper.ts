@@ -180,6 +180,12 @@ export class PasteHelperUnavailableError extends Error {
   }
 }
 
+export class NativeClipboardWriteError extends Error {
+  constructor(message: string, readonly emptied: boolean) {
+    super(message);
+  }
+}
+
 export class PersistentPasteHelper {
   private readonly connections: Partial<Record<HelperChannel, HelperConnection>> = {};
   private nextId = 0;
@@ -601,7 +607,7 @@ export class PersistentPasteHelper {
       return false;
     }
     if (!response || typeof response !== 'object') return false;
-    const { id, type, handle, sequence, formats, code, error, reason } = response as Record<string, unknown>;
+    const { id, type, handle, sequence, formats, code, error, reason, emptied } = response as Record<string, unknown>;
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return false;
     const pending = connection.requests.get(id);
     if (!pending) return false;
@@ -673,7 +679,7 @@ export class PersistentPasteHelper {
         } else if (type === 'busy') {
           result = { kind: 'busy' };
         } else if (type === 'failed' && typeof error === 'string') {
-          failure = new Error(error);
+          failure = new NativeClipboardWriteError(error, emptied === true);
         } else {
           return false;
         }

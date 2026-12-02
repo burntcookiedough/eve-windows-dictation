@@ -27,6 +27,7 @@ public sealed class ClipboardWriteResult {
   public string Status;
   public uint Sequence;
   public string Error;
+  public bool Emptied;
 
   public static ClipboardWriteResult Written(uint sequence) {
     ClipboardWriteResult result = new ClipboardWriteResult();
@@ -47,10 +48,11 @@ public sealed class ClipboardWriteResult {
     return result;
   }
 
-  public static ClipboardWriteResult Failed(string error) {
+  public static ClipboardWriteResult Failed(string error, bool emptied = false) {
     ClipboardWriteResult result = new ClipboardWriteResult();
     result.Status = "failed";
     result.Error = error;
+    result.Emptied = emptied;
     return result;
   }
 }
@@ -93,6 +95,17 @@ public class NativePaste {
     public uint uMsg;
     public ushort wParamL;
     public ushort wParamH;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MSG {
+    public IntPtr hwnd;
+    public uint message;
+    public IntPtr wParam;
+    public IntPtr lParam;
+    public uint time;
+    public int x;
+    public int y;
   }
 
   [DllImport("user32.dll", SetLastError=true)]
@@ -141,6 +154,20 @@ public class NativePaste {
   public static extern bool GlobalUnlock(IntPtr hMem);
   [DllImport("kernel32.dll", SetLastError=true)]
   public static extern IntPtr GlobalFree(IntPtr hMem);
+  [DllImport("user32.dll")]
+  public static extern int GetMessage(out MSG message, IntPtr hwnd, uint filterMin, uint filterMax);
+  [DllImport("user32.dll")]
+  public static extern bool PeekMessage(out MSG message, IntPtr hwnd, uint filterMin, uint filterMax, uint remove);
+  [DllImport("user32.dll")]
+  public static extern bool TranslateMessage(ref MSG message);
+  [DllImport("user32.dll")]
+  public static extern IntPtr DispatchMessage(ref MSG message);
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern IntPtr GetThreadDesktop(uint threadId);
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern bool SetThreadDesktop(IntPtr desktop);
+  [DllImport("kernel32.dll")]
+  public static extern uint GetCurrentThreadId();
 
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -152,7 +179,9 @@ public class NativePaste {
   public const int ClipboardOpenMaxAttempts = 6;
   public const int ClipboardOpenRetryDelayMs = 25;
   private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+  private static readonly object ClipboardWindowGate = new object();
   private static IntPtr clipboardWindow = IntPtr.Zero;
+  private static bool clipboardWindowStarted = false;
   private const int FOREGROUND_WAIT_MS = 750;
   private const int FOREGROUND_POLL_MS = 25;
   private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -211,11 +240,50 @@ public class NativePaste {
     return count == 0 && LastWin32Error() != 0 ? -1 : count;
   }
 
-  private static IntPtr EnsureClipboardWindow() {
-    if (clipboardWindow == IntPtr.Zero) {
-      clipboardWindow = CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+  // The clipboard owner HWND must live on a thread that pumps messages:
+  // another app's EmptyClipboard() sends WM_DESTROYCLIPBOARD synchronously to
+  // the owner's thread and stalls ~5 s if that thread is blocked in ReadLine().
+  public static IntPtr EnsureClipboardWindow() {
+    lock (ClipboardWindowGate) {
+      if (clipboardWindow != IntPtr.Zero) return clipboardWindow;
+      if (clipboardWindowStarted) return IntPtr.Zero;
+      clipboardWindowStarted = true;
+      IntPtr callerDesktop = GetThreadDesktop(GetCurrentThreadId());
+      ManualResetEvent ready = new ManualResetEvent(false);
+      IntPtr created = IntPtr.Zero;
+      Thread thread = new Thread(delegate() {
+        if (callerDesktop != IntPtr.Zero) SetThreadDesktop(callerDesktop);
+        MSG message;
+        PeekMessage(out message, IntPtr.Zero, 0, 0, 0);
+        IntPtr window = CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        created = window;
+        ready.Set();
+        if (window == IntPtr.Zero) return;
+        while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) {
+          TranslateMessage(ref message);
+          DispatchMessage(ref message);
+        }
+      });
+      thread.IsBackground = true;
+      thread.Start();
+      if (ready.WaitOne(2000)) {
+        ready.Close();
+      } else {
+        clipboardWindowStarted = false;
+        return IntPtr.Zero;
+      }
+      clipboardWindow = created;
+      if (clipboardWindow == IntPtr.Zero) clipboardWindowStarted = false;
+      return clipboardWindow;
     }
-    return clipboardWindow;
+  }
+
+  // Starts the pumping clipboard owner window and JIT-warms the buffer path
+  // before Ready without opening or reading the clipboard.
+  public static void WarmClipboardWrite() {
+    EnsureClipboardWindow();
+    IntPtr hGlobal = AllocateUnicodeGlobal("");
+    if (hGlobal != IntPtr.Zero) GlobalFree(hGlobal);
   }
 
   private static IntPtr AllocateUnicodeGlobal(string text) {
@@ -284,7 +352,7 @@ public class NativePaste {
       }
       if (text != null) {
         if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero) {
-          return ClipboardWriteResult.Failed("SetClipboardData failed.");
+          return ClipboardWriteResult.Failed("SetClipboardData failed after EmptyClipboard.", true);
         }
         // Ownership transferred to the OS once SetClipboardData succeeds.
         hGlobal = IntPtr.Zero;
@@ -293,6 +361,10 @@ public class NativePaste {
       if (!CloseClipboard()) {
         return ClipboardWriteResult.Failed("CloseClipboard failed.");
       }
+      // Must read after CloseClipboard(): Windows synchronously synthesizes
+      // CF_TEXT/CF_OEMTEXT/CF_LOCALE inside CloseClipboard() (+3 bumps), so a
+      // pre-close sequence would mismatch every subsequent check. Reading here
+      // on the same call stack closes the 1-50 ms IPC/main-thread gap.
       return ClipboardWriteResult.Written(GetClipboardSequenceNumber());
     } finally {
       if (hGlobal != IntPtr.Zero) GlobalFree(hGlobal);
@@ -637,14 +709,19 @@ public static class PasteHelperProgram {
   private static int RunPasteLoop() {
     JavaScriptSerializer serializer = new JavaScriptSerializer();
     serializer.MaxJsonLength = int.MaxValue;
-    // Run the sequence reply path once before Ready so the first request is warm.
+    // Run the sequence reply path and clipboard owner/buffer warm-up before Ready
+    // so the first dictation write pays neither thread creation nor JIT cost.
     try {
-      Dictionary<string, object> warm = serializer.DeserializeObject("{\"id\":0,\"type\":\"sequence\"}") as Dictionary<string, object>;
+      NativePaste.WarmClipboardWrite();
+      Dictionary<string, object> warm = serializer.DeserializeObject("{\"id\":0,\"type\":\"sequence\",\"expectedSequence\":0}") as Dictionary<string, object>;
       if (warm != null) {
+        uint warmExpected;
+        TryGetUInt32(warm, "expectedSequence", out warmExpected);
+        ClipboardWriteResult warmResult = ClipboardWriteResult.Written(NativePaste.GetClipboardSequenceNumber());
         Dictionary<string, object> warmReply = new Dictionary<string, object>();
         warmReply["id"] = GetLong(warm, "id");
         warmReply["type"] = GetString(warm, "type");
-        warmReply["sequence"] = NativePaste.GetClipboardSequenceNumber();
+        warmReply["sequence"] = warmResult.Sequence;
         serializer.Serialize(warmReply);
       }
     } catch {}
@@ -688,6 +765,7 @@ public static class PasteHelperProgram {
             reply["sequence"] = written.Sequence;
           } else if (written.Status == "failed") {
             reply["error"] = written.Error ?? "Clipboard write failed.";
+            if (written.Emptied) reply["emptied"] = true;
           }
           break;
         }
