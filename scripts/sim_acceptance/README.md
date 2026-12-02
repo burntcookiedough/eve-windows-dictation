@@ -156,7 +156,8 @@ The opt-in `--entity-audit` replay output applies Whisper's English
 normalizer to both reference and output for WER and exact entity alignment.
 The full hosted matrix also collects this audit. Its uploaded sidecar holds
 scores, hashes, clip IDs and reference entity indexes. Compare any raw model
-spans in scratch. Ordinary acceptance uses the frozen normalization. Review rare-name
+spans in scratch. The entity gate reuses this Whisper English normalizer against ≥ 85% and
+discloses the literal score; WER retains the frozen normalization. Review rare-name
 spelling variants separately before calculating the supplementary
 genuine-error-only score.
 

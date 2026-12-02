@@ -28,6 +28,12 @@ NUMBERS = (r"zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve
            r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|"
            r"sixty|seventy|eighty|ninety|hundred|thousand|million|first|second|third|fourth|"
            r"fifth|sixth|seventh|eighth|ninth|tenth")
+# Include the reviewed LibriSpeech contexts. A preceding determiner alone
+# also occurs before real counts, as in "every one car garage".
+PRONOUN_ONE_CONTEXTS = frozenset({
+    ("any", "forgive"), ("any", "of"), ("every", "could"),
+    ("every", "of"), ("every", "present"), ("no", "could"),
+})
 # All-caps LibriSpeech alignments have no capitalization metadata. This fixed list
 # marks unambiguous names and uncommon names of places and things in the selection.
 NAMES_AND_TERMS = frozenset(["abraham", "achilles", "adam", "adelaide", "africa", "agnes", "albert", "alexander", "alfred", "alice", "america", "american", "andrew", "angela", "anna", "anne", "anthony", "arabia", "arthur", "asia", "athens", "australia", "austria", "barbara", "belgium", "berlin", "boston", "britain", "british", "caesar", "california", "canada", "caroline", "catharine", "catherine", "charles", "charlotte", "china", "christ", "christopher", "columbus", "constantinople", "daniel", "david", "denmark", "dick", "dickens", "edinburgh", "edward", "egypt", "elizabeth", "ellen", "emily", "england", "english", "esther", "europe", "france", "francis", "frank", "frederick", "french", "george", "germany", "gibraltar", "greece", "harold", "harry", "helen", "henry", "homer", "india", "ireland", "irish", "isaac", "isabel", "italy", "jacob", "james", "jane", "janet", "japan", "jerusalem", "jesus", "joan", "john", "joseph", "julia", "kate", "katherine", "kent", "laura", "lawrence", "lewis", "lincoln", "london", "louis", "louisa", "lucy", "margaret", "maria", "marie", "martha", "mary", "massachusetts", "matthew", "michael", "milan", "moses", "naples", "napoleon", "newton", "nicholas", "norway", "oliver", "oxford", "paris", "patrick", "paul", "philadelphia", "philip", "poland", "richard", "robert", "rome", "russia", "samuel", "sarah", "scotland", "shakespeare", "siberia", "sophia", "spain", "spanish", "stephen", "sweden", "switzerland", "thames", "thomas", "venice", "victoria", "virginia", "washington", "william", "york", "abbess", "alchemy", "amphitheatre", "archbishop", "archipelago", "artillery", "astrolabe", "battalion", "bishop", "cathedral", "chronicle", "citadel", "consulate", "covenant", "diplomat", "duchess", "embroidery", "envoy", "frigate", "garrison", "hemisphere", "herald", "hierarchy", "infantry", "magistrate", "monastery", "monument", "navigation", "parliament", "philosopher", "pilgrimage", "regiment", "republic", "sanctuary", "sovereign", "superintendent", "telescope", "theological", "viceroy"])
@@ -129,7 +135,17 @@ def entity_spans(reference):
                     and re.fullmatch(NUMBERS, words[end + 1]))
             ):
                 end += 1
-            spans.append([index, end, "number"])
+            is_pronoun_one = (
+                end == index + 1
+                and words[index] == "one"
+                and (
+                    words[end:end + 1] == ["another"]
+                    or (index > 0 and end < len(words)
+                        and (words[index - 1], words[end]) in PRONOUN_ONE_CONTEXTS)
+                )
+            )
+            if not is_pronoun_one:
+                spans.append([index, end, "number"])
             index = end
             continue
         if words[index] in NAMES_AND_TERMS:
