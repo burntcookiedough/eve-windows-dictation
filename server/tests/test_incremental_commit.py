@@ -831,8 +831,56 @@ async def test_final_decodes_speech_after_a_decode_that_stopped_at_a_pause(early
         context.audio_buffer.close()
 
 
+async def test_second_empty_final_decode_with_no_later_pause_keeps_the_normal_final(monkeypatch) -> None:
+    committed = TranscribeResult("w0 w1 w2", 0.9, 1.25)
+    empty = TranscribeResult("", 0.0, None)
+    session = _scripted(monkeypatch, [committed, empty])
+    audio, _ = _speech([3] * 3)
+    boundary = int(1.64 * RATE)  # Middle of the pause after w2.
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        _append(context, 0, audio)
+        await processor._commit(AudioChunk(1, 1, 0, boundary, 0, boundary), 0)
+
+        result = await processor.transcribe_final()
+
+        assert session.calls == 3  # One commit followed by two empty decodes.
+        assert result.text == committed.text
+        assert result.confidence == pytest.approx(committed.confidence * boundary / len(audio))
+        assert result.last_speech_end == committed.last_speech_end
+        assert not result.is_empty
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_empty_retry_decodes_the_entire_remainder_once(engine, monkeypatch) -> None:
+    transcribe = engine.transcribe
+
+    def transcribe_after_two_empty_results(audio, *, hotwords, options=None):
+        result = transcribe(audio, hotwords=hotwords, options=options)
+        return result if len(engine.calls) >= 3 else TranscribeResult("", 0.0, None)
+
+    monkeypatch.setattr(engine, "transcribe", transcribe_after_two_empty_results)
+    audio, _ = _speech([3] * 5)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        _append(context, 0, audio)
+
+        result = await processor.transcribe_final()
+
+        assert result.text == "w6 w7 w8 w9 w10 w11 w12 w13 w14"
+        assert len(engine.calls) == 3
+        assert engine.calls[-1][1] is None  # One plain decode across the remaining pauses.
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
 @pytest.mark.parametrize("draft", [False, True])
-async def test_final_retries_an_empty_decode_once_and_keeps_the_lab_draft(monkeypatch, draft) -> None:
+async def test_final_bounds_empty_decodes_and_keeps_the_lab_draft(monkeypatch, draft) -> None:
     empty = TranscribeResult("", 0.0, None)
     draft_result = TranscribeResult("w0 w1 w2 w3 w4", 0.9, 2.0)
     session = _scripted(monkeypatch, [draft_result, empty] if draft else [empty])
@@ -850,7 +898,7 @@ async def test_final_retries_an_empty_decode_once_and_keeps_the_lab_draft(monkey
         with pytest.raises(IncompleteTranscriptionError) as failure:
             await processor.transcribe_final()
 
-        assert session.calls - before == 2
+        assert session.calls - before == 3
         assert failure.value.last_result == (draft_result if draft else None)
     finally:
         processor.close()
@@ -875,7 +923,7 @@ async def test_final_keeps_committed_and_new_text_when_an_empty_retry_fails(monk
         with pytest.raises(IncompleteTranscriptionError) as failure:
             await processor.transcribe_final()
 
-        assert session.calls == 4  # One commit, one nonempty final decode, and two empty decodes.
+        assert session.calls == 5  # One commit, one nonempty final decode, and three empty decodes.
         assert failure.value.last_result.text == "w0 w1 w2 w3 w4 w5"
     finally:
         processor.close()

@@ -114,10 +114,11 @@ any nonempty uncommitted tail. Whisper can end a decode at a sentence pause
 although speech follows, so a tail that holds a pause in speech activity
 (Silero, or its energy fallback) decodes with timestamps. When a decode ends
 before speech that follows a pause, a commit leaves that speech in the tail and
-a final with a single tail chunk decodes it again from the pause. An empty
-decode gets one such retry. If that retry is also empty, the server reports
-incomplete output and preserves any text it recovered. A final tail long enough
-to need several chunks does not yet get this check.
+a final with a single tail chunk decodes it again from the pause. If two
+consecutive decodes are empty and speech remains after another pause, the server
+decodes all remaining audio once without splitting at more pauses. If that pass
+is also empty, it reports incomplete output and preserves any recovered text.
+A final tail long enough to need several chunks does not yet get this check.
 
 ### stop (Client → Server)
 
