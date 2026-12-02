@@ -15,7 +15,7 @@ export const PasteAbortCode = {
   // The keydown window runs at a higher integrity level than Eve, for example
   // an app run as administrator. Windows would drop the keys (UIPI).
   TargetElevated: 23,
-  // SendInput inserted no keys, for example because a secure desktop took over.
+  // No keys were inserted. A modifier stayed down or Windows blocked the send.
   InputBlocked: 24,
   // The keydown window's integrity level could not be read (SYSTEM, protected
   // or another user's process), so Eve cannot tell whether the keys would land.
@@ -153,7 +153,7 @@ export class NativePasteAbortedError extends Error {
       [PasteAbortCode.ForegroundChanged]: 'Foreground changed before paste',
       [PasteAbortCode.Expired]: 'Deadline expired before paste',
       [PasteAbortCode.TargetElevated]: 'Paste target runs at a higher integrity level',
-      [PasteAbortCode.InputBlocked]: 'Windows inserted no paste keys',
+      [PasteAbortCode.InputBlocked]: 'No paste keys were inserted',
       [PasteAbortCode.TargetUnverified]: 'Paste target integrity level could not be read',
     }[code]);
   }

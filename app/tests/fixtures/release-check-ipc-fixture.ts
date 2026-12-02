@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { IPC_CHANNELS } from '../../src/shared/constants.js';
 import { DEFAULT_SETTINGS } from '../../src/shared/types.js';
 import type { ReleaseCheckStoreState } from '../../src/main/services/settings.js';
@@ -33,6 +34,7 @@ const electronMock = {
     setLoginItemSettings: () => {},
     on: () => {},
   },
+  powerMonitor: new EventEmitter(),
   BrowserWindow: class {
     static fromWebContents() {
       return fakeWindow;

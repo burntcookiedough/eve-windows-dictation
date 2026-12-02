@@ -1,6 +1,6 @@
 import { uIOhook } from 'uiohook-napi';
 import type { UiohookKeyboardEvent } from 'uiohook-napi';
-import { app } from 'electron';
+import { app, powerMonitor } from 'electron';
 import type { Hotkey } from '../../shared/types.js';
 import { getSetting } from './settings.js';
 import {
@@ -175,13 +175,28 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   const hotkey = getCurrentHotkey();
   log.info('Global keyboard hook started', { keycode: hotkey.keycode });
 
+  powerMonitor.on('lock-screen', resetSessionKeyState);
+  powerMonitor.on('suspend', resetSessionKeyState);
+  powerMonitor.on('unlock-screen', resetSessionKeyState);
+  powerMonitor.on('resume', resetSessionKeyState);
+
   // Clean up on app quit
   app.on('will-quit', () => {
     unregisterHotkey();
   });
 }
 
+function resetSessionKeyState(): void {
+  const endHold = !pendingQuick && quickRecognizer.isHolding;
+  resetKeyState({ keepRejectedPresses: true });
+  if (endHold) callbacks?.onHoldEnd();
+}
+
 export function unregisterHotkey(): void {
+  powerMonitor.off('lock-screen', resetSessionKeyState);
+  powerMonitor.off('suspend', resetSessionKeyState);
+  powerMonitor.off('unlock-screen', resetSessionKeyState);
+  powerMonitor.off('resume', resetSessionKeyState);
   resetKeyState();
   if (isStarted) {
     isStarted = false;
@@ -193,10 +208,16 @@ export function unregisterHotkey(): void {
 /**
  * Reset the key state (useful when hotkey changes while key is held)
  */
-export function resetKeyState(): void {
+export function resetKeyState(options: { keepRejectedPresses?: boolean } = {}): void {
   cancelPendingQuick();
-  quickRecognizer.reset();
-  longRecognizer.reset();
+  if (options.keepRejectedPresses) {
+    // Lock/resume: a rejected press must not restart on auto-repeat while still held.
+    quickRecognizer.resetKeepingRejectedPress();
+    longRecognizer.resetKeepingRejectedPress();
+  } else {
+    quickRecognizer.reset();
+    longRecognizer.reset();
+  }
   heldCtrl = false;
   heldAlt = false;
   heldShift = false;
