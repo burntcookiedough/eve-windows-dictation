@@ -47,7 +47,7 @@ not silently replace existing requirements. Every candidate gate is currently
 
 | Gate / scenario | Evidence and threshold | Current result / reproduction |
 | --- | --- | --- |
-| G1 Exact source, artifact, runtime and CI | Final integration targets trunk; applicable CI passes on final head. Source/version, seven-asset allowlist, manifest hashes, signature policy, bundled isolated runtime and supported family match. Zero identity/hash/runtime mismatch. | Candidate pending. Run commands A/B below; retain CI URLs and exact tested hashes. A build or commit alone is insufficient. |
+| G1 Exact source, artifact, runtime and CI | Final integration targets trunk; applicable CI passes on final head. Source/version, release asset allowlist, manifest/checksum hashes, signature policy, bundled isolated runtime and supported family match. Zero identity/hash/runtime mismatch. | Candidate pending. Run commands A/B below; retain CI URLs and exact tested hashes. A build or commit alone is insufficient. |
 | G2 Clean install, upgrade, uninstall, rollback | Disposable Windows runner/VM with synthetic QA profiles and verified baseline/candidate. Preserved installer identity, saved settings and synthetic History; no orphan owned processes; rollback restores compatible operation. All four scenarios succeed, no daily profile touched. | Pending. Use existing hosted lifecycle control C when authorized and allowlisted; manual isolated VM procedures follow its assertions if unavailable. Never bypass its host/ref safeguards. |
 | G3 Privacy and logging | Every capture has individual notice/agreement, including warm-up and silence. No background recording/telemetry or transcript/clipboard/audio in timing logs. Synthetic canary absent from reviewed logs; no daily data access. | Source privacy tests pass; candidate pending. A plus manual canary trial and opt-out/opt-in log review in isolated QA. Keep raw evidence outside Git. |
 | G4 Microphone unavailable/disconnected/recovery | Explicitly selected laptop mic/headset; disabled/unavailable start and supported mid-capture headset unplug are handled visibly without hang/duplicate final. Reconnect then next scripted trial succeeds. Include empty/silence results without hallucinated sensitive output. | Pending. Shared protocol edge trials, each with notice/agreement; record expected handled failures separately from unexpected failures. |
@@ -114,6 +114,8 @@ $env:HF_HUB_CACHE = Join-Path $env:HF_HOME 'hub'
 $env:HUGGINGFACE_HUB_CACHE = $env:HF_HUB_CACHE
 New-Item -ItemType Directory -Path $env:HF_HUB_CACHE -Force | Out-Null
 ./scripts/release-artifacts.ps1 -Mode Verify -ArtifactDir $artifactDir -ExpectedTag $candidateTag -ExpectedCommit $candidateCommit -ExpectedManifestSha256 $manifestHash
+# Or for a 3-asset public/draft release without the CI manifest:
+# ./scripts/release-artifacts.ps1 -Mode VerifyRelease -ArtifactDir $artifactDir -ExpectedTag $candidateTag -ExpectedChecksumsSha256 $checksumsHash
 ./scripts/release-verify.ps1 -ExpectedVersion $candidateVersion -InstallerDir $artifactDir -InstallDir $isolatedInstallDir -BaseBranch trunk
 ```
 

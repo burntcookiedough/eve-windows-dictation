@@ -51,7 +51,7 @@ match and SmartScreen shows the warning, select **More info** → **Run anyway**
 ### Acceptance evidence
 
 - <Exact installer lifecycle, History retention, and simulated/physical check summaries.>
-- <Artifact, checksum, and manifest verification summary.>
+- <Artifact and checksum verification summary for the three release assets.>
 
 ### Known limitations
 

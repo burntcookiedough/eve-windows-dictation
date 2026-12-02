@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,9 @@ class _Runtime:
     def status(self):
         return Ready(model=_info(self.current))
 
+    def snapshot(self, read_settings):
+        return self.status(), read_settings()
+
     async def prepare_and_activate(self, config_value, *, persist, publish) -> None:
         self.calls.append(config_value)
         if self.failure:
@@ -49,6 +53,11 @@ class _Runtime:
         persist()
         publish()
         self.current = str(config_value.model)
+
+    def schedule_prepare_and_activate(self, config_value, *, persist, publish):
+        return asyncio.create_task(
+            self.prepare_and_activate(config_value, persist=persist, publish=publish)
+        )
 
 
 class _PreparingRuntime(_Runtime):
@@ -107,14 +116,12 @@ async def test_reload_patch_schedules_candidate_while_committed_settings_stay_cu
 ) -> None:
     committed = config.commit_settings(_settings())
     runtime = _Runtime()
-    scheduled: list[tuple[object, Settings, bool]] = []
+    scheduled: list[tuple[object, Settings]] = []
     monkeypatch.setattr(server_app, "get_model_runtime", lambda: runtime)
     monkeypatch.setattr(
         server_app,
         "_schedule_runtime_prepare",
-        lambda runtime_value, candidate, *, commit_on_success: scheduled.append(
-            (runtime_value, candidate, commit_on_success)
-        ),
+        lambda runtime_value, candidate: scheduled.append((runtime_value, candidate)),
     )
     monkeypatch.setattr(server_app, "get_settings_with_metadata", lambda value: value.model_dump())
     monkeypatch.setattr(server_app, "get_session_manager", lambda: SimpleNamespace(active_count=0, max_sessions=10))
@@ -122,9 +129,8 @@ async def test_reload_patch_schedules_candidate_while_committed_settings_stay_cu
     response = await _settings_handler()({"whisper_model": "medium", "partial_emission_interval": 0.5})
 
     assert len(scheduled) == 1
-    _, candidate, commit_on_success = scheduled[0]
+    _, candidate = scheduled[0]
     assert candidate.whisper_model == "medium"
-    assert commit_on_success is True
     assert response["settings"]["whisper_model"] == "small"
     assert response["reload_started"] is True
     assert config.get_settings() is committed
@@ -138,7 +144,7 @@ async def test_reload_reservation_rejects_a_second_patch_before_background_task_
     runtime = _Runtime()
     scheduled: list[Settings] = []
     monkeypatch.setattr(server_app, "get_model_runtime", lambda: runtime)
-    def reserve_once(_runtime, candidate, *, commit_on_success):
+    def reserve_once(_runtime, candidate):
         if scheduled:
             raise RuntimeError("Model preparation already in progress")
         scheduled.append(candidate)
@@ -169,7 +175,8 @@ async def test_successful_reload_persists_then_publishes_complete_candidate() ->
     )
     runtime = _Runtime()
 
-    await server_app._prepare_runtime_background(runtime, candidate, commit_on_success=True)
+    await server_app._schedule_runtime_prepare(runtime, candidate)
+    await server_app._await_runtime_tasks()
 
     assert runtime.calls[0].model == ModelId("medium")
     assert config.get_settings() == candidate
@@ -181,8 +188,10 @@ async def test_failed_reload_keeps_runtime_and_committed_settings() -> None:
     candidate = config.build_settings_candidate({"whisper_model": "medium"})
     runtime = _Runtime(failure=RuntimeError("preparation failed"))
 
-    await server_app._prepare_runtime_background(runtime, candidate, commit_on_success=True)
+    task = server_app._schedule_runtime_prepare(runtime, candidate)
+    await server_app._await_runtime_tasks()
 
+    assert task.done()
     assert runtime.current == "small"
     assert config.get_settings() is committed
 
@@ -200,8 +209,10 @@ async def test_persistence_failure_keeps_runtime_and_committed_settings(
         lambda _settings: (_ for _ in ()).throw(OSError("disk unavailable")),
     )
 
-    await server_app._prepare_runtime_background(runtime, candidate, commit_on_success=True)
+    task = server_app._schedule_runtime_prepare(runtime, candidate)
+    await server_app._await_runtime_tasks()
 
+    assert task.done()
     assert runtime.current == "small"
     assert config.get_settings() is committed
 

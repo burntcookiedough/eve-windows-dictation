@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -24,7 +23,7 @@ from session.context import SessionContext
 from transcription.contracts import ModelId, ModelInfo, Preparing, Ready
 from transcription import model_download
 import websocket.handler as websocket_handler_module
-from websocket.handler import _wait_for_start, websocket_handler
+from websocket.handler import websocket_handler
 
 
 def _model_info(model: str = "tiny") -> ModelInfo:
@@ -44,6 +43,9 @@ class _DummyRuntime:
         if self._status == "ready":
             return Ready(model=_model_info())
         return Preparing(current=None, candidate=ModelId("tiny"))
+
+    def snapshot(self, read_settings):
+        return self.status(), read_settings()
 
 
 class _DummySessionManager:
@@ -242,8 +244,7 @@ def test_health_liveness_is_separate_from_engine_readiness(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/health", "/diagnostics"])
-async def test_diagnostic_endpoints_keep_event_loop_responsive(path, monkeypatch) -> None:
+async def test_health_endpoint_keeps_event_loop_responsive(monkeypatch) -> None:
     settings = Settings()
     release = threading.Event()
     released = threading.Event()
@@ -257,6 +258,9 @@ async def test_diagnostic_endpoints_keep_event_loop_responsive(path, monkeypatch
             release.wait()
             return Ready(model=_model_info())
 
+        def snapshot(self, read_settings):
+            return self.status(), read_settings()
+
     def slow_model_download_state():
         release.wait()
         return {"status": "ready"}
@@ -267,7 +271,7 @@ async def test_diagnostic_endpoints_keep_event_loop_responsive(path, monkeypatch
     monkeypatch.setattr(app_module, "collect_diagnostics", slow_diagnostics)
     monkeypatch.setattr(app_module, "get_model_download_state", slow_model_download_state)
 
-    endpoint = _get_route_endpoint(app_module.create_app(), path, "GET")
+    endpoint = _get_route_endpoint(app_module.create_app(), "/health", "GET")
     def release_probes() -> None:
         released.set()
         release.set()
@@ -292,8 +296,7 @@ async def test_diagnostic_endpoints_keep_event_loop_responsive(path, monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/settings", "/engines", "/engine/status"])
-async def test_status_endpoints_keep_event_loop_responsive(path, monkeypatch) -> None:
+async def test_settings_endpoint_keeps_event_loop_responsive(monkeypatch) -> None:
     settings = Settings()
     release = threading.Event()
     released = threading.Event()
@@ -303,20 +306,18 @@ async def test_status_endpoints_keep_event_loop_responsive(path, monkeypatch) ->
             release.wait()
             return Ready(model=_model_info())
 
+        def snapshot(self, read_settings):
+            return self.status(), read_settings()
+
     monkeypatch.setattr(app_module, "get_model_runtime", lambda: SlowRuntime())
     monkeypatch.setattr(app_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(
-        app_module,
-        "discover_engines",
-        lambda: [{"id": "whisper", "available": True}],
-    )
     monkeypatch.setattr(
         app_module,
         "get_settings_with_metadata",
         lambda _settings: {"engine": {"value": "whisper"}},
     )
 
-    endpoint = _get_route_endpoint(app_module.create_app(), path, "GET")
+    endpoint = _get_route_endpoint(app_module.create_app(), "/settings", "GET")
 
     def release_status() -> None:
         released.set()
@@ -337,12 +338,7 @@ async def test_status_endpoints_keep_event_loop_responsive(path, monkeypatch) ->
         release_timer.cancel()
 
     assert responsive
-    if path == "/settings":
-        assert payload["engine_status"]["status"] == "ready"
-    elif path == "/engines":
-        assert payload["current"] == "whisper"
-    else:
-        assert payload["status"] == "ready"
+    assert payload["engine_status"]["status"] == "ready"
 
 
 @pytest.mark.asyncio
@@ -355,22 +351,29 @@ async def test_websocket_engine_probes_keep_event_loop_responsive(monkeypatch) -
             release.wait()
             return Ready(model=_model_info())
 
+    class FakeSessionManager:
+        active_count = 0
+        max_sessions = 1
+
+        def create_session(self) -> SessionContext:
+            return SessionContext()
+
+        def remove_session(self, _session_id: str) -> None:
+            return
+
     class FakeWebSocket:
-        async def receive(self) -> dict[str, str]:
-            return {
-                "text": '{"frame":"control","type":"start","silence_timeout":5.0}',
-            }
+        async def accept(self) -> None:
+            return
 
-    class FakeSender:
-        engine_info: dict | None = None
+        async def receive(self) -> dict:
+            raise WebSocketDisconnect()
 
-        async def send_ready(self, *, engine_info: dict | None = None) -> None:
-            self.engine_info = engine_info
+        async def close(self) -> None:
+            return
 
-    monkeypatch.setattr(
-        "websocket.handler.get_model_runtime",
-        lambda: SlowRuntime(),
-    )
+    monkeypatch.setattr(websocket_handler_module, "get_session_manager", lambda: FakeSessionManager())
+    monkeypatch.setattr(websocket_handler_module, "get_model_runtime", lambda: SlowRuntime())
+    monkeypatch.setattr(websocket_handler_module, "get_settings", lambda: Settings())
 
     def release_probe() -> None:
         released.set()
@@ -380,24 +383,17 @@ async def test_websocket_engine_probes_keep_event_loop_responsive(monkeypatch) -
     release_timer.daemon = True
     release_timer.start()
     tick = asyncio.create_task(asyncio.sleep(0.05))
-    context = SessionContext()
-    sender = FakeSender()
-    request = asyncio.create_task(
-        _wait_for_start(FakeWebSocket(), sender, context, timeout=1.0)
-    )
+    request = asyncio.create_task(websocket_handler(FakeWebSocket()))
 
     await tick
     responsive = not released.is_set()
     release.set()
     try:
-        result = await request
+        await request
     finally:
         release_timer.cancel()
 
     assert responsive
-    assert result is True
-    assert sender.engine_info is not None
-    assert sender.engine_info["id"] == "whisper"
 
 
 def test_stalled_diagnostics_refresh_does_not_starve_websocket_admission(
@@ -486,7 +482,6 @@ def test_stalled_diagnostics_refresh_does_not_starve_websocket_admission(
 
     app = app_module.create_app()
     health_endpoint = _get_route_endpoint(app, "/health", "GET")
-    diagnostics_endpoint = _get_route_endpoint(app, "/diagnostics", "GET")
 
     async def scenario() -> None:
         first_request = asyncio.create_task(health_endpoint())
@@ -500,14 +495,9 @@ def test_stalled_diagnostics_refresh_does_not_starve_websocket_admission(
             assert probe_started.is_set()
 
             await asyncio.sleep(0.05)
-            contending_requests.append(
-                ("diagnostics", asyncio.create_task(diagnostics_endpoint()))
-            )
-            await asyncio.sleep(0.05)
             contending_requests.extend(
                 [
                     ("health", asyncio.create_task(health_endpoint())),
-                    ("diagnostics", asyncio.create_task(diagnostics_endpoint())),
                     ("health", asyncio.create_task(health_endpoint())),
                 ]
             )

@@ -1,44 +1,80 @@
-import { expect, test } from 'bun:test';
-import { buildForegroundSnapshotScript, FOREGROUND_TRACKER_TYPE } from '../src/main/services/paste-helper-script.js';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildPasteHelper, PASTE_HELPER_SOURCE } from '../scripts/paste-helper-build.js';
 
-// These tests compile the shipped C# with Windows PowerShell. They install at most a
+// These tests compile the shipped C# with csc.exe. They install at most a
 // passive foreground hook and never change focus, send input or touch the clipboard.
 const windows = process.platform === 'win32';
 
-async function runPowerShell(script: string): Promise<string> {
-  const child = Bun.spawn(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(script, 'utf16le').toString('base64')], { stdout: 'pipe', stderr: 'pipe', windowsHide: true });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
-  ]);
-  expect(exitCode, stderr).toBe(0);
-  return stdout.trim();
+let tempDir = '';
+let shippedExe = '';
+let compileCounter = 0;
+
+function compileCustomExe(source: string, extraCs?: string, mainType?: string): string {
+  const id = ++compileCounter;
+  const csPath = join(tempDir, `tracker-${id}.cs`);
+  const exePath = join(tempDir, `tracker-${id}.exe`);
+  writeFileSync(csPath, source, 'utf8');
+  const extraSources: string[] = [];
+  if (extraCs) {
+    const extraPath = join(tempDir, `tracker-runner-${id}.cs`);
+    writeFileSync(extraPath, extraCs, 'utf8');
+    extraSources.push(extraPath);
+  }
+  buildPasteHelper({
+    sourcePath: csPath,
+    extraSources,
+    mainType,
+    outputPath: exePath,
+    force: true,
+  });
+  return exePath;
 }
 
-test.skipIf(!windows)('the foreground tracker proves the keydown window or rejects the capture', async () => {
-  const output = await runPowerShell(`
-$ErrorActionPreference = 'Stop'
-${FOREGROUND_TRACKER_TYPE}
-$t = [ForegroundTracker]
-$r = [ordered]@{
-  expandSimple = $t::ExpandTick([uint32]1000, [uint64]5000)
-  expandAcrossWrap = $t::ExpandTick([uint32]4294967290, [uint64]4294967306)
-  expandFuture = $t::ExpandTick([uint32]6000, [uint64]5000)
-  eventOnTime = $t::EventTime([uint32]4990, [uint64]5000)
-  eventFromFuture = $t::EventTime([uint32]6000, [uint64]5000)
-  eventImplausiblyOld = $t::EventTime([uint32]1000, [uint64]5000)
-  accepted = $t::Judge([uint64]10000, [uint64]10010, [uint64]9000, [uint64]9999, [long]5, [long]5)
-  changedSameTick = $t::Judge([uint64]10000, [uint64]10010, [uint64]9000, [uint64]10000, [long]5, [long]5)
-  changedAfterKeydown = $t::Judge([uint64]10000, [uint64]10010, [uint64]9000, [uint64]10005, [long]5, [long]5)
-  movedDuringSample = $t::Judge([uint64]10000, [uint64]10010, [uint64]9000, [uint64]9000, [long]5, [long]6)
-  hookAfterKeydown = $t::Judge([uint64]10000, [uint64]10010, [uint64]10000, [uint64]0, [long]5, [long]5)
-  hookMissing = $t::Judge([uint64]10000, [uint64]10010, [uint64]0, [uint64]0, [long]5, [long]5)
-  staleKeydown = $t::Judge([uint64]10000, [uint64]12001, [uint64]9000, [uint64]0, [long]5, [long]5)
-  futureKeydown = $t::Judge([uint64]10011, [uint64]10010, [uint64]9000, [uint64]0, [long]5, [long]5)
+beforeAll(() => {
+  if (!windows) return;
+  tempDir = mkdtempSync(join(tmpdir(), 'eve-tracker-native-'));
+  shippedExe = buildPasteHelper()!;
+});
+
+afterAll(() => {
+  if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+});
+
+test.skipIf(!windows)('the foreground tracker proves the keydown window or rejects the capture', () => {
+  const runner = `
+using System;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
+
+public static class TrackerJudgeRunner {
+  public static int Main() {
+    Dictionary<string, object> result = new Dictionary<string, object>();
+    result["expandSimple"] = ForegroundTracker.ExpandTick(1000u, 5000UL);
+    result["expandAcrossWrap"] = ForegroundTracker.ExpandTick(4294967290u, 4294967306UL);
+    result["expandFuture"] = ForegroundTracker.ExpandTick(6000u, 5000UL);
+    result["eventOnTime"] = ForegroundTracker.EventTime(4990u, 5000UL);
+    result["eventFromFuture"] = ForegroundTracker.EventTime(6000u, 5000UL);
+    result["eventImplausiblyOld"] = ForegroundTracker.EventTime(1000u, 5000UL);
+    result["accepted"] = ForegroundTracker.Judge(10000UL, 10010UL, 9000UL, 9999UL, 5L, 5L);
+    result["changedSameTick"] = ForegroundTracker.Judge(10000UL, 10010UL, 9000UL, 10000UL, 5L, 5L);
+    result["changedAfterKeydown"] = ForegroundTracker.Judge(10000UL, 10010UL, 9000UL, 10005UL, 5L, 5L);
+    result["movedDuringSample"] = ForegroundTracker.Judge(10000UL, 10010UL, 9000UL, 9000UL, 5L, 6L);
+    result["hookAfterKeydown"] = ForegroundTracker.Judge(10000UL, 10010UL, 10000UL, 0UL, 5L, 5L);
+    result["hookMissing"] = ForegroundTracker.Judge(10000UL, 10010UL, 0UL, 0UL, 5L, 5L);
+    result["staleKeydown"] = ForegroundTracker.Judge(10000UL, 12001UL, 9000UL, 0UL, 5L, 5L);
+    result["futureKeydown"] = ForegroundTracker.Judge(10011UL, 10010UL, 9000UL, 0UL, 5L, 5L);
+    Console.WriteLine(new JavaScriptSerializer().Serialize(result));
+    return 0;
+  }
 }
-[Console]::WriteLine((ConvertTo-Json -InputObject $r -Compress))
-`);
-  expect(JSON.parse(output)).toEqual({
+`;
+  const exe = compileCustomExe(readFileSync(PASTE_HELPER_SOURCE, 'utf8'), runner, 'TrackerJudgeRunner');
+  const run = Bun.spawnSync([exe], { windowsHide: true });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  expect(JSON.parse(run.stdout.toString().trim())).toEqual({
     expandSimple: 1000,
     expandAcrossWrap: 4294967290,
     expandFuture: 0,
@@ -54,15 +90,15 @@ $r = [ordered]@{
     staleKeydown: 'keydown_unverified',
     futureKeydown: 'keydown_unverified',
   });
-}, 60_000);
+});
 
 test.skipIf(!windows)('the shipped snapshot helper answers keydown-bound requests', async () => {
   const { dlopen, FFIType } = await import('bun:ffi');
   const kernel32 = dlopen('kernel32.dll', { GetTickCount64: { args: [], returns: FFIType.u64 } });
   const tick = () => Number(BigInt(kernel32.symbols.GetTickCount64()) % 0x1_0000_0000n);
-  const child = Bun.spawn(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(buildForegroundSnapshotScript(), 'utf16le').toString('base64')],
-  { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true });
+  const child = Bun.spawn([shippedExe, 'snapshot'], {
+    stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true,
+  });
   const reader = child.stdout.getReader();
   let buffered = '';
   const ask = async (request: Record<string, unknown>) => {
@@ -99,29 +135,39 @@ test.skipIf(!windows)('the shipped snapshot helper answers keydown-bound request
     await child.exited;
     kernel32.close();
   }
-}, 60_000);
+});
 
 for (const [scenario, objectId, childId, thread] of [
   ['another thread', 'objectId', 'childId', 'hookThreadId ^ 1u'],
   ['a different object ID', 'objectId ^ 2', 'childId', 'hookThreadId'],
   ['a different child ID', 'objectId', 'childId ^ 2', 'hookThreadId'],
 ] as const) {
-  test.skipIf(!windows)(`a marker with ${scenario} cannot complete the foreground barrier`, async () => {
-    const tracker = FOREGROUND_TRACKER_TYPE.replace(
+  test.skipIf(!windows)(`a marker with ${scenario} cannot complete the foreground barrier`, () => {
+    const source = readFileSync(PASTE_HELPER_SOURCE, 'utf8').replace(
       'NotifyWinEvent(EVENT_TRACKER_SYNC, window, objectId, childId);',
       `OnEvent(IntPtr.Zero, EVENT_TRACKER_SYNC, window, ${objectId}, ${childId}, ${thread}, 0);`,
     );
-    const output = await runPowerShell(`
-$ErrorActionPreference = 'Stop'
-${tracker}
-if (-not [ForegroundTracker]::Start(5000)) { throw 'Foreground tracker unavailable.' }
-Start-Sleep -Milliseconds 50
-$keydown = [BitConverter]::ToUInt32([BitConverter]::GetBytes([Environment]::TickCount), 0)
-$capture = [ForegroundTracker]::Capture($keydown, 200)
-[Console]::WriteLine((ConvertTo-Json -InputObject $capture -Compress))
-`);
-    expect(JSON.parse(output)).toEqual({ Handle: 0, Reason: 'tracker_unavailable' });
-  }, 60_000);
+    const runner = `
+using System;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+public static class MarkerTestRunner {
+  public static int Main() {
+    if (!ForegroundTracker.Start(5000)) throw new InvalidOperationException("Foreground tracker unavailable.");
+    Thread.Sleep(50);
+    uint keydown = unchecked((uint)Environment.TickCount);
+    ForegroundCapture capture = ForegroundTracker.Capture(keydown, 200);
+    Console.WriteLine(new JavaScriptSerializer().Serialize(capture));
+    return 0;
+  }
+}
+`;
+    const exe = compileCustomExe(source, runner, 'MarkerTestRunner');
+    const result = Bun.spawnSync([exe], { windowsHide: true });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString().trim())).toEqual({ Handle: 0, Reason: 'tracker_unavailable' });
+  });
 }
 
 // A test-only thread message lets the hook pause after GetMessage returns.
@@ -175,37 +221,51 @@ public static class OrderingProbe {
 }
 `;
 
-function orderingScript(raiseForeground: string): string {
-  const tracker = FOREGROUND_TRACKER_TYPE
+function compileOrderingProbeExe(runnerBody: string): string {
+  const source = readFileSync(PASTE_HELPER_SOURCE, 'utf8')
+    .replace(/\r\n/g, '\n')
     .replace('    while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) {', `
     while (OrderingProbe.BeforeGetMessage() && GetMessage(out message, IntPtr.Zero, 0, 0) > 0) {
       if (OrderingProbe.PauseBetweenReads(message.hwnd, message.message)) continue;`)
     .replace('    ulong installed;', '    OrderingProbe.MarkerQueued();\n    ulong installed;')
-    .replace('\n"@', `${ORDERING_PROBE}\n"@`);
-  return `
-$ErrorActionPreference = 'Stop'
-${tracker}
-if (-not [ForegroundTracker]::Start(5000)) { throw 'Foreground tracker unavailable.' }
-$window = [ForegroundTracker]::TrackerWindow
-Start-Sleep -Milliseconds 50
-[OrderingProbe]::Stall([ForegroundTracker]::HookThreadId)
-${raiseForeground}
-try {
-  $capture = [ForegroundTracker]::Capture($keydown, 5000)
-} finally {
-  [OrderingProbe]::CaptureFinished()
+    .replace('public static class PasteHelperProgram {', `${ORDERING_PROBE}\n\npublic static class PasteHelperProgram {`);
+  expect(source).toContain('OrderingProbe.BeforeGetMessage()');
+  expect(source).toContain('OrderingProbe.MarkerQueued()');
+  const runner = `
+using System;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+public static class OrderingTestRunner {
+  public static int Main() {
+    if (!ForegroundTracker.Start(5000)) throw new InvalidOperationException("Foreground tracker unavailable.");
+    long window = ForegroundTracker.TrackerWindow;
+    Thread.Sleep(50);
+    OrderingProbe.Stall(ForegroundTracker.HookThreadId);
+    ${runnerBody}
+    ForegroundCapture capture;
+    try {
+      capture = ForegroundTracker.Capture(keydown, 5000);
+    } finally {
+      OrderingProbe.CaptureFinished();
+    }
+    Console.WriteLine(new JavaScriptSerializer().Serialize(capture));
+    return 0;
+  }
 }
-[Console]::WriteLine((ConvertTo-Json -InputObject $capture -Compress))
 `;
+  return compileCustomExe(source, runner, 'OrderingTestRunner');
 }
 
-test.skipIf(!windows)('a foreground change queued in-process precedes the capture marker', async () => {
-  const output = await runPowerShell(orderingScript(`
-$keydown = [OrderingProbe]::Now()
-[OrderingProbe]::RaiseForeground($window)
-`));
-  expect(JSON.parse(output)).toEqual({ Handle: 0, Reason: 'focus_changed' });
-}, 60_000);
+test.skipIf(!windows)('a foreground change queued in-process precedes the capture marker', () => {
+  const exe = compileOrderingProbeExe(`
+    uint keydown = OrderingProbe.Now();
+    OrderingProbe.RaiseForeground(window);
+  `);
+  const result = Bun.spawnSync([exe], { windowsHide: true });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(result.stdout.toString().trim())).toEqual({ Handle: 0, Reason: 'focus_changed' });
+});
 
 test.skipIf(!windows)('a foreground change queued cross-process precedes the capture marker', async () => {
   const { dlopen, FFIType } = await import('bun:ffi');
@@ -213,13 +273,11 @@ test.skipIf(!windows)('a foreground change queued cross-process precedes the cap
     NotifyWinEvent: { args: [FFIType.u32, FFIType.i64, FFIType.i32, FFIType.i32], returns: FFIType.void },
   });
   const kernel32 = dlopen('kernel32.dll', { GetTickCount64: { args: [], returns: FFIType.u64 } });
-  const script = orderingScript(`
-[Console]::WriteLine('raise ' + $window)
-$keydown = [uint32]::Parse([Console]::ReadLine())
-`);
-  const child = Bun.spawn(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(script, 'utf16le').toString('base64')],
-  { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true });
+  const exe = compileOrderingProbeExe(`
+    Console.WriteLine("raise " + window);
+    uint keydown = uint.Parse(Console.ReadLine());
+  `);
+  const child = Bun.spawn([exe], { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true });
   const watchdog = setTimeout(() => child.kill(), 45_000);
   const reader = child.stdout.getReader();
   let buffered = '';
@@ -251,22 +309,24 @@ $keydown = [uint32]::Parse([Console]::ReadLine())
     kernel32.close();
     user32.close();
   }
-}, 60_000);
+});
 
 test.skipIf(!windows)('the snapshot helper runs one capture before Ready, so the first hotkey is warm', () => {
   // Report each capture barrier while keeping the real passive hook.
   const declaration = '  [DllImport("user32.dll")]\n  private static extern void NotifyWinEvent(uint eventType, IntPtr hwnd, int idObject, int idChild);';
-  const source = buildForegroundSnapshotScript().replace(/\r\n/g, '\n');
-  expect(source).toContain(declaration);
-  const script = source.replace(declaration, `  [DllImport("user32.dll", EntryPoint = "NotifyWinEvent")]
+  const raw = readFileSync(PASTE_HELPER_SOURCE, 'utf8').replace(/\r\n/g, '\n');
+  expect(raw).toContain(declaration);
+  const source = raw.replace(declaration, `  [DllImport("user32.dll", EntryPoint = "NotifyWinEvent")]
   private static extern void NotifyWinEventNative(uint eventType, IntPtr hwnd, int idObject, int idChild);
   private static void NotifyWinEvent(uint eventType, IntPtr hwnd, int idObject, int idChild) {
     Console.Error.WriteLine("EVE_TEST_CAPTURE");
     NotifyWinEventNative(eventType, hwnd, idObject, idChild);
   }`);
-  const result = Bun.spawnSync(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(script, 'utf16le').toString('base64')], { stdin: Buffer.from('{"id":1,"type":"ready"}\n'), windowsHide: true });
+  const exe = compileCustomExe(source);
+  const result = Bun.spawnSync([exe, 'snapshot'], {
+    stdin: Buffer.from('{"id":1,"type":"ready"}\n'), windowsHide: true,
+  });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   expect(JSON.parse(result.stdout.toString().trim())).toEqual({ id: 1, type: 'ready' });
   expect(result.stderr.toString().match(/EVE_TEST_CAPTURE/g)?.length).toBe(1);
-}, 60_000);
+});

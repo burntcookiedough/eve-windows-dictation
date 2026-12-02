@@ -83,7 +83,6 @@ Initiates a transcription session.
   "frame": "control",
   "type": "start",
   "silence_timeout": 5,
-  "partial_emission_interval": 0.2,
   "hotwords": "Kubernetes, Svelte, IPC"
 }
 ```
@@ -94,7 +93,6 @@ Initiates a transcription session.
 | `type` | string | yes | `"start"` |
 | `trace_id` | string | no | Optional correlation token (1–64 chars `[a-zA-Z0-9_.-]`); see [Optional test timing diagnostics](#optional-test-timing-diagnostics) |
 | `silence_timeout` | number | yes | Seconds of silence before auto-stop |
-| `partial_emission_interval` | number | no | Minimum seconds between background inference cycles (default server setting: 0.25) |
 | `speculative_partials` | boolean | no | Defaults to false. The developer Lab sends true to receive live drafts below the long dictation threshold. |
 | `hotwords` | string | no | Comma-separated hint phrases to bias recognition toward custom terms |
 
@@ -112,7 +110,12 @@ session estimates its noise floor from recent 32 ms RMS windows classified as
 background, limits how quickly the floor can rise, and caps the activity
 threshold between 0.001 and 0.12. With that fallback,
 commits use forced boundaries with overlap. The regular dictation final decodes
-any nonempty uncommitted tail.
+any nonempty uncommitted tail. Whisper can end a decode at a sentence pause
+although speech follows, so a tail that holds a pause in speech activity
+(Silero, or its energy fallback) decodes with timestamps. When a decode ends
+before speech that follows a pause, a commit leaves that speech in the tail and
+a final that decodes its tail in one pass decodes it. A final tail long enough
+to need several chunks does not yet get this check.
 
 ### stop (Client → Server)
 
@@ -143,15 +146,7 @@ Confirms session started. Server is now accepting audio.
 ```json
 {
   "frame": "control",
-  "type": "ready",
-  "engine": {
-    "id": "whisper",
-    "name": "Faster-Whisper",
-    "model": "large-v3-turbo",
-    "supports_hotwords": true,
-    "languages": ["en", "de", "fr", "es", "it", "ja", "zh", "nl", "ko", "pt"],
-    "model_size_gb": 1.5
-  }
+  "type": "ready"
 }
 ```
 
@@ -159,7 +154,6 @@ Confirms session started. Server is now accepting audio.
 |-------|------|-------------|
 | `frame` | string | `"control"` |
 | `type` | string | `"ready"` |
-| `engine` | object | Optional compatibility metadata for the Faster-Whisper model serving this session (may be omitted) |
 
 **Client behavior:** Begin sending audio frames.
 

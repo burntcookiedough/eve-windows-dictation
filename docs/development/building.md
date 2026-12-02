@@ -6,8 +6,10 @@ PowerShell only; WSL must not create `.venv` or `node_modules`.
 ## Prerequisites
 
 Install Bun, uv, a managed Python 3.11 runtime, and PowerShell 7. An NVIDIA driver is
-optional for GPU transcription. The repository retains Murmur package, environment,
-and runtime names for compatibility.
+optional for GPU transcription. Building the main process (`bun run build` and `bun run dev`)
+also compiles `app/src/main/native/paste-helper.cs` into `app/resources/generated/paste-helper.exe`
+using Windows' in-box .NET Framework 4 compiler (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`).
+The repository retains Murmur package, environment, and runtime names for compatibility.
 
 ## Development
 
@@ -173,10 +175,10 @@ default `false`); automated pull request runs and default manual dispatches do n
 upload candidate assets. The isolated runner stages a verified set for lifecycle
 binding regardless of upload opt-in; it is otherwise discarded with the runner.
 
-When opted in, the workflow retains seven self-contained candidate assets
-(`Eve.Web.Setup.<version>.exe`, `murmur-<version>-x64.nsis.7z`, `latest.yml`,
-`THIRD_PARTY_NOTICES.txt`, `SHA256SUMS.txt`, `SHA512SUMS.txt`, and
-`eve-v<version>-artifact-manifest.json`) alongside separate QA evidence
+When opted in, the workflow retains the three release assets
+(`Eve.Web.Setup.<version>.exe`, `murmur-<version>-x64.nsis.7z`, and
+`SHA256SUMS.txt`) and the CI-only release manifest (`eve-v<version>-artifact-manifest.json`)
+alongside separate QA evidence
 (`candidate-payload-manifest.json`, `candidate-provenance.json`, and
 `candidate-phase-status.json`) with a 7-day retention limit and an explicit unsigned
 QA label (`eve-v<version>-unsigned-candidate-qa-<run-id>`).

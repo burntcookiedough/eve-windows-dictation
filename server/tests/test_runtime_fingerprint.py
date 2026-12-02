@@ -30,6 +30,9 @@ def _wire_health_dependencies(
         def status(self):
             return status
 
+        def snapshot(self, read_settings):
+            return self.status(), read_settings()
+
     monkeypatch.setattr(
         app_module,
         "get_session_manager",

@@ -1,7 +1,7 @@
 """Client-side event types for the voice transcription protocol."""
 
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import Protocol
 
 
 @dataclass

@@ -556,13 +556,9 @@ function Move-And-CleanBuildOutput {
     $winUnpacked = Join-Path $PSScriptRoot '..\app\release\win-unpacked'
     $winUnpacked = [System.IO.Path]::GetFullPath($winUnpacked)
 
-    $legalNotices = Join-Path $PSScriptRoot '..\app\resources\generated\legal\THIRD_PARTY_NOTICES.txt'
-    $legalNotices = [System.IO.Path]::GetFullPath($legalNotices)
-
     New-CandidateArtifactSet `
         -SourceBuildDir $source `
         -WinUnpackedDir $winUnpacked `
-        -LegalNoticesFile $legalNotices `
         -TargetDir $script:RetainedArtifactDir `
         -CandidateVersion $script:CandidateVersion `
         -ExpectedCommit $script:ExpectedCommit `
@@ -571,8 +567,7 @@ function Move-And-CleanBuildOutput {
     Set-CandidatePhaseStatus -PhaseName 'candidate_staging' -Status 'started'
     $names = @(
         "Eve.Web.Setup.$script:CandidateVersion.exe",
-        "murmur-$script:CandidateVersion-x64.nsis.7z",
-        'latest.yml'
+        "murmur-$script:CandidateVersion-x64.nsis.7z"
     )
     foreach ($name in $names) {
         $path = Join-Path $script:RetainedArtifactDir $name

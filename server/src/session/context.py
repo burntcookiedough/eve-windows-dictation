@@ -25,7 +25,6 @@ class SessionContext:
 
     # Configuration from start frame
     silence_timeout: float = 5.0
-    partial_emission_interval: float | None = None  # None = use server default
     speculative_partials: bool = False
     hotwords: str | None = None
 
