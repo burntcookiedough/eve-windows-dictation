@@ -163,6 +163,7 @@ def runtime_status_to_engine_payload(status: RuntimeStatus) -> dict[str, Any]:
     info: ModelInfo | None = None
     legacy_status = "loading"
     message: str | None = None
+    error_code: str | None = None
     pending: dict[str, Any] | None = None
     active_sessions = 0
     draining_sessions = 0
@@ -188,11 +189,13 @@ def runtime_status_to_engine_payload(status: RuntimeStatus) -> dict[str, Any]:
         info = status.current
         legacy_status = "error"
         message = status.error.message
+        error_code = status.error.code
         pending = {
             "engine": SUPPORTED_ENGINE_ID,
             "model": str(status.candidate),
             "status": "error",
             "message": status.error.message,
+            "error_code": status.error.code,
         }
     elif isinstance(status, Starting):
         legacy_status = "loading"
@@ -213,6 +216,8 @@ def runtime_status_to_engine_payload(status: RuntimeStatus) -> dict[str, Any]:
         payload["pending"] = pending
     if message is not None:
         payload["message"] = message
+    if error_code is not None:
+        payload["error_code"] = error_code
     return payload
 
 
