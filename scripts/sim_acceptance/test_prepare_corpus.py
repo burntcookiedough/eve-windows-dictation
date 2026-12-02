@@ -138,3 +138,53 @@ class CorpusDownloadTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                     prepare_corpus.source_file(root, pin)
             self.assertFalse((root / pin["filename"]).exists())
+
+
+class EntitySpanTests(unittest.TestCase):
+    def test_pronoun_one_is_not_annotated_as_number(self):
+        cases = (
+            "PLEASED WITH EVERY ONE PRESENT MONSIEUR",
+            "EVERY ONE COULD OBSERVE HIS AGITATION",
+            "YOU LOVE ANY ONE FORGIVE ME",
+            "EVERY ONE OF THEM COULD HELP ANY ONE OF US",
+            "NO ONE COULD TELL THEM APART FROM ONE ANOTHER",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual([span for span in prepare_corpus.entity_spans(text) if span[2] == "number"], [])
+
+    def test_real_numbers_and_names_remain_annotated(self):
+        text = "EVERY ONE OF THEM BOUGHT ONE HUNDRED AND TWENTY ONE BOOKS AND ONE MAP IN FRANCE"
+        spans = prepare_corpus.entity_spans(text)
+        words = prepare_corpus.normalize_text(text).split()
+        extracted = [(" ".join(words[start:end]), kind) for start, end, kind in spans]
+        self.assertEqual(
+            extracted,
+            [
+                ("one hundred and twenty one", "number"),
+                ("one", "number"),
+                ("france", "name-or-term"),
+            ],
+        )
+
+    def test_determiners_before_single_cardinal_keep_the_number(self):
+        for prefix in ("every", "any", "no", "each", "which", "this"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    prepare_corpus.entity_spans(f"{prefix} one car garage in France"),
+                    [[1, 2, "number"], [5, 6, "name-or-term"]],
+                )
+
+    def test_multiword_number_after_pronoun_prefix_remains_annotated(self):
+        text = "EVERY ONE HUNDRED MILES LOUIS SAW TWENTY ONE SHIPS"
+        spans = prepare_corpus.entity_spans(text)
+        words = prepare_corpus.normalize_text(text).split()
+        extracted = [(" ".join(words[start:end]), kind) for start, end, kind in spans]
+        self.assertEqual(
+            extracted,
+            [
+                ("one hundred", "number"),
+                ("louis", "name-or-term"),
+                ("twenty one", "number"),
+            ],
+        )

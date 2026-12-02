@@ -37,6 +37,10 @@ export class HotkeyGestureRecognizer {
   private activePress: ActivePress | null = null;
   private lastTapAtMs = 0;
 
+  get isHolding(): boolean {
+    return this.activePress?.kind === 'hold';
+  }
+
   keyDown(event: KeyEventSnapshot, hotkey: Hotkey): HotkeyGestureAction | null {
     if (this.activePress || !matchesHotkeyDown(event, hotkey)) {
       return null;
@@ -93,6 +97,12 @@ export class HotkeyGestureRecognizer {
 
   reset(): void {
     this.activePress = null;
+    this.lastTapAtMs = 0;
+  }
+
+  /** Like reset(), but a rejected press stays suppressed until its key is released. */
+  resetKeepingRejectedPress(): void {
+    if (this.activePress?.kind !== 'rejected') this.activePress = null;
     this.lastTapAtMs = 0;
   }
 }

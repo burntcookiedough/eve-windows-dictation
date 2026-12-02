@@ -14,6 +14,7 @@ from pathlib import Path
 from rapidfuzz.distance import Levenshtein
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.sim_acceptance.entity_audit import analyze as analyze_entities, normalizer as entity_normalizer
 from scripts.validation_harness import normalize_text
 
 CONFIGS = ("far-quiet", "far-moderate", "close-moderate", "close-quiet", "gpu-close-quiet")
@@ -91,10 +92,10 @@ def score_text(clip, hypothesis):
         if opcode.tag == "equal":
             matches.update(zip(range(opcode.src_start, opcode.src_end),
                                range(opcode.dest_start, opcode.dest_end)))
-    entities_exact = sum(
-        all(word in matches and (word == start or matches[word] == matches[word - 1] + 1)
-            for word in range(start, end))
-        for start, end, _ in clip["entities"]
+    entity_scores = (
+        analyze_entities(clip, hypothesis, entity_normalizer())
+        if clip["entities"]
+        else {"entities_exact": 0, "legacy_entities_exact": 0}
     )
     # Flag a chunk if fewer than half its words align, or if only one
     # word of a multiword chunk survives. This is a transcript heuristic.
@@ -117,7 +118,9 @@ def score_text(clip, hypothesis):
     duplicated = (occurrences(actual) - occurrences(reference)).total()
     return {
         **expected, "word_errors": Levenshtein.distance(reference, actual),
-        "entities_exact": entities_exact, "chunks_expected": len(chunks),
+        "entities_exact": entity_scores["entities_exact"],
+        "entities_literal_exact": entity_scores["legacy_entities_exact"],
+        "chunks_expected": len(chunks),
         "chunk_heuristic_missing": missing, "chunk_heuristic_repeated": duplicated,
         "output_sha256": text_hash(hypothesis), "empty": not actual,
     }
@@ -229,11 +232,24 @@ def assess(config, evidence):
 
     add("Long chunks", "0 dropped, 0 duplicated", "Chunk sequence verification unobserved", "OPEN")
 
-    def entity_ratio(group):
-        return ratio(group, "entities_exact", "entities_expected", empty_score=lambda _: 0, unit="entities")
+    def entity_ratio(group, field="entities_exact"):
+        return ratio(group, field, "entities_expected", empty_score=lambda _: 0, unit="entities")
 
-    exact, entities, _, attempted_entities, fraction = entity_ratio(rows)
+    exact, entities, scored_entities_n, attempted_entities, fraction = entity_ratio(rows)
     pct = rate(exact, entities)
+    methods = {
+        "Whisper-normalized" if "entities_literal_exact" in row else "literal"
+        for row in rows
+        if row.get("entities_expected") and row.get("entities_exact") is not None
+        and not (row.get("output_observed") and row.get("empty"))
+    }
+    method = " + ".join(sorted(methods)) or "no scored entity matches"
+    literal_detail = ""
+    if "Whisper-normalized" in methods:
+        literal_exact, literal_entities, literal_n, _, _ = entity_ratio(rows, "entities_literal_exact")
+        literal_detail = f", literal {fmt(rate(literal_exact, literal_entities))}% ({literal_exact}/{literal_entities})"
+        if literal_n != scored_entities_n:
+            literal_detail += f", n={literal_n}"
     entity_status = "OPEN"
     if len(rows) == 21 and attempted_entities:
         if rate(exact + attempted_entities - entities, attempted_entities) < 85:
@@ -241,7 +257,7 @@ def assess(config, evidence):
         elif rate(exact, attempted_entities) >= 85:
             entity_status = "PASS"
     add("Names / numbers / terms", "≥ 85% exact",
-        f"{fmt(pct)}% ({fraction}), Quick {entity_ratio(quick)[-1]}, Long {entity_ratio(long)[-1]}",
+        f"{method}: {fmt(pct)}% ({fraction}), Quick {entity_ratio(quick)[-1]}, Long {entity_ratio(long)[-1]}{literal_detail}",
         entity_status)
 
     def latency(group):
@@ -413,6 +429,8 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
         f"**{statuses['PASS']} pass · {statuses['FAIL']} fail · {statuses['OPEN']} open**", "",
         (f"Candidate commit `{expected_candidate['commit']}`, {candidate_source}. "
          f"Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
+        "Entity gate applies ≥ 85% to the method shown in each row. Whisper-normalized scores use "
+        "`whisper-normalization==1.0.0` with the literal score disclosed alongside them.",
         "",
         "| Config or gate | Metric | Frozen limit | Observed | Result |",
         "|---|---|---|---|---|",

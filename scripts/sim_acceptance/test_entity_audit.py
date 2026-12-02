@@ -7,8 +7,9 @@ from pathlib import Path
 
 from whisper_normalization import EnglishTextNormalizer
 
+from scripts.sim_acceptance import entity_audit
 from scripts.sim_acceptance.entity_audit import EntityAudit, analyze
-from scripts.sim_acceptance.score import CANDIDATE, text_hash
+from scripts.sim_acceptance.score import CANDIDATE, score_text, text_hash
 
 
 class EntityAuditTests(unittest.TestCase):
@@ -46,3 +47,24 @@ class EntityAuditTests(unittest.TestCase):
         self.assertEqual(trial["id"], "Q01")
         self.assertEqual(trial["cases"][0]["entity_index"], 0)
         self.assertEqual(trial["output_sha256"], text_hash(hypothesis))
+
+    def test_gate_scorer_reuses_shared_normalizer_and_matches_audit_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            audit = EntityAudit(Path(temp) / "audit.json", "close-quiet", CANDIDATE)
+        self.assertIs(audit.normalizer, entity_audit.normalizer())
+        clip = {
+            "reference": "Mr. Gray chose twenty one colours in France",
+            "entities": [
+                [0, 1, "name-or-term"],
+                [3, 5, "number"],
+                [5, 6, "name-or-term"],
+                [7, 8, "name-or-term"],
+            ],
+        }
+        hypothesis = "Mister Gray chose 21 colors in from"
+        audited = analyze(clip, hypothesis, audit.normalizer)
+        scored = score_text(clip, hypothesis)
+        self.assertEqual(scored["entities_exact"], audited["entities_exact"])
+        self.assertEqual(scored["entities_exact"], 3)
+        self.assertEqual(scored["entities_literal_exact"], audited["legacy_entities_exact"])
+        self.assertEqual(scored["entities_literal_exact"], 0)

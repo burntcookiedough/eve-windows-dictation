@@ -31,8 +31,11 @@ including 0.4 s of lead and tail guard each. Selection prefers more distinct
 speakers and references containing both numeric and names/terms spans. The
 predeclared proper-name and domain-term list is necessary because aligned
 references are upper-case. Multiword numbers retain their published form.
-The scorer counts contiguous exact normalized tokens at the aligned
-reference position.
+Reviewed pronominal contexts such as `every one could` and `any one of`
+are excluded from numeric spans. The entity gate compares Whisper-normalized tokens at the
+aligned reference position (`whisper-normalization==1.0.0`) against ≥ 85% and
+discloses the literal score alongside it. Report rows label the scoring
+method, including literal-only retained evidence.
 
 Long concatenates every ordered utterance of the longest test-clean reader
 and cycles that chapter sequence to reach exactly 1,800 s. The public test
