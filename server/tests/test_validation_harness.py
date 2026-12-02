@@ -13,9 +13,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.validation_harness import (
     BASE_FIXTURE_RECORD,
     IncompatiblePoolingError,
-    ValidationError,
     check_pooling_compatibility,
-    compute_cer,
     compute_wer,
     ensure_safe_external_path,
     generate_fixture_demonstration_records,
@@ -23,7 +21,6 @@ from scripts.validation_harness import (
     load_records_file,
     main,
     nearest_rank_percentile,
-    normalize_text,
     stratify_and_summarize,
     summarize_stratum,
     validate_record_dict,

@@ -256,16 +256,6 @@ def discover_models() -> list[dict[str, Any]]:
     ]
 
 
-def discover_engines() -> list[dict[str, Any]]:
-    """Deprecated transport alias for ``discover_models``.
-
-    It has no lifecycle or independent state.  Keep it until the Electron
-    settings client finishes the model-catalog migration.
-    """
-
-    return discover_models()
-
-
 def _module_is_available(module_name: str) -> bool:
     """Check an optional package without executing import-time model code."""
 
@@ -279,7 +269,6 @@ __all__ = [
     "SUPPORTED_ENGINE_ID",
     "SUPPORTED_ENGINE_NAME",
     "create_model_runtime",
-    "discover_engines",
     "discover_models",
     "get_model_runtime",
     "init_model_runtime",

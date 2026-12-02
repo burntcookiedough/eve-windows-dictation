@@ -19,8 +19,6 @@ from transcription.types import TranscribeOptions, TranscribeResult, TranscribeS
 def _settings(**overrides: object) -> SimpleNamespace:
     defaults = {
         "min_audio_for_transcription": 0.1,
-        "allow_overlapping_inference": False,
-        "transcription_max_workers": 1,
         "long_dictation_threshold_s": 30.0,
         "long_dictation_chunk_s": 25.0,
         "long_dictation_overlap_s": 0.75,

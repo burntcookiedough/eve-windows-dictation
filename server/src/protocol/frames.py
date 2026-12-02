@@ -1,7 +1,7 @@
 """Pydantic models for all protocol frame types."""
 
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, Field
 
@@ -29,15 +29,6 @@ class StartFrame(ControlFrameBase):
     speculative_partials: Annotated[
         bool, Field(strict=True, description="Enable speculative live text for the developer Lab")
     ] = False
-    partial_emission_interval: Annotated[
-        float | None,
-        Field(
-            default=None,
-            ge=0.1,
-            le=2.0,
-            description="Minimum seconds between partial emissions (uses server default if not provided)",
-        ),
-    ] = None
     hotwords: Annotated[
         str | None,
         Field(
@@ -57,7 +48,6 @@ class ReadyFrame(ControlFrameBase):
     """Server -> Client: Confirms session started, server is accepting audio."""
 
     type: Literal["ready"] = "ready"
-    engine: dict[str, Any] | None = None
 
 
 class ErrorFrame(ControlFrameBase):

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
 import app as app_module
@@ -21,7 +20,6 @@ from transcription.contracts import (
     Failed,
     ModelId,
     ModelInfo,
-    PreparationProgress,
     Preparing,
     PublicModelError,
     Ready,
@@ -136,13 +134,19 @@ async def test_settings_reload_persists_before_runtime_publication(monkeypatch: 
             publish()
             events.append(f"published:{config.get_settings().whisper_model}")
 
+        def schedule_prepare_and_activate(self, config_value, *, persist, publish):
+            return asyncio.create_task(
+                self.prepare_and_activate(config_value, persist=persist, publish=publish)
+            )
+
     monkeypatch.setattr(config, "_settings", committed)
     monkeypatch.setattr(app_module, "get_model_runtime", lambda: FakeRuntime())
     monkeypatch.setattr(app_module, "get_settings", config.get_settings)
     monkeypatch.setattr(app_module, "get_settings_with_metadata", lambda value: value.model_dump())
     monkeypatch.setattr(app_module, "get_session_manager", lambda: SimpleNamespace(active_count=0, max_sessions=10))
 
-    await app_module._prepare_runtime_background(FakeRuntime(), candidate, commit_on_success=True)
+    await app_module._schedule_runtime_prepare(FakeRuntime(), candidate)
+    await app_module._await_runtime_tasks()
 
     assert events == ["prepare:medium", "persisted:small", "published:medium"]
     assert config.get_settings() == candidate
