@@ -22,7 +22,7 @@ $allowed = @(
     'Write-Step', 'Assert-NoNvidiaDriver', 'Set-FunctionalHistoryPhase',
     'Assert-RetainedCandidateStaging', 'Download-VerifiedBaseline',
     'Initialize-PreseededSettings', 'Initialize-SyntheticSentinels',
-    'Invoke-Installer', 'Assert-Installed', 'Assert-SyntheticSentinels',
+    'Invoke-Installer', 'Assert-Installed', 'Assert-SyntheticSentinelSet',
     'Observe-RetainedHistoryLaunch', 'Invoke-HistoryDatabaseSeed', 'Uninstall-Current',
     'Assert-CandidateBinding', 'Stop-OwnedHistoryProcess', 'Write-FunctionalHistoryEvidence',
     'Join-Path', 'New-Item', 'Out-Null', 'Test-Path', 'Split-Path', 'Get-Content', 'Set-Content', 'Copy-Item',
@@ -60,10 +60,6 @@ $script:Stopped = $false
 $script:FunctionalHistoryComplete = $false
 
 . (Join-Path $PSScriptRoot '../../../scripts/installer-candidate-artifacts.ps1')
-$lifecycleAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../../../scripts/installer-lifecycle-ci.ps1'), [ref]$null, [ref]$null)
-$sentinelFn = @($lifecycleAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-SyntheticSentinels' }, $true))
-if ($sentinelFn.Count -ne 1) { throw 'Expected production Assert-SyntheticSentinels definition.' }
-Invoke-Expression $sentinelFn[0].Extent.Text
 $baselines = @(Get-UpgradeBaselines)
 
 $evidenceDir = Join-Path $script:RunRoot 'evidence'

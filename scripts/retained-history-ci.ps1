@@ -883,7 +883,7 @@ function Invoke-RetainedHistoryCi {
             Assert-RetainedCandidateStaging -RetainedDir $RetainedArtifactDir -CandidateArtifactDir $script:CandidateArtifactDir -Candidate $Candidate
             Invoke-Installer -Installer $candidateInstaller -InstallDir $baselineInstallDir
             Assert-Installed -Version $script:CandidateVersion -VerifyCandidatePayload
-            Assert-SyntheticSentinels
+            Assert-SyntheticSentinelSet -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_upgrade" -Status 'passed'
 
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_upgrade_read_mutate" -Status 'started'
@@ -892,7 +892,7 @@ function Invoke-RetainedHistoryCi {
 
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_relaunch_verify" -Status 'started'
             $obsRelaunch = Observe-RetainedHistoryLaunch -Phase 'candidate-relaunch-verify' -InstallDir $baselineInstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
-            Assert-SyntheticSentinels
+            Assert-SyntheticSentinelSet -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_relaunch_verify" -Status 'passed' -Observations $obsRelaunch.observations
 
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_uninstall" -Status 'started'
@@ -902,12 +902,12 @@ function Invoke-RetainedHistoryCi {
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_rollback_install" -Status 'started'
             Invoke-Installer -Installer $baselineInstaller -InstallDir $baselineInstallDir
             Assert-Installed -Version $baseline.Version
-            Assert-SyntheticSentinels
+            Assert-SyntheticSentinelSet -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_rollback_install" -Status 'passed'
 
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_rollback_read" -Status 'started'
             $obsRollback = Observe-RetainedHistoryLaunch -Phase 'baseline-rollback-read' -InstallDir $baselineInstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
-            Assert-SyntheticSentinels
+            Assert-SyntheticSentinelSet -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_rollback_read" -Status 'passed' -Observations $obsRollback.observations
 
             Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_uninstall" -Status 'started'

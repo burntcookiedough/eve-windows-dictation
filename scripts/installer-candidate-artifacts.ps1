@@ -44,6 +44,24 @@ function Get-UpgradeBaselines {
     )
 }
 
+function Assert-SyntheticSentinelSet {
+    param(
+        [Parameter(Mandatory)][string]$UserDataDir,
+        [Parameter(Mandatory)][string]$CacheRoot,
+        [Parameter(Mandatory)][string]$GpuPackRoot
+    )
+    $checks = @(
+        @((Join-Path $UserDataDir 'installer-lifecycle-sentinel.txt'), 'eve-alpha7-profile-sentinel', 'Synthetic Eve profile sentinel was removed or changed.'),
+        @((Join-Path $CacheRoot 'installer-lifecycle-sentinel.txt'), 'eve-alpha7-cache-sentinel', 'Synthetic model cache sentinel was removed or changed.'),
+        @((Join-Path $GpuPackRoot 'installer-lifecycle-sentinel.txt'), 'eve-alpha7-gpu-pack-sentinel', 'Synthetic GPU pack sentinel was removed or changed.')
+    )
+    foreach ($check in $checks) {
+        if (-not (Test-Path -LiteralPath $check[0] -PathType Leaf) -or (Get-Content -LiteralPath $check[0] -Raw) -ne $check[1]) {
+            throw $check[2]
+        }
+    }
+}
+
 function Assert-ExpectedCommit {
     param([Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][string]$RepoRoot)
     if ($Commit -cnotmatch '^[0-9a-f]{40}$') { throw 'ExpectedCommit must be a lowercase 40-character SHA.' }

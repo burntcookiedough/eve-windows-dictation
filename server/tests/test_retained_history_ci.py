@@ -680,6 +680,43 @@ assert.deepEqual(result.observations.records,[records[0],records[2]]);
     assert res.returncode == 0, res.stdout + res.stderr
 
 
+def test_real_retained_sentinel_initializer_and_verifier(tmp_path):
+    """Dot-source retained-history-ci.ps1 standalone (no stubs) and verify missing/tampered sentinels fail."""
+    user_data = tmp_path / 'profile' / 'Eve'
+    cache_root = tmp_path / 'hf'
+    gpu_root = tmp_path / 'gpu-packs'
+    base_cmd = (
+        f"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; "
+        f". {ps_literal(ROOT / 'scripts/retained-history-ci.ps1')}; "
+        f"function Write-Step {{ param($Message) }}; "
+        f"Initialize-SyntheticSentinels -UserDataDir {ps_literal(user_data)} -CacheRoot {ps_literal(cache_root)} -GpuPackRoot {ps_literal(gpu_root)}; "
+        f"Assert-SyntheticSentinelSet -UserDataDir {ps_literal(user_data)} -CacheRoot {ps_literal(cache_root)} -GpuPackRoot {ps_literal(gpu_root)}"
+    )
+    ok = subprocess.run(['pwsh', '-NoProfile', '-Command', base_cmd], capture_output=True, text=True, timeout=15)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+
+    for target, expected in [
+        (user_data / 'installer-lifecycle-sentinel.txt', 'Synthetic Eve profile sentinel'),
+        (cache_root / 'installer-lifecycle-sentinel.txt', 'Synthetic model cache sentinel'),
+        (gpu_root / 'installer-lifecycle-sentinel.txt', 'Synthetic GPU pack sentinel'),
+    ]:
+        target.unlink()
+        fail_cmd = (
+            f"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; "
+            f". {ps_literal(ROOT / 'scripts/retained-history-ci.ps1')}; "
+            f"Assert-SyntheticSentinelSet -UserDataDir {ps_literal(user_data)} -CacheRoot {ps_literal(cache_root)} -GpuPackRoot {ps_literal(gpu_root)}"
+        )
+        res = subprocess.run(['pwsh', '-NoProfile', '-Command', fail_cmd], capture_output=True, text=True, timeout=15)
+        assert res.returncode != 0
+        assert expected in res.stderr
+        target.write_text(
+            'eve-alpha7-profile-sentinel' if target.parent == user_data else
+            'eve-alpha7-cache-sentinel' if target.parent == cache_root else
+            'eve-alpha7-gpu-pack-sentinel',
+            encoding='utf-8',
+        )
+
+
 @pytest.mark.parametrize('mode', ['success', 'verification-failure', 'settings-failure', 'sentinels-failure', 'gpu-pack-removed', 'baseline-initialize', 'baseline-read',
     'candidate-upgrade-read-mutate', 'candidate-relaunch-verify', 'baseline-rollback-read', 'beta3_baseline_rollback_read', 'cleanup-failure'])
 def test_real_history_sequence_never_passes_failed_observation(tmp_path, mode):

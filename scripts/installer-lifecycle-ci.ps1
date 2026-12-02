@@ -409,19 +409,7 @@ function Assert-Installed {
 }
 
 function Assert-SyntheticSentinels {
-    $userData = Join-Path $script:ProfileRoot 'Eve'
-    $profileSentinel = Join-Path $userData 'installer-lifecycle-sentinel.txt'
-    $cacheSentinel = Join-Path $script:CacheRoot 'installer-lifecycle-sentinel.txt'
-    $gpuPackSentinel = Join-Path $script:GpuPackRoot 'installer-lifecycle-sentinel.txt'
-    if (-not (Test-Path -LiteralPath $profileSentinel -PathType Leaf) -or (Get-Content -LiteralPath $profileSentinel -Raw) -ne 'eve-alpha7-profile-sentinel') {
-        throw 'Synthetic Eve profile sentinel was removed or changed.'
-    }
-    if (-not (Test-Path -LiteralPath $cacheSentinel -PathType Leaf) -or (Get-Content -LiteralPath $cacheSentinel -Raw) -ne 'eve-alpha7-cache-sentinel') {
-        throw 'Synthetic model cache sentinel was removed or changed.'
-    }
-    if (-not (Test-Path -LiteralPath $gpuPackSentinel -PathType Leaf) -or (Get-Content -LiteralPath $gpuPackSentinel -Raw) -ne 'eve-alpha7-gpu-pack-sentinel') {
-        throw 'Synthetic GPU pack sentinel was removed or changed.'
-    }
+    Assert-SyntheticSentinelSet -UserDataDir (Join-Path $script:ProfileRoot 'Eve') -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
 }
 
 function Launch-And-Verify {
