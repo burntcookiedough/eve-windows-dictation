@@ -27,6 +27,7 @@ from transcription.contracts import (
     Stopping,
     WhisperConfig,
 )
+from transcription.errors import CudaLoadError, iter_exception_chain
 
 logger = logging.getLogger(__name__)
 _SnapshotValue = TypeVar("_SnapshotValue")
@@ -573,7 +574,14 @@ class ModelRuntime:
 def _public_error(exc: BaseException) -> PublicModelError:
     """Map native/provider failures to bounded, stable public diagnostics."""
 
-    text = _exception_text(exc)
+    chain = iter_exception_chain(exc)
+    cuda_error = next((item for item in chain if isinstance(item, CudaLoadError)), None)
+    if cuda_error is not None:
+        return PublicModelError(
+            code=cuda_error.code,
+            message=str(cuda_error),
+        )
+    text = "\n".join(str(item).lower() for item in chain)
     if any(marker in text for marker in ("401", "unauthorized", "invalid token", "oauth token")):
         return PublicModelError(
             code="authentication_failed",
@@ -594,29 +602,10 @@ def _public_error(exc: BaseException) -> PublicModelError:
             code="provider_unreachable",
             message="Eve could not reach the model provider.",
         )
-    if any(marker in text for marker in ("cuda", "cudnn", "cublas", "cudart")):
-        return PublicModelError(
-            code="cuda_unavailable",
-            message="The selected model could not initialize the CUDA runtime.",
-        )
     return PublicModelError(
         code="preparation_failed",
         message="The selected speech model could not be prepared.",
     )
-
-
-def _exception_text(exc: BaseException) -> str:
-    seen: set[int] = set()
-    pending: list[BaseException | None] = [exc]
-    messages: list[str] = []
-    while pending:
-        current = pending.pop()
-        if current is None or id(current) in seen:
-            continue
-        seen.add(id(current))
-        messages.append(str(current).lower())
-        pending.extend((current.__cause__, current.__context__))
-    return "\n".join(messages)
 
 
 __all__ = ["ModelRuntime", "SessionLease"]

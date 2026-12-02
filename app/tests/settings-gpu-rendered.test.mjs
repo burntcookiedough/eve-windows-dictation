@@ -1,47 +1,21 @@
-import { afterAll, expect, test } from 'bun:test';
-import { promises as fs } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { resolve, relative, isAbsolute, basename } from 'node:path';
-import { createServer } from 'node:net';
+import { expect, test } from 'bun:test';
+import { resolve } from 'node:path';
+import {
+  appRoot,
+  isElectronLaunchAllowed,
+  runRenderedElectronFixture,
+} from './support/launch-electron.mjs';
 
-const appRoot = resolve(import.meta.dir, '..');
-const portProbe = createServer();
-await new Promise((resolvePort, rejectPort) => {
-  portProbe.once('error', rejectPort);
-  portProbe.listen(0, '127.0.0.1', resolvePort);
-});
-const port = portProbe.address().port;
-await new Promise((resolveClose, rejectClose) => portProbe.close((error) => error ? rejectClose(error) : resolveClose()));
-const vite = Bun.spawn(['node', resolve(appRoot, 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1'], {
-  cwd: appRoot, env: { ...process.env, MURMUR_DEV_PORT: String(port) }, stdout: 'ignore', stderr: 'pipe', windowsHide: true,
-});
-afterAll(async () => { vite.kill(); await vite.exited; });
-
-test('production Settings GPU controls work offline, confirm removal, preserve preferences and keep progress local', async () => {
-  const url = `http://127.0.0.1:${port}/app/fixtures/settings-gpu-fixture.html`;
-  let available = false;
-  for (let attempt = 0; attempt < 150; attempt++) {
-    try { if ((await fetch(url)).ok) { available = true; break; } } catch {}
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-  }
-  if (!available) {
-    vite.kill();
-    await vite.exited;
-    throw new Error(`GPU fixture server did not start: ${await new Response(vite.stderr).text()}`);
-  }
-  expect(available).toBeTrue();
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const child = Bun.spawn([resolve(appRoot, 'node_modules/electron/dist/electron.exe'), resolve(appRoot, 'tests/fixtures/settings-gpu-electron.cjs'), url], {
-    cwd: appRoot, env, stdout: 'pipe', stderr: 'pipe', windowsHide: true,
-  });
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  const target = resolve(tmpdir(), `eve-settings-gpu-${child.pid}`);
-  const within = relative(resolve(tmpdir()), target);
-  if (!within || within.startsWith('..') || isAbsolute(within) || !basename(target).startsWith('eve-settings-gpu-')) throw new Error('Unsafe fixture cleanup');
-  await fs.rm(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  if (code !== 0) throw new Error(`GPU rendered fixture failed: ${stderr || stdout}`);
-  const result = JSON.parse(stdout);
+test.skipIf(!isElectronLaunchAllowed())(
+  'production Settings GPU controls work offline, confirm removal, preserve preferences and keep progress local',
+  async () => {
+    const result = await runRenderedElectronFixture({
+      fixturePath: '/tests/fixtures/ui/settings-gpu-fixture.html',
+      runnerPath: resolve(appRoot, 'tests/fixtures/settings-gpu-electron.cjs'),
+      timeoutMs: 30_000,
+      userDataPrefix: 'eve-settings-gpu-',
+      label: 'GPU rendered fixture',
+    });
   expect(result.ready.repair).toBeTrue();
   expect(result.confirmation.calls).toEqual([]);
   expect(result.confirmation.focus).toBe('cancel');
@@ -80,4 +54,6 @@ test('production Settings GPU controls work offline, confirm removal, preserve p
     expect(layout.local).toBeTrue();
     expect(layout.value).toBe(62);
   }
-}, 30000);
+  },
+  45_000,
+);

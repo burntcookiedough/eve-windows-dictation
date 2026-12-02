@@ -1,126 +1,27 @@
-import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, promises as fs } from 'node:fs';
+import { describe, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { createServer } from 'node:net';
 import { resolve } from 'node:path';
+import {
+  appRoot,
+  isElectronLaunchAllowed,
+  runRenderedElectronFixture,
+} from './support/launch-electron.mjs';
 
-const appRoot = resolve(import.meta.dir, '..');
 const screenshotDir = resolve(tmpdir(), `eve-history-export-screenshots-${process.pid}`);
-// Ask Windows for an available port rather than assuming a fixed range is free.
-const probe = createServer();
-await new Promise((resolve, reject) => {
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', resolve);
-});
-const address = probe.address();
-await new Promise((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-if (!address || typeof address === 'string') throw new Error('Expected an ephemeral port');
-const vitePort = address.port;
-const fixtureTimeoutMs = 45_000;
-const fixtureUrl = `http://127.0.0.1:${vitePort}/app/fixtures/history-export-fixture.html`;
-const vite = Bun.spawn(['node', resolve(appRoot, 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1'], {
-  cwd: appRoot,
-  env: { ...process.env, MURMUR_DEV_PORT: String(vitePort) },
-  stdout: 'ignore',
-  stderr: 'pipe',
-  windowsHide: true,
-});
+const electronAllowed = isElectronLaunchAllowed();
+const result = electronAllowed
+  ? await runRenderedElectronFixture({
+      fixturePath: '/tests/fixtures/ui/history-export-fixture.html',
+      runnerPath: resolve(appRoot, 'tests/fixtures/history-export-electron.cjs'),
+      env: { EVE_HISTORY_EXPORT_SCREENSHOT_DIR: screenshotDir },
+      timeoutMs: 45_000,
+      userDataPrefix: 'eve-history-export-',
+      label: 'History export fixture',
+    })
+  : null;
 
-let viteStopped = false;
-async function stopVite() {
-  if (viteStopped) return;
-  viteStopped = true;
-  vite.kill();
-  await vite.exited;
-}
-
-afterAll(stopVite);
-
-async function readFixtureOutput(stream, onChunk) {
-  const decoder = new TextDecoder();
-  let text = '';
-  for await (const chunk of stream) {
-    const part = decoder.decode(chunk, { stream: true });
-    text += part;
-    onChunk(part);
-  }
-  const final = decoder.decode();
-  onChunk(final);
-  return text + final;
-}
-
-function redactFixturePaths(text) {
-  for (const root of [tmpdir(), appRoot]) {
-    for (const spelling of [root, root.replaceAll('\\', '/'), JSON.stringify(root).slice(1, -1)]) {
-      text = text.replaceAll(spelling, '<fixture-root>');
-    }
-  }
-  return text;
-}
-
-let result;
-try {
-  let fixtureReady = false;
-  for (let attempt = 0; attempt < 300; attempt += 1) {
-    try {
-      if ((await fetch(fixtureUrl)).ok) {
-        fixtureReady = true;
-        break;
-      }
-    } catch {}
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-  }
-  if (!fixtureReady) {
-    await stopVite();
-    const stderr = await new Response(vite.stderr).text();
-    throw new Error(`History export fixture server did not start: ${stderr}`);
-  }
-
-  const child = Bun.spawn([
-    resolve(appRoot, 'node_modules/electron/dist/electron.exe'),
-    resolve(appRoot, 'tests/fixtures/history-export-electron.cjs'),
-    fixtureUrl,
-  ], {
-    cwd: appRoot,
-    env: { ...process.env, EVE_HISTORY_EXPORT_SCREENSHOT_DIR: screenshotDir },
-    stdout: 'pipe',
-    stderr: 'pipe',
-    windowsHide: true,
-  });
-  let watchdog;
-  let stdoutTail = '';
-  let stderrTail = '';
-  const stdoutRead = readFixtureOutput(child.stdout, part => { stdoutTail = redactFixturePaths(stdoutTail + part).slice(-8192); });
-  const stderrRead = readFixtureOutput(child.stderr, part => { stderrTail = redactFixturePaths(stderrTail + part).slice(-8192); });
-  const completed = Promise.all([
-    stdoutRead,
-    stderrRead,
-    child.exited,
-  ]).then(([stdout, stderr, code]) => ({ kind: 'completed', stdout, stderr, code }));
-  const timedOut = new Promise((resolveTimeout) => {
-    watchdog = setTimeout(() => resolveTimeout({ kind: 'timeout' }), fixtureTimeoutMs);
-  });
-  const outcome = await Promise.race([completed, timedOut]);
-  clearTimeout(watchdog);
-  if (outcome.kind === 'timeout') {
-    child.kill();
-    await Promise.race([Promise.allSettled([stdoutRead, stderrRead, child.exited]), new Promise((resolveWait) => setTimeout(resolveWait, 5000))]);
-    await fs.rm(resolve(tmpdir(), `eve-history-export-${child.pid}`), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-    throw new Error(`History export fixture exceeded its ${fixtureTimeoutMs}ms watchdog and was terminated\nstdout tail:\n${redactFixturePaths(stdoutTail)}\nstderr tail:\n${redactFixturePaths(stderrTail)}`);
-  }
-  const { stdout, stderr, code } = outcome;
-  if (code !== 0) {
-    await fs.rm(resolve(tmpdir(), `eve-history-export-${child.pid}`), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-    throw new Error(`History export fixture exited ${code}: ${stderr || stdout}`);
-  }
-  result = JSON.parse(stdout);
-  await fs.rm(result.userDataPath, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-} catch (error) {
-  await stopVite();
-  throw error;
-}
-
-describe('rendered History export controls', () => {
+describe.skipIf(!electronAllowed)('rendered History export controls', () => {
   test('contains controls without horizontal overflow at narrow widths and 200% zoom', () => {
     expect(result.measurements.length).toBe(5);
     for (const measurement of result.measurements) {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { isPerfTraceEnabled, perfTraceManager as manager, validateCorrelationId } from '../src/main/services/perf-trace.js';
 import { OverlayPerfObserver } from '../src/renderer/overlay/perf-observation.js';
-import { IsolatedEditorObserver } from '../src/renderer/app/fixtures/isolated-editor-observer.js';
+import { IsolatedEditorObserver } from './fixtures/ui/isolated-editor-observer.js';
 import { addTransport } from '../src/main/lib/logger.js';
 import type { ClientPerfTrace, PastePreDispatchReason } from '../src/main/services/perf-trace.js';
 const loggedTraces: ClientPerfTrace[] = [];

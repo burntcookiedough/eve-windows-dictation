@@ -1,144 +1,27 @@
-import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, promises as fs } from 'node:fs';
+import { describe, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { resolve } from 'node:path';
+import {
+  appRoot,
+  isElectronLaunchAllowed,
+  runRenderedElectronFixture,
+} from './support/launch-electron.mjs';
 
-const appRoot = resolve(import.meta.dir, '..');
-const fixtureTempRoot = resolve(tmpdir());
-const screenshotDir = resolve(fixtureTempRoot, 'eve-phase3-settings-server-screenshots');
-const viteStartPort = 5173;
-const maxViteStartAttempts = 32;
+const screenshotDir = resolve(tmpdir(), 'eve-phase3-settings-server-screenshots');
+const electronAllowed = isElectronLaunchAllowed();
+const result = electronAllowed
+  ? await runRenderedElectronFixture({
+      fixturePath: '/tests/fixtures/ui/settings-server-fixture.html',
+      runnerPath: resolve(appRoot, 'tests/fixtures/settings-server-electron.cjs'),
+      env: { EVE_PHASE3_SCREENSHOT_DIR: screenshotDir },
+      userDataPrefix: 'eve-settings-server-',
+      label: 'Electron Server fixture',
+    })
+  : null;
+const measurements = result?.measurements;
 
-function isAddressInUseError(message) {
-  return /EADDRINUSE|address already in use|address-in-use|port \d+ is already in use/i.test(message);
-}
-
-function spawnVite(port) {
-  return Bun.spawn([
-    'node',
-    resolve(appRoot, 'node_modules/vite/bin/vite.js'),
-    '--host',
-    '127.0.0.1',
-  ], {
-    cwd: appRoot,
-    env: { ...process.env, MURMUR_DEV_PORT: String(port) },
-    stdout: 'ignore',
-    stderr: 'pipe',
-    windowsHide: true,
-  });
-}
-
-async function stopOwnedVite(viteProcess) {
-  if (viteProcess.exitCode === null) viteProcess.kill();
-  await viteProcess.exited;
-}
-
-async function readViteStderr(viteProcess) {
-  await viteProcess.exited;
-  return new Response(viteProcess.stderr).text();
-}
-
-async function startViteFixture() {
-  let lastAddressError = '';
-
-  for (let attempt = 0; attempt < maxViteStartAttempts; attempt += 1) {
-    const port = viteStartPort + attempt;
-    const viteProcess = spawnVite(port);
-
-    try {
-      await waitForFixtureServer(port, viteProcess);
-      return { port, viteProcess };
-    } catch (error) {
-      const processExited = viteProcess.exitCode !== null;
-      const stderr = processExited ? await readViteStderr(viteProcess) : '';
-      await stopOwnedVite(viteProcess);
-
-      if (!processExited || !isAddressInUseError(stderr)) {
-        const detail = stderr || (error instanceof Error ? error.message : String(error));
-        throw new Error(`Vite fixture server failed on port ${port}: ${detail}`);
-      }
-
-      lastAddressError = stderr;
-    }
-  }
-
-  throw new Error(`Vite fixture server exhausted ${maxViteStartAttempts} startup attempts: ${lastAddressError}`);
-}
-
-const { port: vitePort, viteProcess } = await startViteFixture();
-const fixtureUrl = `http://127.0.0.1:${vitePort}/app/fixtures/settings-server-fixture.html`;
-const electronPath = resolve(appRoot, 'node_modules/electron/dist/electron.exe');
-const runnerPath = resolve(appRoot, 'tests/fixtures/settings-server-electron.cjs');
-
-function assertSafeUserDataPath(target) {
-  const resolvedTarget = resolve(target);
-  const relativeTarget = relative(fixtureTempRoot, resolvedTarget);
-  if (!relativeTarget || relativeTarget.startsWith('..') || isAbsolute(relativeTarget) || !basename(resolvedTarget).startsWith('eve-settings-server-')) {
-    throw new Error(`Refusing to remove unexpected fixture path: ${resolvedTarget}`);
-  }
-  return resolvedTarget;
-}
-
-async function cleanupUserData(target) {
-  const resolvedTarget = assertSafeUserDataPath(target);
-  await fs.rm(resolvedTarget, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  return existsSync(resolvedTarget);
-}
-
-async function waitForFixtureServer(port, process) {
-  const url = `http://127.0.0.1:${port}/app/fixtures/settings-server-fixture.html`;
-
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (process.exitCode !== null) {
-      throw new Error(`Vite fixture server exited with code ${process.exitCode}`);
-    }
-    try {
-      const response = await fetch(url);
-      if (response.ok) return;
-    } catch {
-      // Vite is still starting.
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-  }
-  throw new Error(`Vite fixture server did not start on port ${port}`);
-}
-
-function runElectron() {
-  const child = Bun.spawn([electronPath, runnerPath, fixtureUrl], {
-    cwd: appRoot,
-    env: { ...process.env, EVE_PHASE3_SCREENSHOT_DIR: screenshotDir },
-    stdout: 'pipe',
-    stderr: 'pipe',
-    windowsHide: true,
-  });
-  return Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]).then(async ([stdout, stderr, code]) => {
-    let result = null;
-    let parseError = null;
-    try {
-      result = JSON.parse(stdout);
-    } catch (error) {
-      parseError = error;
-    }
-    const userDataPath = result?.userDataPath ?? resolve(fixtureTempRoot, `eve-settings-server-${child.pid}`);
-    const userDataExists = await cleanupUserData(userDataPath);
-    if (code !== 0) throw new Error(`Electron Server fixture exited with ${code}: ${stderr || stdout}`);
-    if (!result) throw new Error(`Electron Server fixture returned invalid JSON: ${parseError}\n${stderr}\n${stdout}`);
-    return { ...result, userDataExists };
-  });
-}
-
-afterAll(async () => {
-  await stopOwnedVite(viteProcess);
-});
-
-const result = await runElectron();
-const { measurements } = result;
-
-describe('rendered Phase 3 Server and diagnostics fixture', () => {
+describe.skipIf(!electronAllowed)('rendered Phase 3 Server and diagnostics fixture', () => {
   test('keeps server labels and runtime values readable on the light surface', () => {
     const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(Number).map(c => {
       const v = c / 255;

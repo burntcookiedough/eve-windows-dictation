@@ -92,7 +92,7 @@ Initiates a transcription session.
 | `frame` | string | yes | `"control"` |
 | `type` | string | yes | `"start"` |
 | `trace_id` | string | no | Optional correlation token (1–64 chars `[a-zA-Z0-9_.-]`); see [Optional test timing diagnostics](#optional-test-timing-diagnostics) |
-| `silence_timeout` | number | yes | Seconds of silence before auto-stop |
+| `silence_timeout` | number | yes | Finite positive number of seconds of silence before auto-stop |
 | `speculative_partials` | boolean | no | Defaults to false. The developer Lab sends true to receive live drafts below the long dictation threshold. |
 | `hotwords` | string | no | Comma-separated hint phrases to bias recognition toward custom terms |
 
@@ -100,6 +100,9 @@ Initiates a transcription session.
 - Valid: respond with `ready`, begin accepting audio frames
 - Already received `start` this session: ignore silently
 - Missing/invalid fields: respond with `error` (code `invalid_start`), close connection
+
+Long dictation stops after 10 minutes of silence. Toggle Quick uses the
+configured silence timeout and defaults to 15 seconds.
 
 Omitting `speculative_partials` now selects final-only dictation, including
 hold-to-talk Quick, toggle Quick, and Long. The server processes incoming PCM
@@ -561,6 +564,22 @@ A session ends when any of the following occur:
 4. **Fatal error** — Server sends `error` and closes without a successful `final`. A finalization failure uses the incomplete-recovery sequence above, including `closing`; earlier fatal protocol errors may close immediately.
 
 5. **Non-fatal warning** — Server may send `warning` at any time during an active session. Session continues.
+
+## HTTP `/health` Engine Status and GPU Fallback
+
+`GET /health` (and `engine_status` in `GET`/`PATCH /settings`) reports model readiness under `engine`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `current` | string | Active engine ID (`"whisper"`) |
+| `status` | string | `"loading"`, `"ready"`, or `"error"` |
+| `message` | string | Optional bounded human-readable status or error message |
+| `error_code` | string | Present when `status` is `"error"`: `"cuda_dll_missing"`, `"cuda_unavailable"`, `"authentication_failed"`, `"repository_unavailable"`, `"offline_cache_miss"`, `"provider_unreachable"`, or `"preparation_failed"` |
+| `pending` | object | Optional candidate preparation state; includes `error_code` when `pending.status` is `"error"` |
+
+`cuda_dll_missing` is emitted only when a missing/unloadable CUDA runtime DLL (`cublas`, `cudart`, `cufft`, `cudnn`) is detected; other CUDA initialization failures use the generic `"cuda_unavailable"` code.
+
+When the desktop app launches a managed server with the optional GPU runtime and initial model loading reports a typed CUDA load error (`"cuda_dll_missing"` or `"cuda_unavailable"`), `ServerManager` stops that server, releases its GPU pack lease once, and restarts once CPU-only for the current app session with `MURMUR_WHISPER_DEVICE=cpu` and `MURMUR_WHISPER_MODEL=small`. Non-CUDA failures (such as `"preparation_failed"` from disk preflight or `"offline_cache_miss"`) stay errors without a GPU fallback restart. Saved `server-settings.json` preferences are not overwritten, the `"GPU unavailable — running on CPU"` notice is surfaced in `diagnostics.warnings` only once the CPU server is ready, there is no retry loop if CPU fails, and the next app start tries GPU again. Hung CUDA load detection is tracked separately (#308).
 
 ## Optional test timing diagnostics
 

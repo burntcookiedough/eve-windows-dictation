@@ -1,8 +1,8 @@
 import { mount } from 'svelte';
 import { DEFAULT_SETTINGS, type GpuPackState } from '$shared/types';
-import SettingsView from '../views/SettingsView.svelte';
-import { serverStatusState } from '../server-status';
-import '../app.css';
+import SettingsView from '../../../src/renderer/app/views/SettingsView.svelte';
+import { serverStatusState } from '../../../src/renderer/app/server-status';
+import '../../../src/renderer/app/app.css';
 
 // This fixture mounts the production Settings view with isolated, synthetic IPC.
 const packId = 'a'.repeat(64);
