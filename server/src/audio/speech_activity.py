@@ -89,6 +89,7 @@ class SpeechActivity:
         self._silero: _SileroStream | None = None
         self._use_energy = False
         self._active = False
+        self._window_speech = bytearray()  # One flag per processed window.
 
     def append(self, samples: NDArray[np.int16]) -> None:
         audio = np.concatenate((self._remainder, samples.astype(np.float32) / 32768.0))
@@ -153,8 +154,25 @@ class SpeechActivity:
         """Only Silero activity can establish a boundary without overlap."""
         return self.last_speech_sample if self._silero is not None else None
 
+    def speech_runs(self, start: int, end: int) -> list[tuple[int, int]]:
+        """Speech runs as sample ranges, clipped to ``[start, end)``."""
+        runs: list[tuple[int, int]] = []
+        first = max(0, start) // WINDOW_SAMPLES
+        last = min(end + WINDOW_SAMPLES - 1, self.processed_samples) // WINDOW_SAMPLES
+        for window in range(first, last):
+            if not self._window_speech[window]:
+                continue
+            run_start = max(start, window * WINDOW_SAMPLES)
+            run_end = min(end, (window + 1) * WINDOW_SAMPLES)
+            if runs and runs[-1][1] >= run_start:
+                runs[-1] = (runs[-1][0], run_end)
+            else:
+                runs.append((run_start, run_end))
+        return runs
+
     def _advance(self, active: bool) -> None:
         self.processed_samples += WINDOW_SAMPLES
         self._active = active
+        self._window_speech.append(1 if active else 0)
         if active:
             self.last_speech_sample = self.processed_samples

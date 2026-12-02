@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from audio.buffer import AudioBuffer
+from audio.speech_activity import SpeechActivity
 from transcription.errors import VramExhaustedError
 from transcription.types import TranscribeResult
 import transcription.processor as processor_module
@@ -59,6 +60,7 @@ async def test_transcribe_final_preserves_incomplete_result_after_vram_oom(
         audio_buffer=_audio_buffer(),
         hotwords=None,
         last_partial_text="",
+        speech_activity=SpeechActivity(),
     )
     processor = processor_module.TranscriptionProcessor(context)
 
