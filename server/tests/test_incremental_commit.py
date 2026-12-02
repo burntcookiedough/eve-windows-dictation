@@ -32,8 +32,6 @@ ACTIVE_RMS = 500.0 / 32768.0
 def _settings(**overrides: object) -> SimpleNamespace:
     values = {
         "min_audio_for_transcription": 0.1,
-        "allow_overlapping_inference": False,
-        "transcription_max_workers": 1,
         "long_dictation_threshold_s": 30.0,
         "long_dictation_chunk_s": 25.0,
         "long_dictation_overlap_s": 0.75,

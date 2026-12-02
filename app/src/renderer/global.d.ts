@@ -1,8 +1,6 @@
 import type { MurmurAPI } from '../main/preload/overlay.js';
 import type {
-  AvailableEngine,
   ConnectionStatePayload,
-  EngineStatus,
   GpuPackState,
   HistoryEntryWithGroup,
   HistoryDeleteResult,
@@ -83,8 +81,6 @@ declare global {
       removeServerListeners: () => void;
       getServerSettings: () => Promise<ServerSettingsResponse>;
       updateServerSettings: (patch: Record<string, unknown>) => Promise<ServerSettingsResponse>;
-      getEngineStatus: () => Promise<EngineStatus>;
-      getAvailableEngines: () => Promise<AvailableEngine[]>;
       getReleaseUpdateNotice: () => Promise<ReleaseUpdateNotice | null>;
       dismissReleaseUpdate: (version: string) => Promise<void>;
       openReleasePage: (url: string) => Promise<void>;

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from audio.parser import AudioFrame, ParseError, parse_audio_frame
-from protocol.constants import HEADER_SIZE, MAX_FRAME_SAMPLES
+from protocol.constants import MAX_FRAME_SAMPLES
 
 
 def make_audio_frame(sequence: int, samples: np.ndarray, flags: int = 0) -> bytes:

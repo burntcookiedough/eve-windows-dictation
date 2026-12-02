@@ -22,7 +22,6 @@ Verifies:
    - Primary trial records survive sidecar error.
    - Default record write unchanged.
 """
-import asyncio
 import copy
 from contextlib import ExitStack
 import io
@@ -40,7 +39,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.accuracy_scoring import (
     AccuracyAccumulator,
     decompose_chars,
-    decompose_levenshtein,
     decompose_words,
 )
 from scripts.perf_regression_benchmark import (

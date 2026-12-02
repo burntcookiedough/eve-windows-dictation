@@ -11,7 +11,6 @@ import sys
 import wave
 from pathlib import Path
 
-import numpy as np
 
 from .client.audio import load_wav_file, resample_audio, SAMPLE_RATE
 

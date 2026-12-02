@@ -265,6 +265,9 @@ def test_invalid_patch_does_not_persist_or_schedule_a_swap(
         def status(self):
             return Ready(model=ModelInfo(model=ModelId("tiny"), device="cpu", compute_type="int8"))
 
+        def snapshot(self, read_settings):
+            return self.status(), read_settings()
+
     monkeypatch.setattr(server_app, "get_model_runtime", lambda: ReadyRuntime())
     monkeypatch.setattr(server_app, "_schedule_runtime_prepare", lambda *args, **kwargs: swaps.append((args, kwargs)))
     handler = next(
@@ -297,6 +300,9 @@ def test_unavailable_cuda_patch_is_rejected_without_erasing_saved_preferences(
     class ReadyRuntime:
         def status(self):
             return Ready(model=ModelInfo(model=ModelId("tiny"), device="cpu", compute_type="int8"))
+
+        def snapshot(self, read_settings):
+            return self.status(), read_settings()
 
     monkeypatch.setattr(server_app, "get_model_runtime", lambda: ReadyRuntime())
     handler = next(

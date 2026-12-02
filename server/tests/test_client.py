@@ -1,16 +1,14 @@
 """Unit tests for VoiceClient."""
 
-import asyncio
 import json
 import struct
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
 
 from murmur_testui.client import (
     VoiceClient,
-    ConnectedEvent,
     ReadyEvent,
     PartialEvent,
     FinalEvent,

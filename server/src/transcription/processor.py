@@ -50,38 +50,19 @@ _OVERLAP_RETRY_OPTIONS: Final = replace(_RETRY_OPTIONS, word_timestamps=True)
 # Timestamps show where a tail decode stopped, so a stop at a pause is caught.
 _TIMED_TAIL_OPTIONS: Final = TranscribeOptions(without_timestamps=False)
 
-# Shared thread pool for transcription
+# Shared single-worker thread pool and lock for serialized inference
 _executor: ThreadPoolExecutor | None = None
-_executor_workers: int | None = None
 _inference_lock: asyncio.Lock | None = None
-_executor_config_lock: asyncio.Lock | None = None
 
 
-def get_executor_config_lock() -> asyncio.Lock:
-    global _executor_config_lock
-    if _executor_config_lock is None:
-        _executor_config_lock = asyncio.Lock()
-    return _executor_config_lock
-
-
-async def get_executor(max_workers: int) -> ThreadPoolExecutor:
-    global _executor, _executor_workers
-    async with get_executor_config_lock():
-        if _executor is None or _executor_workers != max_workers:
-            previous = _executor
-            _executor = None
-            _executor_workers = None
-            if previous is not None:
-                # Draining active native inference can take seconds. Keep that
-                # wait off the event loop so health and WebSocket cleanup stay
-                # responsive while settings from old/new sessions differ.
-                await asyncio.to_thread(previous.shutdown, wait=True)
-            _executor = ThreadPoolExecutor(
-                max_workers=max_workers,
-                thread_name_prefix="transcribe",
-            )
-            _executor_workers = max_workers
-        return _executor
+def get_executor() -> ThreadPoolExecutor:
+    global _executor
+    if _executor is None:
+        _executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="transcribe",
+        )
+    return _executor
 
 
 def get_inference_lock() -> asyncio.Lock:
@@ -122,14 +103,6 @@ class TranscriptionProcessor:
         self._tail: Decode | None = None  # latest decode of the uncommitted tail
         self._last_job_committed = False
         self._commit_disabled = False
-
-    @property
-    def _allow_overlapping_inference(self) -> bool:
-        return bool(getattr(self._settings, "allow_overlapping_inference", False))
-
-    @property
-    def _transcription_max_workers(self) -> int:
-        return int(getattr(self._settings, "transcription_max_workers", 1))
 
     @property
     def _long_dictation_threshold_s(self) -> float:
@@ -544,29 +517,6 @@ class TranscriptionProcessor:
         options: TranscribeOptions | None = None,
         perf_collector: dict[str, float] | None = None,
     ) -> TranscribeResult:
-        if self._allow_overlapping_inference:
-            executor = await get_executor(self._transcription_max_workers)
-            if perf_collector is not None:
-                t_q_start = time.perf_counter()
-                def _worker_overlap():
-                    t_exec = time.perf_counter()
-                    q_wait = (t_exec - t_q_start) * 1000.0
-                    t_inf = time.perf_counter()
-                    res = self._call_session_transcribe(audio, options=options)
-                    t_end = time.perf_counter()
-                    perf_collector.setdefault("inference_started_at", t_inf)
-                    perf_collector["inference_ended_at"] = t_end
-                    return res, q_wait, (t_end - t_inf) * 1000.0
-                res, q_wait, inf_ms = await self._submit_inference(executor, _worker_overlap, loop=loop)
-                perf_collector["executor_queue_wait_ms"] = perf_collector.get("executor_queue_wait_ms", 0.0) + q_wait
-                perf_collector["model_inference_ms"] = perf_collector.get("model_inference_ms", 0.0) + inf_ms
-                return res
-            return await self._submit_inference(
-                executor,
-                lambda: self._call_session_transcribe(audio, options=options),
-                loop=loop,
-            )
-
         t_lock_start = time.perf_counter() if perf_collector is not None else None
         if perf_collector is not None and self._context.stop_received_at is not None:
             perf_collector.setdefault("stop_to_lock_wait_ms", (t_lock_start - self._context.stop_received_at) * 1000)
@@ -575,10 +525,11 @@ class TranscriptionProcessor:
                 lock_wait = (time.perf_counter() - t_lock_start) * 1000.0
                 perf_collector["lock_wait_ms"] = perf_collector.get("lock_wait_ms", 0.0) + lock_wait
 
-            executor = await get_executor(1)
+            executor = get_executor()
             if perf_collector is not None:
                 t_q_start = time.perf_counter()
-                def _worker_exclusive():
+
+                def _worker():
                     t_exec = time.perf_counter()
                     q_wait = (t_exec - t_q_start) * 1000.0
                     t_inf = time.perf_counter()
@@ -587,7 +538,8 @@ class TranscriptionProcessor:
                     perf_collector.setdefault("inference_started_at", t_inf)
                     perf_collector["inference_ended_at"] = t_end
                     return res, q_wait, (t_end - t_inf) * 1000.0
-                res, q_wait, inf_ms = await self._submit_inference(executor, _worker_exclusive, loop=loop)
+
+                res, q_wait, inf_ms = await self._submit_inference(executor, _worker, loop=loop)
                 perf_collector["executor_queue_wait_ms"] = perf_collector.get("executor_queue_wait_ms", 0.0) + q_wait
                 perf_collector["model_inference_ms"] = perf_collector.get("model_inference_ms", 0.0) + inf_ms
                 return res
@@ -673,10 +625,8 @@ class TranscriptionProcessor:
 
 
 def shutdown_executor() -> None:
-    global _executor, _executor_workers, _inference_lock, _executor_config_lock
+    global _executor, _inference_lock
     if _executor is not None:
         _executor.shutdown(wait=True)
         _executor = None
-        _executor_workers = None
     _inference_lock = None
-    _executor_config_lock = None

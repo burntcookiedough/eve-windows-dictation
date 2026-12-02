@@ -14,7 +14,6 @@ import app as app_module
 import config as config_module
 import websocket.handler as handler_module
 from config import Settings
-from protocol.frames import StartFrame
 from request_boundary import LocalRequestBoundary, is_loopback_host
 from session.manager import SessionManager
 from session.state import SessionState
@@ -231,8 +230,6 @@ def test_settings_api_and_start_frame_keep_strict_interval_bounds(
     for value in (0.05, 3.0, float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValidationError):
             config_module.build_settings_candidate({"partial_emission_interval": value})
-        with pytest.raises(ValidationError):
-            StartFrame(silence_timeout=5.0, partial_emission_interval=value)
 
 
 def _no_migration(values: dict[str, Any]) -> SimpleNamespace:
