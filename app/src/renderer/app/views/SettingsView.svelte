@@ -245,6 +245,13 @@
         ? 'Loading settings…'
         : `Language ${getSettingValue<string | null>('whisper_language') ?? 'auto detect'}`
   );
+  let gpuFallbackWarning = $derived(
+    sharedServerState?.runtime?.effective_device === 'cpu'
+      ? (sharedServerState.diagnostics?.warnings?.find(
+          (warning) => warning.code === 'cuda_unavailable' || warning.code === 'cuda_dll_missing',
+        ) ?? null)
+      : null
+  );
   let gpuPackSummary = $derived(
     gpuPackActionError
       ? 'GPU setup failed'
@@ -265,7 +272,9 @@
                       : sharedServerState.runtime?.effective_device === 'cpu'
                         ? 'Installed · CPU fallback'
                         : 'Installed · device not reported'
-                    : 'Installed · restart Eve to use'
+                    : gpuFallbackWarning
+                      ? 'GPU unavailable — running on CPU'
+                      : 'Installed · restart Eve to use'
                   : gpuPackState.code === 'busy'
                     ? 'In use · cannot modify'
                     : gpuPackState.code === 'insufficient_space'
@@ -1072,7 +1081,9 @@
                   : sharedServerState.runtime?.effective_device === 'cpu'
                     ? 'Installed · CPU fallback is active. Your device preference is unchanged.'
                     : 'Installed · the speech server has not reported its active device.'
-                : 'Installed · restart the speech server to use GPU support.'}
+                : gpuFallbackWarning
+                  ? gpuFallbackWarning.message
+                  : 'Installed · restart the speech server to use GPU support.'}
             {:else if gpuPackState.code === 'busy'}
               Another operation or running speech server is using GPU support. Stop the server through its owner, then retry.
             {:else if gpuPackState.code === 'insufficient_space'}

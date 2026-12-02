@@ -24,7 +24,7 @@ VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 _DIAGNOSTICS_CACHE_TTL_S = 30.0
 _last_diagnostics: dict[str, Any] | None = None
 _last_collected_at: float | None = None
-_last_signature: tuple[Any, ...] | None = None
+_last_signature: tuple[str, str] | None = None
 _diagnostics_cache_lock = threading.Lock()
 _diagnostics_refresh_lock = threading.Lock()
 
@@ -319,61 +319,8 @@ def build_warnings(
     return warnings
 
 
-def _active_cuda_fallback() -> tuple[str, str, str] | None:
-    """Read active runtime CUDA→CPU fallback status when a runtime is initialized."""
-    try:
-        from transcription.contracts import Ready
-        from transcription.factory import get_model_runtime
-
-        status = get_model_runtime().status()
-    except Exception:
-        return None
-    if isinstance(status, Ready) and status.model.fallback_reason:
-        return (
-            status.model.fallback_code or "cuda_init_failed",
-            status.model.fallback_warning_code or "cuda_unavailable",
-            status.model.fallback_reason,
-        )
-    return None
-
-
-def _apply_runtime_fallback_diagnostics(
-    *,
-    cuda_dlls: CudaDllDiagnostics,
-    warnings: list[DiagnosticWarning],
-    fallback_info: tuple[str, str, str] | None,
-) -> tuple[CudaDllDiagnostics, list[DiagnosticWarning]]:
-    if fallback_info is None:
-        return cuda_dlls, warnings
-
-    fallback_code, warning_code, fallback_reason = fallback_info
-    next_cuda_dlls = cuda_dlls
-    if warning_code == "cuda_dll_missing" and cuda_dlls.available:
-        next_cuda_dlls = CudaDllDiagnostics(available=False, detail=fallback_reason)
-
-    action = (
-        "Update your NVIDIA driver and restart Eve."
-        if warning_code == "nvidia_driver_old"
-        else "Check the CTranslate2 CUDA runtime and compatible NVIDIA driver, or switch to CPU mode in Settings > Server."
-        if warning_code == "cuda_dll_missing"
-        else "Choose a smaller model or switch to CPU mode in Settings > Server."
-        if fallback_code == "cuda_oom"
-        else "Check your NVIDIA driver or switch to CPU mode in Settings > Server."
-    )
-    url = NVIDIA_DRIVER_URL if warning_code in {"nvidia_driver_old", "cuda_dll_missing"} else None
-    fallback_warning = DiagnosticWarning(
-        code=warning_code,
-        message=fallback_reason,
-        action=action,
-        url=url,
-    )
-    next_warnings = [w for w in warnings if w.code != warning_code]
-    next_warnings.append(fallback_warning)
-    return next_cuda_dlls, next_warnings
-
-
 def _get_cached_diagnostics(
-    signature: tuple[Any, ...],
+    signature: tuple[str, str],
     *,
     fresh_only: bool,
 ) -> dict[str, Any] | None:
@@ -435,8 +382,7 @@ def collect_diagnostics(settings: Settings, *, force: bool = False) -> dict[str,
 
     requested_device = _get_whisper_device(settings)
     effective_device = settings.whisper_device
-    fallback_info = _active_cuda_fallback()
-    signature = (requested_device, effective_device, fallback_info)
+    signature = (requested_device, effective_device)
 
     if not force:
         cached = _get_cached_diagnostics(signature, fresh_only=True)
@@ -465,11 +411,6 @@ def collect_diagnostics(settings: Settings, *, force: bool = False) -> dict[str,
             cuda_dlls=cuda_dlls,
             driver=driver,
             vc_redist=vc_redist,
-        )
-        cuda_dlls, warnings = _apply_runtime_fallback_diagnostics(
-            cuda_dlls=cuda_dlls,
-            warnings=warnings,
-            fallback_info=fallback_info,
         )
 
         payload = DiagnosticsPayload(

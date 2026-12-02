@@ -126,7 +126,7 @@ def model_info_to_engine_payload(info: ModelInfo) -> dict[str, Any]:
     also consume ``size_gb``; all measured telemetry remains present.
     """
 
-    payload: dict[str, Any] = {
+    return {
         "id": SUPPORTED_ENGINE_ID,
         "name": SUPPORTED_ENGINE_NAME,
         "model": str(info.model),
@@ -146,11 +146,6 @@ def model_info_to_engine_payload(info: ModelInfo) -> dict[str, Any]:
         "last_transcription_latency_s": info.last_transcription_latency_s,
         "vram_used_gb": info.vram_used_gb,
     }
-    if info.fallback_code is not None:
-        payload["fallback_code"] = info.fallback_code
-    if info.fallback_reason is not None:
-        payload["fallback_reason"] = info.fallback_reason
-    return payload
 
 
 def _progress_payload(progress: Any) -> dict[str, Any] | None:
@@ -168,6 +163,7 @@ def runtime_status_to_engine_payload(status: RuntimeStatus) -> dict[str, Any]:
     info: ModelInfo | None = None
     legacy_status = "loading"
     message: str | None = None
+    error_code: str | None = None
     pending: dict[str, Any] | None = None
     active_sessions = 0
     draining_sessions = 0
@@ -193,11 +189,13 @@ def runtime_status_to_engine_payload(status: RuntimeStatus) -> dict[str, Any]:
         info = status.current
         legacy_status = "error"
         message = status.error.message
+        error_code = status.error.code
         pending = {
             "engine": SUPPORTED_ENGINE_ID,
             "model": str(status.candidate),
             "status": "error",
             "message": status.error.message,
+            "error_code": status.error.code,
         }
     elif isinstance(status, Starting):
         legacy_status = "loading"
@@ -218,6 +216,8 @@ def runtime_status_to_engine_payload(status: RuntimeStatus) -> dict[str, Any]:
         payload["pending"] = pending
     if message is not None:
         payload["message"] = message
+    if error_code is not None:
+        payload["error_code"] = error_code
     return payload
 
 

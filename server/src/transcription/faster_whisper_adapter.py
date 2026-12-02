@@ -182,9 +182,6 @@ def _to_model_info(engine: Any, config: WhisperConfig) -> ModelInfo:
         estimated_max_duration_s=estimated_max_duration_s,
         last_transcription_latency_s=getattr(source, "last_transcription_latency_s", None),
         vram_used_gb=getattr(source, "vram_used_gb", None),
-        fallback_code=getattr(source, "fallback_code", None),
-        fallback_reason=getattr(source, "fallback_reason", None),
-        fallback_warning_code=getattr(source, "fallback_warning_code", None),
     )
 
 

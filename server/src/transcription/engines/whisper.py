@@ -3,7 +3,6 @@
 import logging
 import os
 import subprocess
-import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -27,21 +26,23 @@ from transcription.model_download import (
     update_model_download_state,
 )
 from transcription.types import TranscribeOptions, TranscribeResult, TranscribeSegment, TranscribeWord, resolve_option
-from transcription.errors import IncompleteTranscriptionError, VramExhaustedError
+from transcription.errors import CudaLoadError, IncompleteTranscriptionError, VramExhaustedError
 
 logger = logging.getLogger(__name__)
 
 _NETWORK_ERROR_MARKERS = ("TLS", "SSL", "certificate", "ConnectionError", "urlopen")
-_CUDA_DLL_ERROR_MARKERS = (
-    "cublas",
-    "cudart",
-    "cufft",
-    "cudnn",
-    "winerror 126",
-    "cannot open shared object",
-    "specified module could not be found",
+_CUDA_DLL_LIBRARY_MARKERS = ("cublas", "cudart", "cufft", "cudnn")
+_CUDA_DLL_LOAD_MARKERS = (
     ".dll",
+    "not found",
+    "cannot be loaded",
+    "cannot load",
+    "could not load",
+    "failed to load",
+    "missing",
+    "shared object",
 )
+_CUDA_ERROR_MARKERS = ("cuda", *_CUDA_DLL_LIBRARY_MARKERS)
 _MODEL_REPO_PREFIX = "Systran/faster-whisper-"
 _PUBLIC_BUILTIN_MODELS = {
     str(item.model): item.repo_id for item in FASTER_WHISPER_CATALOG
@@ -54,8 +55,6 @@ _WHISPER_MODEL_ALLOW_PATTERNS = (
     "vocabulary.*",
 )
 _NVIDIA_SMI_TIMEOUT_S = 2.0
-_CUDA_LOAD_TIMEOUT_S = 30.0
-_CPU_SAFE_COMPUTE_TYPES = frozenset({"auto", "int8", "float32"})
 
 
 @dataclass(frozen=True)
@@ -101,146 +100,22 @@ def _is_cuda_dll_error(exc: BaseException) -> bool:
     """Detect missing CUDA DLL errors for clearer startup diagnostics."""
     for e in _iter_exception_chain(exc):
         msg = str(e).lower()
-        if any(marker in msg for marker in _CUDA_DLL_ERROR_MARKERS):
+        if "cuda runtime dll" in msg:
+            return True
+        if any(marker in msg for marker in _CUDA_DLL_LIBRARY_MARKERS) and any(
+            marker in msg for marker in _CUDA_DLL_LOAD_MARKERS
+        ):
             return True
     return False
 
 
-def _classify_cuda_load_failure(exc: BaseException) -> tuple[str, str, str]:
-    """Classify a CUDA model load failure into (code, user_message, warning_code)."""
-    chain = _iter_exception_chain(exc)
-    if any(isinstance(e, TimeoutError) for e in chain):
-        return (
-            "cuda_timeout",
-            "CUDA initialization timed out; running on CPU.",
-            "cuda_unavailable",
-        )
-
-    text = "\n".join(str(e).lower() for e in chain)
-    if "timed out" in text or "timeout" in text:
-        return (
-            "cuda_timeout",
-            "CUDA initialization timed out; running on CPU.",
-            "cuda_unavailable",
-        )
-    if "out of memory" in text or "cuda_error_out_of_memory" in text:
-        return (
-            "cuda_oom",
-            "GPU memory was insufficient to load the speech model; running on CPU.",
-            "cuda_unavailable",
-        )
-    if "insufficient" in text or (
-        "driver" in text
-        and any(marker in text for marker in ("old", "minimum", "version", "update", "cuda", "unsupported"))
-    ):
-        return (
-            "cuda_driver_too_old",
-            "NVIDIA driver is too old for CUDA; running on CPU.",
-            "nvidia_driver_old",
-        )
-    if _is_cuda_dll_error(exc):
-        return (
-            "cuda_dll_missing",
-            "CUDA runtime DLLs are missing; running on CPU.",
-            "cuda_dll_missing",
-        )
-    return (
-        "cuda_init_failed",
-        "CUDA initialization failed; running on CPU.",
-        "cuda_unavailable",
-    )
-
-
-def _cpu_fallback_compute_type(compute_type: str) -> str:
-    """Pick a CPU-compatible compute type when falling back from CUDA."""
-    return compute_type if compute_type in _CPU_SAFE_COMPUTE_TYPES else "auto"
-
-
-def _unload_whisper_model(model: object) -> None:
-    """Release native CTranslate2 resources if present."""
-    ctranslate2_model = getattr(model, "model", None)
-    unload_model = getattr(ctranslate2_model, "unload_model", None)
-    if callable(unload_model):
-        try:
-            unload_model()
-        except Exception:
-            # Dropping the wrapper still releases its native references.
-            logger.warning("CTranslate2 model unload failed during shutdown")
-
-
-def _construct_whisper_model(
-    model_source: str,
-    *,
-    device: str,
-    compute_type: str,
-    local_files_only: bool = False,
-) -> WhisperModel:
-    if local_files_only:
-        return WhisperModel(
-            model_source,
-            device=device,
-            compute_type=compute_type,
-            local_files_only=True,
-        )
-    return WhisperModel(
-        model_source,
-        device=device,
-        compute_type=compute_type,
-    )
-
-
-def _load_whisper_model_with_timeout(
-    model_source: str,
-    *,
-    device: str,
-    compute_type: str,
-    local_files_only: bool,
-    timeout_s: float,
-) -> WhisperModel:
-    """Bound native CUDA model initialization so a hung driver cannot block startup."""
-    done = threading.Event()
-    state_lock = threading.Lock()
-    result_model: WhisperModel | None = None
-    result_exc: BaseException | None = None
-    timed_out = False
-
-    def worker() -> None:
-        nonlocal result_model, result_exc
-        try:
-            loaded = _construct_whisper_model(
-                model_source,
-                device=device,
-                compute_type=compute_type,
-                local_files_only=local_files_only,
-            )
-        except BaseException as exc:
-            with state_lock:
-                if not timed_out:
-                    result_exc = exc
-            done.set()
-            return
-
-        late = False
-        with state_lock:
-            if timed_out:
-                late = True
-            else:
-                result_model = loaded
-        done.set()
-        if late:
-            _unload_whisper_model(loaded)
-
-    thread = threading.Thread(target=worker, name="whisper-cuda-load", daemon=True)
-    thread.start()
-    done.wait(timeout=timeout_s)
-
-    with state_lock:
-        if result_model is not None:
-            return result_model
-        if result_exc is not None:
-            raise result_exc
-        timed_out = True
-    raise TimeoutError(f"CUDA model initialization exceeded {timeout_s:.1f}s")
+def _is_cuda_error(exc: BaseException) -> bool:
+    """Detect general CUDA initialization failures during Whisper model loading."""
+    for e in _iter_exception_chain(exc):
+        msg = str(e).lower()
+        if any(marker in msg for marker in _CUDA_ERROR_MARKERS):
+            return True
+    return False
 
 
 def _resolve_repo_id(model: str) -> str | None:
@@ -416,166 +291,99 @@ class WhisperEngine:
             model, device, compute_type,
         )
         load_start = time.perf_counter()
-        local_files_only = False
-        if repo_id and preflight_cached is False:
-            try:
+        try:
+            if repo_id and preflight_cached is False:
                 with track_huggingface_download_progress():
                     model_source = _download_repo(repo_id)
                 mark_model_loading()
-            except Exception as exc:
-                if _is_network_error(exc):
-                    logger.warning(
-                        "Network/TLS error downloading model, retrying with local cache: %s",
-                        exc,
-                    )
+            self._model = WhisperModel(
+                model_source,
+                device=device,
+                compute_type=compute_type,
+            )
+        except Exception as exc:
+            if _is_network_error(exc):
+                logger.warning(
+                    "Network/TLS error loading model, retrying with local cache: %s", exc,
+                )
+                try:
                     mark_model_loading()
-                    model_source = model
-                    local_files_only = True
-                else:
+                    self._model = WhisperModel(
+                        model, device=device, compute_type=compute_type,
+                        local_files_only=True,
+                    )
+                except Exception as fallback_exc:
                     update_model_download_state(
                         model=model,
                         size_gb=model_size_gb,
                         status="error",
-                        cached=preflight_cached,
-                        detail="download failed",
+                        cached=False,
+                        detail="download failed: network error",
                         repo_id=repo_id,
                         phase="error",
                     )
-                    raise
-
-        def _load_on_device(
-            target_source: str,
-            target_device: str,
-            target_compute_type: str,
-            *,
-            use_local_only: bool,
-        ) -> WhisperModel:
-            try:
-                if target_device == "cpu":
-                    return _construct_whisper_model(
-                        target_source,
-                        device="cpu",
-                        compute_type=target_compute_type,
-                        local_files_only=use_local_only,
-                    )
-                return _load_whisper_model_with_timeout(
-                    target_source,
-                    device=target_device,
-                    compute_type=target_compute_type,
-                    local_files_only=use_local_only,
-                    timeout_s=_CUDA_LOAD_TIMEOUT_S,
+                    raise fallback_exc from exc
+            elif _is_cuda_dll_error(exc):
+                logger.error(
+                    "CUDA runtime DLLs missing while loading Whisper. "
+                    "Install/update the NVIDIA driver or switch to CPU mode.",
+                    exc_info=exc,
                 )
-            except Exception as exc:
-                if not use_local_only and _is_network_error(exc):
-                    logger.warning(
-                        "Network/TLS error loading model, retrying with local cache: %s",
-                        exc,
-                    )
-                    mark_model_loading()
-                    if target_device == "cpu":
-                        return _construct_whisper_model(
-                            model,
-                            device="cpu",
-                            compute_type=target_compute_type,
-                            local_files_only=True,
-                        )
-                    return _load_whisper_model_with_timeout(
-                        model,
-                        device=target_device,
-                        compute_type=target_compute_type,
-                        local_files_only=True,
-                        timeout_s=_CUDA_LOAD_TIMEOUT_S,
-                    )
-                raise
-
-        effective_device = device
-        effective_compute_type = compute_type
-        fallback_code: str | None = None
-        fallback_reason: str | None = None
-        fallback_warning_code: str | None = None
-
-        try:
-            self._model = _load_on_device(
-                model_source,
-                device,
-                compute_type,
-                use_local_only=local_files_only,
-            )
-        except Exception as exc:
-            if _is_network_error(exc):
                 update_model_download_state(
                     model=model,
                     size_gb=model_size_gb,
                     status="error",
-                    cached=False,
-                    detail="download failed: network error",
+                    cached=preflight_cached,
+                    detail="model loading failed: CUDA runtime unavailable",
                     repo_id=repo_id,
                     phase="error",
                 )
-                raise
-            if device != "cpu":
-                fallback_code, fallback_reason, fallback_warning_code = _classify_cuda_load_failure(exc)
-                logger.warning(
-                    "CUDA Whisper model load failed (%s); falling back to CPU: %s",
-                    fallback_code,
-                    fallback_reason,
-                    exc_info=None if isinstance(exc, TimeoutError) else exc,
+                raise CudaLoadError(
+                    "CUDA runtime DLLs are missing. Install/update the NVIDIA driver or switch to CPU mode.",
+                    code="cuda_dll_missing",
+                ) from exc
+            elif device != "cpu" and _is_cuda_error(exc):
+                logger.error(
+                    "CUDA runtime failed while loading Whisper.",
+                    exc_info=exc,
                 )
-                effective_device = "cpu"
-                effective_compute_type = _cpu_fallback_compute_type(compute_type)
-                try:
-                    self._model = _load_on_device(
-                        model_source,
-                        "cpu",
-                        effective_compute_type,
-                        use_local_only=local_files_only,
-                    )
-                except Exception as cpu_exc:
-                    detail = (
-                        "download failed: network error"
-                        if _is_network_error(cpu_exc)
-                        else "model loading failed"
-                    )
-                    update_model_download_state(
-                        model=model,
-                        size_gb=model_size_gb,
-                        status="error",
-                        cached=False if _is_network_error(cpu_exc) else preflight_cached,
-                        detail=detail,
-                        repo_id=repo_id,
-                        phase="error",
-                    )
-                    raise
+                update_model_download_state(
+                    model=model,
+                    size_gb=model_size_gb,
+                    status="error",
+                    cached=preflight_cached,
+                    detail="model loading failed: CUDA runtime unavailable",
+                    repo_id=repo_id,
+                    phase="error",
+                )
+                raise CudaLoadError(
+                    "The selected model could not initialize the CUDA runtime.",
+                    code="cuda_unavailable",
+                ) from exc
             else:
                 update_model_download_state(
                     model=model,
                     size_gb=model_size_gb,
                     status="error",
                     cached=preflight_cached,
-                    detail="model loading failed",
+                    detail=(
+                        "download failed"
+                        if preflight_cached is False
+                        else "model loading failed"
+                    ),
                     repo_id=repo_id,
                     phase="error",
                 )
                 raise
-
         self._load_time_s = time.perf_counter() - load_start
         self._model_name = model
         self._repo_id = repo_id
         self._model_path = (
             get_repo_cache_status(repo_id).snapshot_path if repo_id else model
         )
-        self._cuda_active = _get_cuda_active(effective_device, self._model)
-        if effective_device != "cpu" and not self._cuda_active:
-            if effective_device == "cuda" and fallback_code is None:
-                fallback_code = "cuda_init_failed"
-                fallback_reason = "CUDA was unavailable; running on CPU."
-                fallback_warning_code = "cuda_unavailable"
-            effective_device = "cpu"
-        self._device = effective_device
-        self._compute_type = effective_compute_type
-        self._fallback_code = fallback_code
-        self._fallback_reason = fallback_reason
-        self._fallback_warning_code = fallback_warning_code
+        self._device = device
+        self._compute_type = compute_type
+        self._cuda_active = _get_cuda_active(device, self._model)
         self._options = _build_options(settings)
         self._last_transcription_latency_s: float | None = None
         if preflight_cached is False:
@@ -584,8 +392,6 @@ class WhisperEngine:
             detail = "cached"
         else:
             detail = "local model"
-        if fallback_reason is not None:
-            detail = f"{detail} (CPU fallback)"
         update_model_download_state(
             model=model,
             size_gb=model_size_gb,
@@ -620,10 +426,7 @@ class WhisperEngine:
                 round(self._last_transcription_latency_s, 3)
                 if self._last_transcription_latency_s is not None else None
             ),
-            vram_used_gb=_get_vram_used_gb() if self._cuda_active else None,
-            fallback_code=self._fallback_code,
-            fallback_reason=self._fallback_reason,
-            fallback_warning_code=self._fallback_warning_code,
+            vram_used_gb=_get_vram_used_gb(),
         )
 
     def create_session(self) -> "WhisperSession":
@@ -635,7 +438,15 @@ class WhisperEngine:
 
     def shutdown(self) -> None:
         logger.info("Shutting down Whisper engine")
-        _unload_whisper_model(self._model)
+        model = self._model
+        ctranslate2_model = getattr(model, "model", None)
+        unload_model = getattr(ctranslate2_model, "unload_model", None)
+        if callable(unload_model):
+            try:
+                unload_model()
+            except Exception:
+                # Dropping the wrapper still releases its native references.
+                logger.warning("CTranslate2 model unload failed during shutdown")
         del self._model
 
 

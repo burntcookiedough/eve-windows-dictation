@@ -42,6 +42,14 @@ class VramExhaustedError(RecoverableTranscriptionError):
         )
 
 
+class CudaLoadError(RuntimeError):
+    """Raised when model initialization fails in the CUDA runtime."""
+
+    def __init__(self, message: str, *, code: str = "cuda_unavailable") -> None:
+        super().__init__(message)
+        self.code = code
+
+
 _AUTH_ERROR_MARKERS = (
     "oauth token signature",
     "invalid token",
