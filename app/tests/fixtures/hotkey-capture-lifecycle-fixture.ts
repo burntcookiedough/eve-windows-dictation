@@ -310,6 +310,41 @@ test.each([1000, 2 ** 32 - 1])('recovery drops old keydowns and keyups across ti
   }
 });
 
+test.each(['unlock-screen', 'resume'])('%s accepts a fresh F17 tap sharing the restart tick', event => {
+  const p = recordDispatches(1000);
+  try {
+    hotkeys.hotkey = { keycode: 100, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+    p.down(42); // Pre-session modifier whose key-up was missed.
+    hookModifiers = { shiftKey: true };
+    powerMonitor.emit(event);
+    p.up(42, 1000); // Stale key-up for a key not seen down since restart.
+    p.down(100, 1000);
+    p.up(100, 1000);
+    expect(p.events).toEqual([['quick', 1000, 1000], ['release', 1000]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('recovery drops same-tick key-ups for keys not seen down since restart without flushing Quick', () => {
+  const p = recordDispatches(1000);
+  try {
+    powerMonitor.emit('resume');
+    p.down(29, 1000);
+    p.down(3675, 1000);
+    p.up(56, 1000); // A stale Alt key-up must not prematurely flush pending Quick.
+    p.advance(9);
+    p.down(42);
+    p.up(42);
+    p.up(3675);
+    p.up(29);
+    p.advance(20);
+    expect(p.events).toEqual([['long', 1009, 1009]]);
+  } finally {
+    p.close();
+  }
+});
+
 test('shortcut capture ignores modifier events from the stopped hook', async () => {
   const p = recordDispatches();
   try {

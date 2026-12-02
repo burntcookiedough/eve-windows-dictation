@@ -41,6 +41,7 @@ interface HotkeyCallbacks {
 let callbacks: HotkeyCallbacks | null = null;
 let isStarted = false;
 let hookRestartTick: number | null = null;
+const keysDownSinceRestart = new Map<number, number>();
 let heldCtrl = false;
 let heldAlt = false;
 let heldShift = false;
@@ -110,20 +111,46 @@ function keyUpSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
   };
 }
 
-function wasQueuedBeforeRestart(eventTick: number): boolean {
-  if (hookRestartTick === null) return false;
+function currentTick(): number {
+  return Math.round(uptime() * 1000);
+}
+
+function recoverEventTick(eventTick: number | undefined, now = currentTick()): number {
+  if (typeof eventTick !== 'number' || !Number.isFinite(eventTick)) return now;
   // On Windows, Node's uptime uses GetTickCount64. Recover the event's full
   // tick using its 32-bit age so the comparison also works across wraparound.
-  const now = Math.round(uptime() * 1000);
   const age = (now - eventTick) >>> 0;
-  return now - age <= hookRestartTick;
+  return now - age;
+}
+
+function isStaleKeyDown(eventTick: number): boolean {
+  return hookRestartTick !== null && eventTick < hookRestartTick;
+}
+
+function recordKeyDownSinceRestart(keycode: number, eventTick: number): void {
+  if (hookRestartTick === null) return;
+  const downTick = keysDownSinceRestart.get(keycode);
+  if (downTick === undefined || eventTick > downTick) {
+    keysDownSinceRestart.set(keycode, eventTick);
+  }
+}
+
+function isStaleKeyUp(keycode: number, eventTick: number): boolean {
+  if (hookRestartTick === null) return false;
+  const downTick = keysDownSinceRestart.get(keycode);
+  return downTick === undefined || eventTick < downTick;
 }
 
 export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   callbacks = hotkeyCallbacks;
+  hookRestartTick = null;
+  keysDownSinceRestart.clear();
 
   uIOhook.on('keydown', (e) => {
-    if (!isStarted || wasQueuedBeforeRestart(e.time)) return;
+    if (!isStarted) return;
+    const eventTick = recoverEventTick(e.time);
+    if (isStaleKeyDown(eventTick)) return;
+    recordKeyDownSinceRestart(e.keycode, eventTick);
     const hotkeyAt = isPerfTraceEnabled() ? performance.now() : undefined;
     const keydownTick = e.time;
     updateHeldModifiers(e, true);
@@ -168,7 +195,10 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   });
 
   uIOhook.on('keyup', (e) => {
-    if (!isStarted || wasQueuedBeforeRestart(e.time)) return;
+    if (!isStarted) return;
+    const eventTick = recoverEventTick(e.time);
+    if (isStaleKeyUp(e.keycode, eventTick)) return;
+    keysDownSinceRestart.delete(e.keycode);
     updateHeldModifiers(e, false);
     const snapshot = keyUpSnapshot(e);
     dispatchPendingQuick();
@@ -213,7 +243,8 @@ function restoreSessionKeyState(): void {
       isStarted = false;
     }
     // Callbacks from the stopped hook can still arrive on the JS queue.
-    hookRestartTick = Math.round(uptime() * 1000);
+    hookRestartTick = currentTick();
+    keysDownSinceRestart.clear();
     uIOhook.start();
     isStarted = true;
   } catch (error) {
@@ -227,6 +258,7 @@ export function unregisterHotkey(): void {
   powerMonitor.off('unlock-screen', restoreSessionKeyState);
   powerMonitor.off('resume', restoreSessionKeyState);
   hookRestartTick = null;
+  keysDownSinceRestart.clear();
   resetKeyState();
   if (isStarted) {
     isStarted = false;
@@ -256,6 +288,7 @@ interface HotkeyCapture {
   listener: (e: UiohookKeyboardEvent) => void;
   resolve: (value: HotkeyCaptureResult) => void;
   reject: (reason?: unknown) => void;
+  startedAtTick: number;
 }
 
 let activeCapture: HotkeyCapture | null = null;
@@ -274,11 +307,14 @@ export function startHotkeyCapture(): Promise<HotkeyCaptureResult> {
       listener: () => undefined,
       resolve,
       reject,
+      startedAtTick: currentTick(),
     };
 
     capture.listener = (e: UiohookKeyboardEvent) => {
+      const eventTick = recoverEventTick(e.time);
+      const minTick = hookRestartTick === null ? capture.startedAtTick : Math.max(capture.startedAtTick, hookRestartTick);
       // Queued events from an older capture or hook must not resolve this request.
-      if (activeCapture !== capture || wasQueuedBeforeRestart(e.time)) {
+      if (activeCapture !== capture || eventTick < minTick) {
         return;
       }
 
