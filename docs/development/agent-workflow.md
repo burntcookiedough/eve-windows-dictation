@@ -93,7 +93,9 @@ final pull request before merging, and keep that check required in `trunk`
 branch protection.
 
 Before handoff, inspect the complete diff, run `git diff --check`, and run the
-smallest relevant Windows PowerShell validation. Release-critical work also requires
+smallest relevant Windows PowerShell validation. Local full `bun test` in `app/`
+is safe: Electron suites route through `app/tests/support/launch-electron.mjs`
+and skip unless `CI=true` or `EVE_ALLOW_LOCAL_ELECTRON=1`. Release-critical work also requires
 the applicable Gate plan/runbook and independent artifact/lifecycle verification.
 
 Stop rather than guessing when scope, privacy, compatibility, or publication authority
