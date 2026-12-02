@@ -56,7 +56,7 @@ function Assert-SyntheticSentinelSet {
         @((Join-Path $GpuPackRoot 'installer-lifecycle-sentinel.txt'), 'eve-alpha7-gpu-pack-sentinel', 'Synthetic GPU pack sentinel was removed or changed.')
     )
     foreach ($check in $checks) {
-        if (-not (Test-Path -LiteralPath $check[0] -PathType Leaf) -or (Get-Content -LiteralPath $check[0] -Raw) -ne $check[1]) {
+        if (-not (Test-Path -LiteralPath $check[0] -PathType Leaf) -or (Get-Content -LiteralPath $check[0] -Raw) -cne $check[1]) {
             throw $check[2]
         }
     }

@@ -695,26 +695,28 @@ def test_real_retained_sentinel_initializer_and_verifier(tmp_path):
     ok = subprocess.run(['pwsh', '-NoProfile', '-Command', base_cmd], capture_output=True, text=True, timeout=15)
     assert ok.returncode == 0, ok.stdout + ok.stderr
 
-    for target, expected in [
-        (user_data / 'installer-lifecycle-sentinel.txt', 'Synthetic Eve profile sentinel'),
-        (cache_root / 'installer-lifecycle-sentinel.txt', 'Synthetic model cache sentinel'),
-        (gpu_root / 'installer-lifecycle-sentinel.txt', 'Synthetic GPU pack sentinel'),
+    fail_cmd = (
+        f"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; "
+        f". {ps_literal(ROOT / 'scripts/retained-history-ci.ps1')}; "
+        f"Assert-SyntheticSentinelSet -UserDataDir {ps_literal(user_data)} -CacheRoot {ps_literal(cache_root)} -GpuPackRoot {ps_literal(gpu_root)}"
+    )
+    for target, original, expected in [
+        (user_data / 'installer-lifecycle-sentinel.txt', 'eve-alpha7-profile-sentinel', 'Synthetic Eve profile sentinel'),
+        (cache_root / 'installer-lifecycle-sentinel.txt', 'eve-alpha7-cache-sentinel', 'Synthetic model cache sentinel'),
+        (gpu_root / 'installer-lifecycle-sentinel.txt', 'eve-alpha7-gpu-pack-sentinel', 'Synthetic GPU pack sentinel'),
     ]:
         target.unlink()
-        fail_cmd = (
-            f"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; "
-            f". {ps_literal(ROOT / 'scripts/retained-history-ci.ps1')}; "
-            f"Assert-SyntheticSentinelSet -UserDataDir {ps_literal(user_data)} -CacheRoot {ps_literal(cache_root)} -GpuPackRoot {ps_literal(gpu_root)}"
-        )
         res = subprocess.run(['pwsh', '-NoProfile', '-Command', fail_cmd], capture_output=True, text=True, timeout=15)
         assert res.returncode != 0
         assert expected in res.stderr
-        target.write_text(
-            'eve-alpha7-profile-sentinel' if target.parent == user_data else
-            'eve-alpha7-cache-sentinel' if target.parent == cache_root else
-            'eve-alpha7-gpu-pack-sentinel',
-            encoding='utf-8',
-        )
+
+        for tampered in ('tampered', original.upper()):
+            target.write_text(tampered, encoding='utf-8')
+            res = subprocess.run(['pwsh', '-NoProfile', '-Command', fail_cmd], capture_output=True, text=True, timeout=15)
+            assert res.returncode != 0
+            assert expected in res.stderr
+
+        target.write_text(original, encoding='utf-8')
 
 
 @pytest.mark.parametrize('mode', ['success', 'verification-failure', 'settings-failure', 'sentinels-failure', 'gpu-pack-removed', 'baseline-initialize', 'baseline-read',
