@@ -246,10 +246,14 @@ public class NativePaste {
       if (now >= deadlineUnixMs) {
         return PasteAbortCode.Expired;
       }
-      if (!modifierDown) break;
-      if (modifierWait == null) modifierWait = Stopwatch.StartNew();
+      if (modifierWait == null) {
+        if (!modifierDown) break;
+        modifierWait = Stopwatch.StartNew();
+      }
+      // A delayed poll can see all modifiers released after the wait expired.
       long remaining = MODIFIER_WAIT_MS - modifierWait.ElapsedMilliseconds;
       if (remaining <= 0) return PasteAbortCode.InputBlocked;
+      if (!modifierDown) break;
       Thread.Sleep((int)Math.Min(MODIFIER_POLL_MS, Math.Min(remaining, deadlineUnixMs - now)));
     }
     uint sent = SendInput((uint)inputs.Length, inputs, inputSize);

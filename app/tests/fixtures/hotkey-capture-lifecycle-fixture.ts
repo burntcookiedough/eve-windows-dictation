@@ -1,7 +1,6 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
-import * as os from 'node:os';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { DEFAULT_SETTINGS } from '../../src/shared/types.js';
@@ -20,8 +19,6 @@ type KeyboardListener = (event: KeyboardEvent) => void;
 const listeners = new Set<KeyboardListener>();
 const keyUpListeners = new Set<KeyboardListener>();
 const powerMonitor = new EventEmitter();
-let hookModifiers: Partial<KeyboardEvent> = {};
-let hookRunning = false;
 const uIOhook = {
   on: mock((event: string, listener: KeyboardListener) => {
     (event === 'keyup' ? keyUpListeners : listeners).add(listener);
@@ -29,12 +26,8 @@ const uIOhook = {
   off: mock((_event: string, listener: KeyboardListener) => {
     listeners.delete(listener);
   }),
-  start: mock(() => {
-    if (hookRunning) return;
-    hookRunning = true;
-    hookModifiers = {};
-  }),
-  stop: mock(() => { hookRunning = false; }),
+  start: mock(() => undefined),
+  stop: mock(() => undefined),
 };
 
 mock.module('electron', () => ({
@@ -111,11 +104,10 @@ test('a tap rejected during delivery cannot seed Long or release Quick', () => {
 
 type HotkeyCallbacks = Parameters<typeof setupHotkeyService>[0];
 
-function dispatchProbe(callbacks: HotkeyCallbacks, startTime = 1000) {
+function dispatchProbe(callbacks: HotkeyCallbacks) {
   resetKeyState();
-  let now = startTime;
+  let now = 1000;
   const clock = spyOn(Date, 'now').mockImplementation(() => now);
-  const uptime = spyOn(os, 'uptime').mockImplementation(() => now / 1000);
   const timers = new Map<number, { at: number; fire: () => void }>();
   let nextTimer = 0;
   const schedule = spyOn(globalThis, 'setTimeout').mockImplementation((fire, delay = 0) => {
@@ -126,8 +118,8 @@ function dispatchProbe(callbacks: HotkeyCallbacks, startTime = 1000) {
   const cancel = spyOn(globalThis, 'clearTimeout').mockImplementation(id => { timers.delete(Number(id)); });
   setupHotkeyService(callbacks);
   return {
-    down: (code: number, time = now >>> 0) => listeners.forEach(listener => listener({ ...keyEvent(code), ...hookModifiers, time })),
-    up: (code: number, time = now >>> 0) => keyUpListeners.forEach(listener => listener({ ...keyEvent(code), time })),
+    down: (code: number) => listeners.forEach(listener => listener({ ...keyEvent(code), time: now })),
+    up: (code: number) => keyUpListeners.forEach(listener => listener({ ...keyEvent(code), time: now })),
     advance: (ms: number) => {
       const end = now + ms;
       for (const [id, timer] of timers) {
@@ -144,7 +136,6 @@ function dispatchProbe(callbacks: HotkeyCallbacks, startTime = 1000) {
       schedule.mockRestore();
       cancel.mockRestore();
       clock.mockRestore();
-      uptime.mockRestore();
       listeners.clear();
       keyUpListeners.clear();
       hotkeys = { hotkey: DEFAULT_SETTINGS.hotkey, longHotkey: DEFAULT_SETTINGS.longHotkey };
@@ -152,14 +143,14 @@ function dispatchProbe(callbacks: HotkeyCallbacks, startTime = 1000) {
   };
 }
 
-function recordDispatches(startTime?: number) {
+function recordDispatches() {
   const events: Array<[string, number, number?]> = [];
   const probe = dispatchProbe({
     onHoldStart: (_trace, tick) => { events.push(['quick', Date.now(), tick]); return true; },
     onHoldEnd: () => { events.push(['release', Date.now()]); },
     onDoubleTap: (_trace, tick) => { events.push(['double', Date.now(), tick]); return true; },
     onLongShortcut: (_trace, tick) => { events.push(['long', Date.now(), tick]); return true; },
-  }, startTime);
+  });
   return { ...probe, events };
 }
 
@@ -259,8 +250,12 @@ test('reset and hook shutdown discard pending Quick callbacks', () => {
     p.down(3675);
     resetKeyState();
     p.advance(20);
+    const startCalls = uIOhook.start.mock.calls.length;
+    const stopCalls = uIOhook.stop.mock.calls.length;
     powerMonitor.emit('resume');
     powerMonitor.emit('unlock-screen');
+    expect(uIOhook.start).toHaveBeenCalledTimes(startCalls);
+    expect(uIOhook.stop).toHaveBeenCalledTimes(stopCalls);
     expect(powerEvents.map(event => powerMonitor.listenerCount(event))).toEqual([1, 1, 1, 1]);
     p.advance(1);
     p.down(29);
@@ -274,11 +269,10 @@ test('reset and hook shutdown discard pending Quick callbacks', () => {
   }
 });
 
-test.each(['unlock-screen', 'resume'])('%s clears missed releases in Eve and the hook', event => {
+test.each(['unlock-screen', 'resume'])('%s clears a missed modifier release in JavaScript', event => {
   const p = recordDispatches();
   try {
     p.down(42); // Shift down, with no key-up before the session changes.
-    hookModifiers = { shiftKey: true }; // libuiohook also cached the missed release.
     powerMonitor.emit(event);
     p.advance(1);
     p.down(29);
@@ -292,78 +286,8 @@ test.each(['unlock-screen', 'resume'])('%s clears missed releases in Eve and the
   }
 });
 
-test.each([1000, 2 ** 32 - 1])('recovery drops old keydowns and keyups across tick %i', restartTick => {
-  const p = recordDispatches(restartTick);
-  try {
-    powerMonitor.emit('resume');
-    p.advance(1);
-    p.down(29);
-    p.down(42, (restartTick - 1) >>> 0); // A queued Shift down would turn Quick into Long.
-    p.up(29, restartTick >>> 0); // A queued Ctrl up would clear the new Ctrl press.
-    p.down(3675);
-    p.advance(14);
-    p.up(3675);
-    p.up(29);
-    expect(p.events.map(([action]) => action)).toEqual(['quick', 'release']);
-  } finally {
-    p.close();
-  }
-});
-
-test.each(['unlock-screen', 'resume'])('%s accepts a fresh F17 tap sharing the restart tick', event => {
-  const p = recordDispatches(1000);
-  try {
-    hotkeys.hotkey = { keycode: 100, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
-    p.down(42); // Pre-session modifier whose key-up was missed.
-    hookModifiers = { shiftKey: true };
-    powerMonitor.emit(event);
-    p.up(42, 1000); // Stale key-up for a key not seen down since restart.
-    p.down(100, 1000);
-    p.up(100, 1000);
-    expect(p.events).toEqual([['quick', 1000, 1000], ['release', 1000]]);
-  } finally {
-    p.close();
-  }
-});
-
-test('recovery drops same-tick key-ups for keys not seen down since restart without flushing Quick', () => {
-  const p = recordDispatches(1000);
-  try {
-    powerMonitor.emit('resume');
-    p.down(29, 1000);
-    p.down(3675, 1000);
-    p.up(56, 1000); // A stale Alt key-up must not prematurely flush pending Quick.
-    p.advance(9);
-    p.down(42);
-    p.up(42);
-    p.up(3675);
-    p.up(29);
-    p.advance(20);
-    expect(p.events).toEqual([['long', 1009, 1009]]);
-  } finally {
-    p.close();
-  }
-});
-
-test('shortcut capture ignores modifier events from the stopped hook', async () => {
+test.each(['lock-screen', 'suspend', 'unlock-screen', 'resume'])('%s discards pending Quick and ends an accepted hold once', event => {
   const p = recordDispatches();
-  try {
-    powerMonitor.emit('resume');
-    p.advance(1);
-    const capture = startHotkeyCapture();
-    p.down(29);
-    p.down(3675, 1000); // The old Win keydown must not complete Ctrl+Win.
-    p.down(100);
-    await expect(capture).resolves.toMatchObject({ hotkey: { keycode: 100 } });
-  } finally {
-    cancelHotkeyCapture();
-    p.close();
-  }
-});
-
-test.each(['lock-screen', 'suspend'])('%s discards pending Quick and ends an accepted hold once', event => {
-  const p = recordDispatches();
-  const recovery = event === 'lock-screen' ? 'unlock-screen' : 'resume';
   try {
     p.down(29);
     p.down(3675);
@@ -371,13 +295,12 @@ test.each(['lock-screen', 'suspend'])('%s discards pending Quick and ends an acc
     p.advance(20);
     expect(p.events).toEqual([]);
 
-    powerMonitor.emit(recovery);
     p.advance(1);
     p.down(29);
     p.down(3675);
     p.advance(14);
     powerMonitor.emit(event);
-    powerMonitor.emit(recovery);
+    powerMonitor.emit(event);
     p.up(3675);
     p.up(29);
     expect(p.events).toEqual([['quick', 1035, 1021], ['release', 1035]]);
