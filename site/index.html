@@ -69,6 +69,16 @@
       },
       {
         "@type": "Question",
+        "name": "What does uninstall remove, and how do I remove all Eve data?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Uninstalling Eve removes the app files (normally %LOCALAPPDATA%\\Programs\\Eve), the Start Menu shortcut, and the per-user uninstall entry. It keeps user data and downloads so upgrades and reinstalls do not wipe them: Eve's profile (%APPDATA%\\Eve, holding settings, History, Insights, and Electron session/cache files; Eve does not write log files to disk), the optional GPU pack (%LOCALAPPDATA%\\Eve\\gpu-packs), any separate legacy Murmur profile (%APPDATA%\\murmur), and the shared Hugging Face cache (%USERPROFILE%\\.cache\\huggingface\\hub, or your HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or %HF_HOME%\\hub override). To remove Eve completely: turn off Open at login under Settings → App (if enabled), uninstall Eve, and delete %APPDATA%\\Eve and %LOCALAPPDATA%\\Eve\\gpu-packs. To remove downloaded speech models without touching other Hugging Face tools, delete only the models--Systran--faster-whisper-* and models--mobiuslabsgmbh--faster-whisper-large-v3-turbo folders inside that cache if no other app uses them." }
+      },
+      {
+        "@type": "Question",
+        "name": "Where do speech models come from, and what does Eve check?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Built-in Faster-Whisper models are downloaded over HTTPS from public Hugging Face repositories via huggingface_hub: Systran/faster-whisper-small (default on a new install), tiny, medium, large-v3, and mobiuslabsgmbh/faster-whisper-large-v3-turbo. Built-in downloads run anonymously without sending saved Hugging Face tokens, and only fetch model weight, config, tokenizer, and vocabulary files. Eve checks free disk space before downloading and checks that required files exist in a snapshot with no zero-byte or temporary/incomplete files. Eve does not pin Hugging Face commit revisions or check speech models against a hardcoded SHA-256 allowlist, unlike the optional NVIDIA GPU pack, which is pinned by exact byte size and SHA-256 hash." }
+      },
+      {
+        "@type": "Question",
         "name": "Do I need an NVIDIA GPU?",
         "acceptedAnswer": { "@type": "Answer", "text": "No. Eve runs on the CPU, and a new install starts with the small model there. The optional NVIDIA CUDA pack is a separate download of about 495 MB (about 771 MB installed), verified by hash, that you install from Settings. After installing it, restart the speech server; to use large-v3-turbo, select it. Only NVIDIA GPUs are accelerated, not AMD or Intel GPUs. The pack needs a supported driver (Eve flags versions older than 525.0) and enough GPU memory. It has not been shown to work on every NVIDIA machine." }
       },
@@ -418,7 +428,7 @@
         </li>
         <li class="reveal">
           <span class="step-n" aria-hidden="true">3</span>
-          <div><h3>hold &amp; speak</h3><p>Open Eve. On first launch it downloads the speech model (<code>small</code> on a new install) from Hugging Face. When it is ready, hold <kbd>ctrl</kbd><kbd>win</kbd>.</p></div>
+          <div><h3>hold &amp; speak</h3><p>Open Eve. On first launch it downloads the speech model (<code>small</code> on a new install) anonymously from Hugging Face into your shared Hugging Face cache. When it is ready, hold <kbd>ctrl</kbd><kbd>win</kbd>.</p></div>
         </li>
       </ol>
 
@@ -447,6 +457,14 @@
         <div class="faq-item">
           <h3>What data does Eve keep, and where?</h3>
           <p>There is no account and no telemetry. History and Insights live in a local SQLite database, normally under %APPDATA%\Eve. History is kept forever unless you choose to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never written to History or logs. Copied diagnostics exclude logs, file paths, History, and transcript text, but review any report before you share it.</p>
+        </div>
+        <div class="faq-item">
+          <h3>What does uninstall remove, and how do I remove all Eve data?</h3>
+          <p>Uninstalling Eve removes the app files (normally %LOCALAPPDATA%\Programs\Eve), the Start Menu shortcut, and the per-user uninstall entry. It keeps user data and downloads so upgrades and reinstalls do not wipe them: Eve's profile (%APPDATA%\Eve, holding settings, History, Insights, and Electron session/cache files; Eve does not write log files to disk), the optional GPU pack (%LOCALAPPDATA%\Eve\gpu-packs), any separate legacy Murmur profile (%APPDATA%\murmur), and the shared Hugging Face cache (%USERPROFILE%\.cache\huggingface\hub, or your HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or %HF_HOME%\hub override). To remove Eve completely: turn off Open at login under Settings → App (if enabled), uninstall Eve, and delete %APPDATA%\Eve and %LOCALAPPDATA%\Eve\gpu-packs. To remove downloaded speech models without touching other Hugging Face tools, delete only the models--Systran--faster-whisper-* and models--mobiuslabsgmbh--faster-whisper-large-v3-turbo folders inside that cache if no other app uses them.</p>
+        </div>
+        <div class="faq-item">
+          <h3>Where do speech models come from, and what does Eve check?</h3>
+          <p>Built-in Faster-Whisper models are downloaded over HTTPS from public Hugging Face repositories via huggingface_hub: Systran/faster-whisper-small (default on a new install), tiny, medium, large-v3, and mobiuslabsgmbh/faster-whisper-large-v3-turbo. Built-in downloads run anonymously without sending saved Hugging Face tokens, and only fetch model weight, config, tokenizer, and vocabulary files. Eve checks free disk space before downloading and checks that required files exist in a snapshot with no zero-byte or temporary/incomplete files. Eve does not pin Hugging Face commit revisions or check speech models against a hardcoded SHA-256 allowlist, unlike the optional NVIDIA GPU pack, which is pinned by exact byte size and SHA-256 hash.</p>
         </div>
         <div class="faq-item">
           <h3>Do I need an NVIDIA GPU?</h3>
