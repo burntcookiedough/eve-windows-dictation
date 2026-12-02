@@ -380,9 +380,45 @@ describe('ServerManager stop, restart, exit, and termination paths', () => {
 
     expect(wrapper.signals).toEqual(['SIGTERM', 'SIGKILL']);
     expect(processSignals).toEqual([]);
-    expect(ownershipChecks).toEqual([foreignPid]);
+    expect(ownershipChecks).toEqual([foreignPid, foreignPid]);
     expect(leaseReleased).toBeFalse();
     expect(manager.getState().status).toBe('error');
     expect(manager.getState().error).toBe('Failed to stop: server process is still running');
+  });
+
+  test('stop() re-verifies daemon ownership before SIGKILL when the PID is reused after SIGTERM', async () => {
+    const wrapper = new MockChildProcess(21060);
+    const daemonPid = 21061;
+    const processSignals: Array<{ pid: number; sig: string | number | undefined }> = [];
+    let pidReused = false;
+
+    process.kill = ((pid: number, sig?: NodeJS.Signals | number) => {
+      processSignals.push({ pid, sig });
+      if (pid === daemonPid && sig === 'SIGTERM') pidReused = true;
+      return true;
+    }) as typeof process.kill;
+    globalThis.fetch = (async () => {
+      throw new Error('shutdown unreachable');
+    }) as unknown as typeof fetch;
+
+    const manager = new ServerManager(undefined, {
+      isPackaged: true,
+      appVersion: '0.9.0-beta.3',
+      isProcessAlive: (pid) => pid === 21060 || pid === daemonPid,
+      isOwnedServerProcess: async (pid) => pid === daemonPid && !pidReused,
+      waitForProcessExit: async () => false,
+    });
+
+    Object.assign(manager, {
+      status: 'running',
+      managed: true,
+      childProcess: wrapper,
+      pidFile: { pid: daemonPid, port: 9530, startedAt: Date.now() },
+    });
+
+    await manager.stop();
+
+    expect(wrapper.signals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(processSignals).toEqual([{ pid: daemonPid, sig: 'SIGTERM' }]);
   });
 });

@@ -1365,19 +1365,15 @@ export class ServerManager {
           targets.push({ pid: childPid, signal: (sig) => child.kill(sig) });
         }
         if (daemonPid && daemonPid !== childPid) {
-          let daemonOwnershipVerified: boolean | null = null;
           targets.push({
             pid: daemonPid,
             signal: (sig) => process.kill(daemonPid, sig),
+            // Re-verify before every signal: Windows can reuse the PID after SIGTERM.
             canSignal: async () => {
               if (!this.isProcessAlive(daemonPid)) return false;
-              if (daemonOwnershipVerified === null) {
-                daemonOwnershipVerified = await this.isOwnedServerProcess(daemonPid, daemonStartedAt);
-                if (!daemonOwnershipVerified) {
-                  log.warn('Refusing to stop unverified PID', { pid: daemonPid });
-                }
-              }
-              return daemonOwnershipVerified;
+              const owned = await this.isOwnedServerProcess(daemonPid, daemonStartedAt);
+              if (!owned) log.warn('Refusing to stop unverified PID', { pid: daemonPid });
+              return owned;
             },
           });
         }
