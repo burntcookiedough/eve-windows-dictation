@@ -1,12 +1,18 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { GpuPackManager, RuntimeLease } from '../src/main/services/gpu-pack-manager.js';
 import type { ServerManagerDeps } from '../src/main/services/server-manager.js';
 
+// Test-owned userData, so stale-PID cleanup never touches a real server.pid.
+const userDataDir = mkdtempSync(join(tmpdir(), 'eve-server-manager-terminate-'));
+afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
+
 mock.module('electron', () => ({
   app: {
-    getPath: () => tmpdir(),
+    getPath: () => userDataDir,
     getVersion: () => '0.9.0-beta.3',
     isPackaged: true,
   },
@@ -174,14 +180,20 @@ describe('ServerManager stop, restart, exit, and termination paths', () => {
     const alive = new Set<number>([21020, 21021]);
     const first = new MockChildProcess(21020);
     const second = new MockChildProcess(21021, (sig) => {
-      if (sig === 'SIGTERM') alive.delete(21021);
+      if (sig !== 'SIGTERM') return;
+      alive.delete(21021);
+      second.emit('exit', 0, 'SIGTERM');
     });
+    let statusDuringStopWait: string | undefined;
 
     const manager = new ServerManager(undefined, createRunningDeps({
       children: [first, second],
       pidForSpawn: (idx) => (idx === 0 ? 21020 : 21021),
       isProcessAlive: (pid) => alive.has(pid),
-      waitForProcessExit: async (pid) => !alive.has(pid),
+      waitForProcessExit: async (pid) => {
+        if (pid === 21021) statusDuringStopWait = manager.getState().status;
+        return !alive.has(pid);
+      },
     }));
 
     await manager.start();
@@ -198,6 +210,8 @@ describe('ServerManager stop, restart, exit, and termination paths', () => {
 
     globalThis.fetch = (async () => new Response(null, { status: 500 })) as unknown as typeof fetch;
     await manager.stop();
+    // The exit listener's stopping branch, not stop() itself, reported stopped first.
+    expect(statusDuringStopWait).toBe('stopped');
     expect(manager.getState().status).toBe('stopped');
   });
 
