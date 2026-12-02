@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,7 @@ GIB = 1024**3
 HTTP = build_opener(ProxyHandler({}))
 MAX_SAMPLE_GAP_S = 2.5
 SAMPLE_BOUNDARY_TOLERANCE_S = 2
+LONG_RSS_MEDIAN_WINDOW_S = 60
 REPLAY_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
 LOCAL_REPLAY_CONNECT = partial(connect, proxy=None)
 
@@ -201,13 +203,12 @@ class ProcessSamples:
         minute5 = minute30 = None
         growth = None
         if covered:
-            first = min(window, key=lambda sample: abs(sample.stamp - capture_start - 300))
-            last = next((sample for sample in reversed(window) if sample.stamp <= stop_time), None)
-            if (last and first.rss > 0
-                    and abs(last.stamp - stop_time) <= SAMPLE_BOUNDARY_TOLERANCE_S
-                    and abs(first.stamp - capture_start - 300) <= SAMPLE_BOUNDARY_TOLERANCE_S):
-                minute5, minute30 = first, last
-                growth = 100 * (minute30.rss - minute5.rss) / minute5.rss
+            first = rss_window_samples(window, capture_start + 300)
+            last = rss_window_samples(window, stop_time)
+            if first is not None and last is not None:
+                growth = long_rss_growth_pct(first, last)
+                if growth is not None:
+                    minute5, minute30 = first, last
         identities = sorted({identity for sample in window for identity in sample.cpu_by_process})
         instance_ids = {identity: index for index, identity in enumerate(identities, start=1)}
         return {
@@ -224,8 +225,40 @@ class ProcessSamples:
         }
 
 
+def rss_window_samples(
+    window: list[ProcessSample],
+    end: float,
+    duration_s: float = LONG_RSS_MEDIAN_WINDOW_S,
+) -> list[ProcessSample] | None:
+    start = end - duration_s
+    selected = [sample for sample in window if start <= sample.stamp <= end]
+    if (not selected
+            or abs(selected[0].stamp - start) > MAX_SAMPLE_GAP_S
+            or abs(selected[-1].stamp - end) > MAX_SAMPLE_GAP_S):
+        return None
+    return selected
+
+
+def median_rss_bytes(readings: list[int]) -> int | None:
+    return round(statistics.median(readings)) if readings else None
+
+
+def long_rss_growth_pct(
+    minute5: list[ProcessSample],
+    minute30: list[ProcessSample],
+) -> float | None:
+    if not minute5 or not minute30:
+        return None
+    first = statistics.median(sample.rss for sample in minute5)
+    last = statistics.median(sample.rss for sample in minute30)
+    if first <= 0:
+        return None
+    return 100 * (last - first) / first
+
+
 def summarize_group_rss(group: str, window: list[ProcessSample],
-                        minute5: ProcessSample | None, minute30: ProcessSample | None,
+                        minute5: list[ProcessSample] | None,
+                        minute30: list[ProcessSample] | None,
                         instance_ids: dict[ProcessIdentity, int]):
     group_peak = None
     process_peaks = {}
@@ -235,16 +268,34 @@ def summarize_group_rss(group: str, window: list[ProcessSample],
         group_peak = group_total if group_peak is None else max(group_peak, group_total)
         for identity, rss in readings.items():
             process_peaks[identity] = max(process_peaks.get(identity, 0), rss)
-    first = minute5.rss_by_group[group] if minute5 is not None else None
-    last = minute30.rss_by_group[group] if minute30 is not None else None
+    first = (median_rss_bytes([sum(sample.rss_by_group[group].values()) for sample in minute5])
+             if minute5 is not None else None)
+    last = (median_rss_bytes([sum(sample.rss_by_group[group].values()) for sample in minute30])
+            if minute30 is not None else None)
     return {
         "peak_bytes": group_peak,
-        "minute5_bytes": sum(first.values()) if first is not None else None,
-        "minute30_bytes": sum(last.values()) if last is not None else None,
+        "minute5_bytes": first,
+        "minute30_bytes": last,
         "processes": [
-            {"pid": identity[0], "instance_id": instance_ids[identity], "peak_bytes": process_peaks[identity],
-             "minute5_bytes": first.get(identity) if first is not None else None,
-             "minute30_bytes": last.get(identity) if last is not None else None}
+            {
+                "pid": identity[0],
+                "instance_id": instance_ids[identity],
+                "peak_bytes": process_peaks[identity],
+                "minute5_bytes": (
+                    median_rss_bytes([
+                        sample.rss_by_group[group][identity]
+                        for sample in minute5 if identity in sample.rss_by_group[group]
+                    ])
+                    if minute5 is not None else None
+                ),
+                "minute30_bytes": (
+                    median_rss_bytes([
+                        sample.rss_by_group[group][identity]
+                        for sample in minute30 if identity in sample.rss_by_group[group]
+                    ])
+                    if minute30 is not None else None
+                ),
+            }
             for identity in sorted(process_peaks)
         ],
     }

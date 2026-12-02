@@ -85,10 +85,13 @@ across two minutes. Cancellation records the quit request and app exit path.
 `resources.long_rss_breakdown` records the Long working-set peak and the
 minute-5 and minute-30 readings in bytes for the managed server subtree and
 the rest of the app tree, with the same measurements for each sampled PID.
-Group peaks use simultaneous readings and include finalization. The minute-30
-reading uses the last sample at or before the observed stop. Endpoint readings
-follow the coverage requirements of the combined growth metric. A process
-absent at a boundary has a null reading. The numeric `instance_id` uniquely
+Group peaks use simultaneous readings and include finalization. The minute-5
+and minute-30 readings use the median over the trailing 60-second window ending
+at minute 5 and at the observed stop, respectively, so transient per-chunk
+decode spikes do not skew growth while peaks keep the true maximum. Endpoint
+readings follow the coverage requirements of the combined growth metric. A
+process absent throughout an endpoint window has a null reading. The numeric
+`instance_id` uniquely
 identifies a process lifetime within that Long observation even when a PID
 is reused. The sampler verifies the managed server's process lifetime for
 each sample. Replay records its owned tree in the server group.
