@@ -4,13 +4,14 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress } from 'node:zlib';
-import { GPU_PACK_V1_MANIFEST_APP_BUILD_ID } from '../../shared/constants.js';
+import { GPU_PACK_CTRANSLATE2_BUILD_ID, GPU_PACK_V1_MANIFEST_APP_BUILD_ID } from '../../shared/constants.js';
 
 const GPU_PACK_SCHEMA_VERSION = 1;
 const GPU_PACK_MANIFEST_NAME = 'gpu-pack.json';
 const STAGE_MARKER_NAME = '.stage-marker.json';
 const LOCK_FILE_NAME = 'gpu-pack.lock';
 const LOCK_RECLAIM_NAME = 'gpu-pack.lock.reclaim';
+const PARTIAL_REMOVAL_NAME = '.gpu-partial-removal';
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_COMPRESSED_ASSET_BYTES = 1024 * 1024 * 1024;
 const MAX_DECOMPRESSED_ASSET_BYTES = 1024 * 1024 * 1024;
@@ -814,9 +815,21 @@ async function writePartialMeta(
   await fs.promises.rename(tmpPath, metaPath);
 }
 
+export function createAppGpuPackManager(root: string): GpuPackManager {
+  return createGpuPackManager({
+    descriptor: PINNED_GPU_PACK_DESCRIPTOR,
+    root,
+    identity: {
+      ctranslate2BuildId: GPU_PACK_CTRANSLATE2_BUILD_ID,
+      platform: `${process.platform}-${process.arch}`,
+    },
+  });
+}
+
 export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackManager {
   const rootIsAbsolute = typeof options.root === 'string' && path.isAbsolute(options.root);
   const root = path.resolve(options.root);
+  const partialRemovalMarker = path.join(root, PARTIAL_REMOVAL_NAME);
   const descriptor = normalizeDescriptor(options.descriptor);
   const isProcessAlive = options.isProcessAlive ?? defaultIsProcessAlive;
   const fetchImpl = options.fetch ?? globalThis.fetch;
@@ -1116,6 +1129,61 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
     throw new GpuPackError('busy', 'GPU pack mutation is in progress', true);
   };
 
+  const hasPendingPartialRemoval = async (): Promise<boolean> => {
+    try {
+      const marker = await fs.promises.lstat(partialRemovalMarker);
+      if (!marker.isFile() || marker.size !== 0 || marker.nlink !== 1) {
+        throw new GpuPackError('storage_failed', 'Invalid GPU download removal marker', true);
+      }
+      return true;
+    } catch (error) {
+      if (await isMissing(error)) return false;
+      throw error;
+    }
+  };
+
+  // The mutation lock excludes concurrent downloads. Unmarked partials are
+  // resumable downloads, so only an explicit Remove can authorize this sweep.
+  const finishPartialRemoval = async (): Promise<void> => {
+    if (!(await hasPendingPartialRemoval())) return;
+    const entries = await fs.promises.readdir(root, { withFileTypes: true });
+    for (const entry of entries) {
+      const match = /^(?:\.gpu-partial|asset)-([01])(?:-[a-zA-Z0-9_-]+)?\.meta$/.exec(entry.name);
+      if (!entry.isFile() || !match) continue;
+      const metaPath = path.join(root, entry.name);
+      const raw = await readBoundedUtf8File(metaPath, true);
+      const meta = raw && parseCanonicalPartialMetadata(raw, undefined, Number(match[1]));
+      if (!meta) continue;
+
+      const partPath = metaPath.slice(0, -5) + '.part';
+      const stats = await fs.promises.lstat(partPath).catch(async (error: unknown) => {
+        if (!(await isMissing(error))) throw error;
+        return null;
+      });
+      if (stats) {
+        if (!stats.isFile() || stats.isSymbolicLink() || stats.size < meta.verifiedBytes ||
+            stats.size > meta.compressedBytes || await hashFilePrefix(partPath, meta.verifiedBytes) !== meta.prefixSha256) continue;
+        await fs.promises.unlink(partPath);
+      }
+      // A previous removal can delete the part before its metadata unlocks.
+      await fs.promises.unlink(metaPath);
+    }
+    await fs.promises.unlink(partialRemovalMarker);
+  };
+
+  const recoverPartialRemoval = async (): Promise<void> => {
+    if (!(await hasPendingPartialRemoval())) return;
+    let lock: { release: () => Promise<void> } | undefined;
+    try {
+      lock = await acquireMutationLock('remove');
+      await finishPartialRemoval();
+    } catch (error) {
+      if (!(error instanceof GpuPackError) || error.code !== 'busy') throw error;
+    } finally {
+      await lock?.release();
+    }
+  };
+
   const verifyPackDirectory = async (
     directory: string,
     stageMarker?: StageMarkerRecord,
@@ -1230,12 +1298,13 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
     } catch {}
   };
 
-  const setVerifiedState = async (): Promise<GpuPackState> => {
+  const setVerifiedState = async (recover = true): Promise<GpuPackState> => {
     if (unavailableCode) return setState({ status: 'unavailable', code: unavailableCode });
     if (activeOperation !== null) return cloneState(state);
 
     try {
       await ensureRoot();
+      if (recover) await recoverPartialRemoval();
       const result = await verifyPackDirectory(packDirectory());
       if (result === 'valid') {
         return setState({ status: 'ready', packId: descriptor!.packId, restartRequired: true });
@@ -1721,6 +1790,7 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
     try {
       await ensureRoot();
       lock = await acquireMutationLock('install');
+      await finishPartialRemoval();
       await recoverAbandonedOwnedStages(root);
 
       const existing = await verifyPackDirectory(packDirectory());
@@ -1954,6 +2024,7 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
     try {
       await ensureRoot();
       lock = await acquireMutationLock('repair');
+      await finishPartialRemoval();
       await recoverAbandonedOwnedStages(root);
 
       const destination = packDirectory();
@@ -2014,6 +2085,9 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
           return setState({ status: 'failed', code: 'busy', retryable: true });
         }
       }
+      if (!(await hasPendingPartialRemoval())) {
+        await fs.promises.writeFile(partialRemovalMarker, '', { flag: 'wx', mode: 0o600 });
+      }
       for (const entry of entries) {
         const fullPath = path.join(root, entry.name);
         if (!isStrictlyContainedInRoot(root, fullPath) || entry.isSymbolicLink()) continue;
@@ -2044,32 +2118,9 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
           if (leasedPackId) {
             await isPackLeased(leasedPackId);
           }
-          // 4. Owned partials
-          else if (
-            /^(?:\.gpu-partial|asset)-[01](?:-[a-zA-Z0-9_-]+)?\.meta$/.test(entry.name)
-          ) {
-            const raw = await readBoundedUtf8File(fullPath, true);
-            if (!raw) continue;
-            const index = Number(entry.name.match(/^(?:\.gpu-partial|asset)-([01])/)?.[1]);
-            const meta = parseCanonicalPartialMetadata(raw, undefined, index);
-            if (!meta) continue;
-
-            const matchingPart = fullPath.slice(0, -5) + '.part';
-            const partStats = await fs.promises.lstat(matchingPart).catch(async (error: unknown) => {
-              if (!(await isMissing(error))) throw error;
-              return null;
-            });
-            if (partStats) {
-              if (!partStats.isFile() || partStats.isSymbolicLink() ||
-                  partStats.size < meta.verifiedBytes || partStats.size > meta.compressedBytes ||
-                  await hashFilePrefix(matchingPart, meta.verifiedBytes) !== meta.prefixSha256) continue;
-              await fs.promises.unlink(matchingPart);
-            }
-            // Metadata can remain if its unlink failed after deleting the part.
-            await fs.promises.unlink(fullPath);
-          }
         }
       }
+      await finishPartialRemoval();
 
       // Unowned data at the exact pack path is preserved, not successfully removed.
       if (await verifyPackDirectory(packDirectory()) !== 'missing') {
@@ -2092,7 +2143,7 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
   };
 
   return {
-    getState: setVerifiedState,
+    getState: () => setVerifiedState(),
     onStateChange(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -2144,8 +2195,9 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
       }
       try {
         await ensureRoot();
+        await recoverPartialRemoval();
         if ((await verifyPackDirectory(packDirectory())) !== 'valid') {
-          await setVerifiedState();
+          await setVerifiedState(false);
           return null;
         }
         setState({ status: 'ready', packId: descriptor!.packId, restartRequired: true });
@@ -2179,7 +2231,7 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
         }
 
         if ((await verifyPackDirectory(packDirectory())) !== 'valid') {
-          await setVerifiedState();
+          await setVerifiedState(false);
           return null;
         }
         setState({ status: 'ready', packId: descriptor!.packId, restartRequired: true });

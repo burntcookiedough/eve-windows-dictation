@@ -143,14 +143,17 @@ describe('application identity bootstrap', () => {
 
   test('pending profile deletion prevents startup from writing new data', async () => {
     const fakeApp = new FakeApp();
-    const loaded = await bootstrapApplication(fakeApp, async () => {
+    const cleanup = Promise.withResolvers<false>();
+    const loaded = bootstrapApplication(fakeApp, async () => {
       fakeApp.events.push('load');
     }, {
       userDataDirectoryName: EVE_USER_DATA_DIRECTORY_NAME,
       prepareUserDataRoot: path.join,
-      beforeLoad: () => false,
+      beforeLoad: () => cleanup.promise,
     });
-    expect(loaded).toBeFalse();
+    expect(fakeApp.events).not.toContain('load');
+    cleanup.resolve(false);
+    expect(await loaded).toBeFalse();
     expect(fakeApp.events).not.toContain('load');
   });
 });

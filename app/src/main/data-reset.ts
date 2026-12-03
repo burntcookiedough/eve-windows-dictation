@@ -7,7 +7,8 @@ import { EVE_USER_DATA_DIRECTORY_NAME } from './identity.js';
 const RESET_SWITCH = '--eve-reset-data=';
 const RESET_MARKER_PREFIX = '.delete-all-data-';
 const GPU_PACK_DIRECTORY = 'gpu-packs';
-const resetTokenPattern = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(-gpu)?(-login)?$/;
+const resetTokenPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const MAX_RESET_MARKER_BYTES = 64 * 1024;
 
 type ResetFailure = 'authorization' | 'profile' | 'gpu' | 'login';
 
@@ -26,6 +27,13 @@ function realpathIfPresent(target: string): string | undefined {
   } catch (error) {
     if (!isMissing(error)) throw error;
   }
+}
+
+function resolveExistingPrefix(target: string): string {
+  const resolved = realpathIfPresent(target);
+  if (resolved) return resolved;
+  const parent = path.dirname(target);
+  return parent === target ? target : path.join(resolveExistingPrefix(parent), path.basename(target));
 }
 
 function assertRegularDirectory(directory: string): void {
@@ -59,19 +67,28 @@ function sharedHuggingFacePaths(env: NodeJS.ProcessEnv): string[] {
     // A relative override can resolve differently in the app and speech service.
     if (!path.isAbsolute(expanded)) throw new Error('Cannot locate the shared Hugging Face cache');
     const absolute = path.resolve(expanded);
-    const resolved = realpathIfPresent(absolute);
-    return resolved ? [absolute, resolved] : [absolute];
+    return [absolute, resolveExistingPrefix(absolute)];
   });
+}
+
+export function prepareDataReset(appData: string, env: NodeJS.ProcessEnv): readonly string[] {
+  const profile = resolveOwnedDirectory(appData, EVE_USER_DATA_DIRECTORY_NAME);
+  const sharedPaths = [...new Set(sharedHuggingFacePaths(env))];
+  if (sharedPaths.some(shared => contains(shared, profile)) ||
+      Buffer.byteLength(JSON.stringify(sharedPaths)) > MAX_RESET_MARKER_BYTES) {
+    throw new Error('Cannot protect the shared Hugging Face cache during reset');
+  }
+  return sharedPaths;
 }
 
 export async function clearGpuPackData(
   appData: string,
   env: NodeJS.ProcessEnv,
   removeOwnedPack: (root: string) => Promise<boolean>,
+  sharedPaths: readonly string[] = sharedHuggingFacePaths(env),
 ): Promise<boolean> {
   const localAppData = env.LOCALAPPDATA?.trim();
   const parents = localAppData ? [localAppData, appData] : [appData];
-  const sharedPaths = sharedHuggingFacePaths(env);
   const checkedRoots: string[] = [];
   let cleared = true;
   for (const base of parents) {
@@ -104,13 +121,16 @@ export async function clearGpuPackData(
 
 export function createResetRelaunchArgument(
   appData: string,
-  failures: { gpu: boolean; login: boolean },
+  sharedPaths: readonly string[],
 ): string {
   const profile = resolveOwnedDirectory(appData, EVE_USER_DATA_DIRECTORY_NAME);
-  const token = randomUUID() + (failures.gpu ? '-gpu' : '') + (failures.login ? '-login' : '');
+  const token = randomUUID();
+  const marker = path.join(profile, RESET_MARKER_PREFIX + token);
+  const temporary = marker + '.tmp';
   // The launch switch alone cannot authorize deletion. Only the confirmed
-  // shutdown creates this one-use marker in the verified Eve profile.
-  fs.writeFileSync(path.join(profile, RESET_MARKER_PREFIX + token), '', { flag: 'wx' });
+  // shutdown publishes the complete snapshot before any data is removed.
+  fs.writeFileSync(temporary, JSON.stringify(sharedPaths), { flag: 'wx', flush: true, mode: 0o600 });
+  fs.renameSync(temporary, marker);
   return RESET_SWITCH + token;
 }
 
@@ -121,7 +141,7 @@ export function isResetRelaunchArgument(argument: string): boolean {
 function clearProfile(
   profile: string,
   markerName: string,
-  sharedPaths: string[],
+  sharedPaths: readonly string[],
   platform: NodeJS.Platform,
 ): boolean {
   if (sharedPaths.some((shared) => contains(shared, profile))) return false;
@@ -184,12 +204,12 @@ function clearProfile(
 }
 
 // Called only by the new process after taking the profile's single-instance lock.
-export function applyDataReset(
+export async function applyDataReset(
   appData: string,
   argv: readonly string[],
-  env: NodeJS.ProcessEnv = process.env,
+  clearAuxiliaryData: (sharedPaths: readonly string[]) => Promise<('gpu' | 'login')[]>,
   platform: NodeJS.Platform = process.platform,
-): ResetFailure[] | null {
+): Promise<ResetFailure[] | null> {
   const switches = argv.filter(isResetRelaunchArgument);
   let profile: string;
   let markerNames: string[];
@@ -206,24 +226,31 @@ export function applyDataReset(
   if (markerNames.length !== 1 || switches.length > 1 || (switches[0] && switches[0] !== RESET_SWITCH + token)) {
     return ['authorization', 'profile'];
   }
-  const parsed = resetTokenPattern.exec(token)!;
   const marker = path.join(profile, markerName);
+  let sharedPaths: string[];
   try {
     const entry = fs.lstatSync(marker);
-    if (!entry.isFile() || entry.size !== 0 || entry.nlink !== 1) return ['authorization', 'profile'];
+    if (!entry.isFile() || entry.size === 0 || entry.size > MAX_RESET_MARKER_BYTES || entry.nlink !== 1) {
+      return ['authorization', 'profile'];
+    }
+    const stored: unknown = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    if (!Array.isArray(stored) || stored.length === 0 || !stored.every(value =>
+      typeof value === 'string' && !value.includes('\0') && path.isAbsolute(value) && path.resolve(value) === value)) {
+      return ['authorization', 'profile'];
+    }
+    sharedPaths = stored;
   } catch {
     return ['authorization', 'profile'];
   }
 
-  const failures: ResetFailure[] = [];
-  if (parsed[2]) failures.push('gpu');
-  if (parsed[3]) failures.push('login');
   try {
-    // Keep authorization durable until the profile is clear, including across a crash.
-    if (clearProfile(profile, markerName, sharedHuggingFacePaths(env), platform)) fs.unlinkSync(marker);
-    else failures.push('profile');
+    // No recovery step uses the current Hugging Face environment. Keep the
+    // same authorization through all cleanup, including across another crash.
+    if (!clearProfile(profile, markerName, sharedPaths, platform)) return ['profile'];
+    const failures = await clearAuxiliaryData(sharedPaths);
+    fs.unlinkSync(marker);
+    return failures;
   } catch {
-    failures.push('profile');
+    return ['profile'];
   }
-  return failures;
 }

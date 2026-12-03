@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { recordingDelivery } from '../src/main/services/delivery-status.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
-import { applyDataReset, clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument } from '../src/main/data-reset.js';
+import { applyDataReset, clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument, prepareDataReset } from '../src/main/data-reset.js';
 
 function probe() {
   // Exercise the actual listener, with only Electron and the clock controlled.
@@ -123,7 +123,7 @@ function probeMainShutdown(cleanup: () => Promise<unknown>, overrides: Record<st
     app: { on: (_: string, handler: typeof quit) => { quit = handler; }, exit: () => events.push('exit') },
     suspendClipboardPaste: () => events.push('helper'),
     quitCleanupStarted: false,
-    dataResetRequested: false,
+    dataResetRequested: null,
     dialog: { showErrorBox: () => events.push('reset error') },
     relaunchForDataReset: async () => { events.push('reset and relaunch'); },
     captureSession: { close: () => events.push('capture') },
@@ -159,21 +159,24 @@ test('main exits if server cleanup rejects', async () => {
 
 test('the reset relaunch is scheduled only after successful managed server cleanup', async () => {
   const cleanup = Promise.withResolvers<boolean>();
-  const p = probeMainShutdown(() => cleanup.promise, { dataResetRequested: true });
+  const p = probeMainShutdown(() => cleanup.promise, { dataResetRequested: [] });
   const quitting = p.fire();
   expect(p.events).toEqual(['preventDefault', 'helper', 'capture', 'abort detached', 'history', 'server']);
   cleanup.resolve(true);
   await quitting;
   expect(p.events.slice(-3)).toEqual(['server', 'reset and relaunch', 'exit']);
 
-  for (const unconfirmed of [false, undefined]) {
-    const failed = probeMainShutdown(async () => unconfirmed, { dataResetRequested: true });
-    await failed.fire();
-    expect(failed.events.slice(-3)).toEqual(['server', 'reset error', 'exit']);
-  }
 });
 
-test.each([0, 1])('the main-process reset confirmation controls marker creation and relaunch (response %i)', async (choice) => {
+test.each([false, undefined])('a refused reset exits after a cleanup result of %p', async (unconfirmed) => {
+  const failed = probeMainShutdown(async () => unconfirmed, { dataResetRequested: [] });
+  await failed.fire();
+  expect(failed.events.slice(-3)).toEqual(['server', 'reset error', 'exit']);
+});
+
+test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process reset flow applies %s safely', async (outcome) => {
+  const choice = outcome === 'cancel' ? 0 : 1;
+  const accepted = outcome === 'confirm';
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const statements = source.statements.filter(node =>
     (ts.isFunctionDeclaration(node) && ['setupMainWindowHandlers', 'requestDataReset', 'relaunchForDataReset'].includes(node.name?.text ?? '')) ||
@@ -190,13 +193,18 @@ test.each([0, 1])('the main-process reset confirmation controls marker creation 
   const response = Promise.withResolvers<{ response: number }>();
   const appData = mkdtempSync(path.join(tmpdir(), 'eve-reset-confirmation-'));
   const profile = path.join(appData, 'Eve');
-  const env = { HF_HOME: path.join(appData, 'shared-hf') };
+  const env = { HF_HOME: outcome === 'relative-cache' ? 'shared-hf' : path.join(appData, 'shared-hf') };
+  const gpuRoot = gpuPackStorageRoot(appData, undefined);
+  const gpuFile = path.join(gpuRoot, 'synthetic-pack');
   const relaunches: string[][] = [];
   const cleanupIntents: boolean[] = [];
+  const quitSteps: string[] = [];
+  const resetErrors: string[] = [];
   let willQuit!: (event: { preventDefault: () => void }) => Promise<void>;
-  let quits = 0;
   try {
     mkdirSync(profile);
+    mkdirSync(gpuRoot);
+    writeFileSync(gpuFile, 'synthetic');
     writeFileSync(path.join(profile, 'settings.json'), 'synthetic');
     runInNewContext(script + '\nsetupMainWindowHandlers();', {
       IPC_CHANNELS,
@@ -208,16 +216,17 @@ test.each([0, 1])('the main-process reset confirmation controls marker creation 
       },
       ipcMain: { handle: (channel: string, fn: Invoke) => handlers.set(channel, fn) },
       mainWindow,
-      dataResetDialogOpen: false, dataResetRequested: false, quitCleanupStarted: false,
+      dataResetDialogOpen: false, dataResetRequested: null, quitCleanupStarted: false,
       dialog: {
         showMessageBox: (parent: unknown, options: typeof confirmations[number]) => {
           expect(parent).toBe(mainWindow);
           confirmations.push(options);
           return response.promise;
         },
-        showErrorBox: (_title: string, message: string) => { throw new Error(message); },
+        showErrorBox: (_title: string, message: string) => { resetErrors.push(message); },
       },
-      quitForDataReset: () => { quits += 1; },
+      cancelPendingClipboardCopies: () => { quitSteps.push('cancel copies'); },
+      quitForDataReset: () => { quitSteps.push('quit'); },
       serverManager: { cleanup: async ({ forDataReset }: { forDataReset: boolean }) => {
         cleanupIntents.push(forDataReset);
         return true;
@@ -226,8 +235,7 @@ test.each([0, 1])('the main-process reset confirmation controls marker creation 
       suspendClipboardPaste: () => {},
       log: { error: (_message: string, detail: { error: Error }) => { throw detail.error; } },
       path, process: { argv: [], env, platform: process.platform },
-      clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument,
-      applyLaunchOnBoot: () => {},
+      createResetRelaunchArgument, isResetRelaunchArgument, prepareDataReset,
     });
     const invoke = handlers.get(IPC_CHANNELS.DELETE_ALL_EVE_DATA)!;
     expect(() => invoke({ sender, senderFrame: {} }, true)).toThrow('Unauthorized IPC sender');
@@ -239,19 +247,28 @@ test.each([0, 1])('the main-process reset confirmation controls marker creation 
     expect(confirmations[0]?.buttons[confirmations[0].defaultId]).toBe('Cancel');
     expect(confirmations[0]?.cancelId).toBe(confirmations[0]?.defaultId);
     response.resolve({ response: choice });
-    expect(await answer).toBe(choice === 1);
+    expect(await answer).toBe(accepted);
 
-    // An ordinary quit after Cancel must still leave the profile untouched.
-    expect(quits).toBe(choice);
+    // An ordinary quit after Cancel or refusal must still leave the profile untouched.
+    expect(quitSteps).toEqual(accepted ? ['cancel copies', 'quit'] : []);
     await willQuit({ preventDefault: () => {} });
-    expect(relaunches).toHaveLength(choice);
-    if (choice === 0) {
-      expect(readdirSync(profile)).toEqual(['settings.json']);
+    expect(relaunches).toHaveLength(accepted ? 1 : 0);
+    expect(existsSync(gpuFile)).toBeTrue();
+    if (!accepted) {
+      expect(readdirSync(profile).sort()).toEqual(['gpu-packs', 'settings.json']);
+      expect(await applyDataReset(appData, [], async () => [])).toBeNull();
     } else {
-      expect(applyDataReset(appData, relaunches[0]!, env)).toEqual([]);
-      expect(readdirSync(profile)).toEqual([]);
+      expect(await applyDataReset(appData, relaunches[0]!, async sharedPaths => {
+        expect(readdirSync(profile).some(name => name.startsWith('.delete-all-data-'))).toBeTrue();
+        expect(await clearGpuPackData(appData, env, async () => { unlinkSync(gpuFile); return true; }, sharedPaths)).toBeTrue();
+        return [];
+      })).toEqual([]);
+      expect(readdirSync(gpuRoot)).toEqual([]);
+      expect(readdirSync(profile)).toEqual(['gpu-packs']);
     }
-    expect(cleanupIntents).toEqual([choice === 1]);
+    expect(cleanupIntents).toEqual([accepted]);
+    if (outcome === 'relative-cache') expect(resetErrors[0]).toContain('absolute and accessible');
+    else expect(resetErrors).toEqual([]);
   } finally {
     rmSync(appData, { recursive: true, force: true });
   }

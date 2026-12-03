@@ -135,7 +135,7 @@ describe('GPU pack manager', () => {
     }
   });
 
-  test.each(['part', 'meta'])('remove reports a locked download %s and a retry cleans it up (#329)', async (blocked) => {
+  test.each(['part', 'meta'])('startup sweeps a locked download %s once it unlocks (#329)', async (blocked) => {
     const root = await temporaryRoot();
     const { data, manager } = managerFor(root);
     const ready = await manager.install();
@@ -151,6 +151,8 @@ describe('GPU pack manager', () => {
       compressedBytes: asset.compressedBytes, compressedSha256: asset.compressedSha256,
       verifiedBytes: fragment.length, prefixSha256: sha256(fragment),
     }));
+    expect((await managerFor(root).manager.getState()).status).toBe('ready');
+    expect((await lstat(part)).isFile()).toBeTrue();
     const unlink = fs.promises.unlink;
     const locked = blocked === 'part' ? part : meta;
     const lock = spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
@@ -163,7 +165,9 @@ describe('GPU pack manager', () => {
     } finally {
       lock.mockRestore();
     }
-    expect((await managerFor(root).manager.remove()).status).toBe('missing');
+    const reopened = managerFor(root).manager;
+    if (blocked === 'part') expect(await reopened.getValidatedRuntime()).toBeNull();
+    else expect((await reopened.getState()).status).toBe('missing');
     expect(await readdir(root)).toEqual([]);
   });
 

@@ -6,7 +6,9 @@ import { createLogger } from './lib/logger.js';
 import { resolveQaProfileIsolation } from './qa-profile-isolation.js';
 import { seedFreshCpuProfile } from './fresh-profile-model.js';
 import { prepareUserDataRootSync } from './user-data-root.js';
-import { applyDataReset, isResetRelaunchArgument } from './data-reset.js';
+import { applyDataReset, clearGpuPackData, isResetRelaunchArgument } from './data-reset.js';
+import { createAppGpuPackManager } from './services/gpu-pack-manager.js';
+import { applyLaunchOnBoot } from './login-item-policy.js';
 
 const log = createLogger('Bootstrap');
 
@@ -29,14 +31,27 @@ try {
     return import('./index.js');
   }, {
     userDataDirectoryName: EVE_USER_DATA_DIRECTORY_NAME,
-    beforeLoad: (appDataPath) => {
-      const failures = applyDataReset(appDataPath, process.argv);
+    beforeLoad: async (appDataPath) => {
+      const failures = await applyDataReset(appDataPath, process.argv, async sharedPaths => {
+        const auxiliaryFailures: ('gpu' | 'login')[] = [];
+        const gpuCleared = await clearGpuPackData(appDataPath, process.env, async root =>
+          (await createAppGpuPackManager(root).remove()).status === 'missing', sharedPaths).catch(() => false);
+        if (!gpuCleared) auxiliaryFailures.push('gpu');
+        if (app.isPackaged && process.platform === 'win32') {
+          try {
+            applyLaunchOnBoot(app, false);
+          } catch {
+            auxiliaryFailures.push('login');
+          }
+        }
+        return auxiliaryFailures;
+      });
       if (!failures) return;
       const profilePending = failures.includes('profile');
       freshProfile = !profilePending && !failures.includes('authorization');
       if (failures.length === 0) return;
       const details = {
-        authorization: 'Eve could not verify the reset request. Reopen Settings to try again.',
+        authorization: 'Eve could not verify the stored reset request.',
         profile: 'Some Eve profile files could not be safely removed. Check for locked files, redirected folders, or a custom Hugging Face cache location. Open Eve again to retry.',
         gpu: 'Some GPU pack files were kept because they are in use, could not be removed, or could not be verified as Eve-owned.',
         login: 'Eve could not turn off Open at login.',

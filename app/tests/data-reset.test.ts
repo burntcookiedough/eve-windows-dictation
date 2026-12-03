@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { applyDataReset, clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot } from '../src/main/data-reset';
+import { applyDataReset, clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, prepareDataReset } from '../src/main/data-reset';
 
 let sandbox: string;
 let appData: string;
@@ -28,18 +28,22 @@ function put(target: string) {
   return target;
 }
 
-function authorize(gpu = false, login = false) {
-  return createResetRelaunchArgument(appData, { gpu, login });
+function authorize(cacheEnv = env) {
+  return createResetRelaunchArgument(appData, prepareDataReset(appData, cacheEnv));
 }
 
-test('an ordinary launch or an unverified relaunch argument preserves every profile file', () => {
+function reopen(argv: string[] = []) {
+  return applyDataReset(appData, argv, async () => []);
+}
+
+test('an ordinary launch or an unverified relaunch argument preserves every profile file', async () => {
   const settings = put(path.join(profile, 'settings.json'));
-  expect(applyDataReset(appData, [], env)).toBeNull();
-  expect(applyDataReset(appData, ['--eve-reset-data=2c73ddfa-4ff2-437d-b131-7f73e4393ceb'], env)).toEqual(['authorization']);
+  expect(await reopen()).toBeNull();
+  expect(await reopen(['--eve-reset-data=2c73ddfa-4ff2-437d-b131-7f73e4393ceb'])).toEqual(['authorization']);
   expect(fs.existsSync(settings)).toBeTrue();
 });
 
-test('a confirmed reset clears the profile and cannot be replayed on new data', () => {
+test('a confirmed reset clears the profile and cannot be replayed on new data', async () => {
   put(path.join(profile, 'settings.json'));
   put(path.join(profile, 'internal.json'));
   put(path.join(profile, 'history.db'));
@@ -54,48 +58,82 @@ test('a confirmed reset clears the profile and cannot be replayed on new data', 
   put(path.join(profile, singletonName));
   const argument = authorize();
 
-  expect(applyDataReset(appData, [argument], env)).toEqual([]);
+  expect(await reopen([argument])).toEqual([]);
   expect(fs.readdirSync(profile)).toEqual([singletonName]);
   for (const file of [murmur, shared, other]) expect(fs.existsSync(file)).toBeTrue();
   const newSettings = put(path.join(profile, 'settings.json'));
-  expect(applyDataReset(appData, [argument], env)).toEqual(['authorization']);
+  expect(await reopen([argument])).toEqual(['authorization']);
   expect(fs.existsSync(newSettings)).toBeTrue();
 });
 
-test('a normal reopen finishes an authorized reset interrupted after History deletion', () => {
+test('a normal reopen after a crash preserves the cache chosen before HF_HOME changed', async () => {
   const history = put(path.join(profile, 'history.db'));
   const settings = put(path.join(profile, 'settings.json'));
-  const outside = put(path.join(env.HF_HOME!, 'hub', 'model.bin'));
-  const argument = authorize();
+  const originalCache = path.join(profile, 'old-huggingface');
+  const model = put(path.join(originalCache, 'hub', 'model.bin'));
+  const argument = authorize({ ...env, HF_HOME: originalCache });
+  const importReset = `import { applyDataReset } from ${JSON.stringify(new URL('../src/main/data-reset.ts', import.meta.url).href)};`;
   const child = Bun.spawnSync([process.execPath, '-e', `
     import fs from 'node:fs';
     import path from 'node:path';
-    import { applyDataReset } from ${JSON.stringify(new URL('../src/main/data-reset.ts', import.meta.url).href)};
+    ${importReset}
     const unlink = fs.unlinkSync;
     fs.unlinkSync = (file) => {
       unlink(file);
       if (path.basename(file) === 'history.db') process.exit(86);
     };
-    applyDataReset(${JSON.stringify(appData)}, [${JSON.stringify(argument)}], ${JSON.stringify(env)});
+    await applyDataReset(${JSON.stringify(appData)}, [${JSON.stringify(argument)}], async () => []);
   `]);
   expect(child.exitCode).toBe(86);
   expect(fs.existsSync(history)).toBeFalse();
   expect(fs.existsSync(settings)).toBeTrue();
 
-  expect(applyDataReset(appData, [], env)).toEqual([]);
-  expect(fs.readdirSync(profile)).toEqual([]);
-  expect(fs.existsSync(outside)).toBeTrue();
-  expect(applyDataReset(appData, [], env)).toBeNull();
+  const restarted = Bun.spawnSync([process.execPath, '-e', `
+    ${importReset}
+    const result = await applyDataReset(${JSON.stringify(appData)}, [], async () => []);
+    process.stdout.write(JSON.stringify(result));
+  `], { env: { ...process.env, ...env } });
+  expect(restarted.exitCode).toBe(0);
+  expect(JSON.parse(restarted.stdout.toString())).toEqual([]);
+  expect(fs.existsSync(settings)).toBeFalse();
+  expect(fs.existsSync(model)).toBeTrue();
+  expect(await reopen()).toBeNull();
 });
 
-test('profile reset unlinks nested directory links and refuses a redirected Eve root', () => {
+test('a crash during GPU cleanup leaves the reset authorized for an ordinary reopen', async () => {
+  const gpuRoot = gpuPackStorageRoot(appData, localAppData);
+  const first = put(path.join(gpuRoot, 'first-component'));
+  const second = put(path.join(gpuRoot, 'second-component'));
+  const settings = put(path.join(profile, 'settings.json'));
+  const argument = authorize();
+  const child = Bun.spawnSync([process.execPath, '-e', `
+    import fs from 'node:fs';
+    import { applyDataReset } from ${JSON.stringify(new URL('../src/main/data-reset.ts', import.meta.url).href)};
+    await applyDataReset(${JSON.stringify(appData)}, [${JSON.stringify(argument)}], async () => {
+      fs.unlinkSync(${JSON.stringify(first)});
+      process.exit(87);
+    });
+  `]);
+  expect(child.exitCode).toBe(87);
+  expect(fs.existsSync(first)).toBeFalse();
+  expect(fs.existsSync(second)).toBeTrue();
+  expect(await applyDataReset(appData, [], async paths => {
+    const cleared = await clearGpuPackData(appData, env, async () => { fs.unlinkSync(second); return true; }, paths);
+    return cleared ? [] : ['gpu'];
+  })).toEqual([]);
+  expect(fs.readdirSync(gpuRoot)).toEqual([]);
+  expect(fs.existsSync(settings)).toBeFalse();
+  expect(await reopen()).toBeNull();
+});
+
+test('profile reset unlinks nested directory links and refuses a redirected Eve root', async () => {
   const outside = path.join(sandbox, 'outside');
   const sentinel = put(path.join(outside, 'settings.json'));
   const nestedLink = path.join(profile, 'Cache', 'redirect');
   fs.mkdirSync(path.dirname(nestedLink));
   const type = process.platform === 'win32' ? 'junction' : 'dir';
   fs.symlinkSync(outside, nestedLink, type);
-  expect(applyDataReset(appData, [authorize()], env)).toEqual([]);
+  expect(await reopen([authorize()])).toEqual([]);
   expect(fs.existsSync(nestedLink)).toBeFalse();
   expect(fs.existsSync(sentinel)).toBeTrue();
 
@@ -103,30 +141,30 @@ test('profile reset unlinks nested directory links and refuses a redirected Eve 
   for (const name of fs.readdirSync(profile)) fs.renameSync(path.join(profile, name), path.join(outside, name));
   fs.rmdirSync(profile);
   fs.symlinkSync(outside, profile, type);
-  expect(applyDataReset(appData, [argument], env)).toEqual(['authorization']);
+  expect(await reopen([argument])).toEqual(['authorization']);
   expect(fs.existsSync(sentinel)).toBeTrue();
 });
 
-test('an in-profile Hugging Face override retains the cache and removes neighboring Eve files', () => {
+test('an in-profile Hugging Face override retains the cache and removes neighboring Eve files', async () => {
   const hub = path.join(profile, 'Cache', 'shared-hub');
   const model = put(path.join(hub, 'model.bin'));
   const appCache = put(path.join(profile, 'Cache', 'eve-cache'));
-  expect(applyDataReset(appData, [authorize()], { ...env, HF_HUB_CACHE: hub })).toEqual([]);
+  expect(await reopen([authorize({ ...env, HF_HUB_CACHE: hub })])).toEqual([]);
   expect(fs.existsSync(model)).toBeTrue();
   expect(fs.existsSync(appCache)).toBeFalse();
 });
 
-test('a shared cache reached through a profile junction retains the junction and its files', () => {
+test('a shared cache reached through a profile junction retains the junction and its files', async () => {
   const externalHome = path.join(sandbox, 'other-hf');
   const model = put(path.join(externalHome, 'hub', 'model.bin'));
   const link = path.join(profile, 'hf-link');
   fs.symlinkSync(externalHome, link, process.platform === 'win32' ? 'junction' : 'dir');
-  expect(applyDataReset(appData, [authorize()], { ...env, HF_HUB_CACHE: path.join(link, 'hub') })).toEqual([]);
+  expect(await reopen([authorize({ ...env, HF_HUB_CACHE: path.join(link, 'hub') })])).toEqual([]);
   expect(fs.existsSync(path.join(link, 'hub', 'model.bin'))).toBeTrue();
   expect(fs.existsSync(model)).toBeTrue();
 });
 
-test.skipIf(process.platform !== 'win32')('a Windows junction to a shared cache survives alternate path spelling', () => {
+test.skipIf(process.platform !== 'win32')('a Windows junction to a shared cache survives alternate path spelling', async () => {
   const externalHome = path.join(sandbox, 'other-hf');
   const model = put(path.join(externalHome, 'hub', 'model.bin'));
   const link = path.join(profile, 'Long name for shared cache junction');
@@ -142,16 +180,30 @@ test.skipIf(process.platform !== 'win32')('a Windows junction to a shared cache 
   const cachePath = path.basename(alias) === path.basename(link) ? path.dirname(model) : path.join(alias, 'hub');
   const eveCache = put(path.join(profile, 'Cache', 'eve-cache'));
 
-  expect(applyDataReset(appData, [authorize()], { ...env, HF_HUB_CACHE: cachePath })).toEqual([]);
+  expect(await reopen([authorize({ ...env, HF_HUB_CACHE: cachePath })])).toEqual([]);
   expect(fs.lstatSync(link).isSymbolicLink()).toBeTrue();
   expect(fs.readFileSync(path.join(link, 'hub', 'model.bin'), 'utf8')).toBe('synthetic');
   expect(fs.existsSync(eveCache)).toBeFalse();
 });
 
-test('an unresolved relative Hugging Face override fails safely', () => {
+test('an unresolved relative Hugging Face override cannot create a pending reset', async () => {
   const settings = put(path.join(profile, 'settings.json'));
-  expect(applyDataReset(appData, [authorize()], { ...env, HF_HUB_CACHE: 'shared-hub' })).toEqual(['profile']);
+  expect(() => authorize({ ...env, HF_HOME: 'shared-hub' })).toThrow('Cannot locate the shared Hugging Face cache');
+  expect(await reopen()).toBeNull();
+  expect(fs.readdirSync(profile)).toEqual(['settings.json']);
   expect(fs.existsSync(settings)).toBeTrue();
+});
+
+test('an invalid stored cache snapshot cannot authorize profile or GPU deletion', async () => {
+  const settings = put(path.join(profile, 'settings.json'));
+  const outside = put(path.join(sandbox, 'shared', 'model.bin'));
+  const argument = authorize();
+  const marker = fs.readdirSync(profile).find(name => name !== 'settings.json')!;
+  fs.writeFileSync(path.join(profile, marker), '["relative"]');
+  const auxiliary = async (): Promise<never> => { throw new Error('Unverified reset began auxiliary deletion'); };
+  expect(await applyDataReset(appData, [argument], auxiliary)).toEqual(['authorization', 'profile']);
+  expect(fs.existsSync(settings)).toBeTrue();
+  expect(fs.existsSync(outside)).toBeTrue();
 });
 
 test('reset delegates existing GPU directories and reports retained GPU files', async () => {
@@ -172,7 +224,7 @@ test('reset delegates existing GPU directories and reports retained GPU files', 
   expect(fs.existsSync(unrelated)).toBeTrue();
   expect(fs.existsSync(activePack)).toBeFalse();
   expect(fs.existsSync(fallbackPack)).toBeFalse();
-  expect(applyDataReset(appData, [authorize(!cleared, true)], env)).toEqual(['gpu', 'login']);
+  expect(await applyDataReset(appData, [authorize()], async () => ['gpu', 'login'])).toEqual(['gpu', 'login']);
   expect(fs.existsSync(unrelated)).toBeTrue();
 });
 
@@ -210,7 +262,7 @@ test.skipIf(process.platform !== 'win32')('a locked Windows file is reported and
     } finally {
       stream.releaseLock();
     }
-    expect(applyDataReset(appData, [authorize()], env)).toEqual(['profile']);
+    expect(await reopen([authorize()])).toEqual(['profile']);
     expect(fs.existsSync(locked)).toBeTrue();
     expect(fs.existsSync(sibling)).toBeFalse();
     expect(fs.existsSync(settings)).toBeFalse();
@@ -218,6 +270,6 @@ test.skipIf(process.platform !== 'win32')('a locked Windows file is reported and
     await lock.stdin.end();
     await lock.exited;
   }
-  expect(applyDataReset(appData, [], env)).toEqual([]);
+  expect(await reopen()).toEqual([]);
   expect(fs.readdirSync(profile)).toEqual([]);
 }, 15_000);

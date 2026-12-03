@@ -402,6 +402,39 @@ describe('pasteText', () => {
     expect(clipboardWrites).toEqual(['Next write']);
   });
 
+  test('reset cancels queued clipboard copies before they can write', async () => {
+    // Reset ends the app's lifetime. Give this test a separate module lifetime.
+    if (process.env.EVE_TEST_RESET_COPY_CHILD !== '1') {
+      const child = Bun.spawnSync([
+        process.execPath, 'test', import.meta.path, '--test-name-pattern', 'reset cancels queued clipboard copies',
+      ], { env: { ...process.env, EVE_TEST_RESET_COPY_CHILD: '1' } });
+      const output = child.stderr.toString() + child.stdout.toString();
+      if (child.exitCode !== 0) throw new Error(output);
+      expect(output).toMatch(/\b1 pass\b/);
+      return;
+    }
+    const { cancelPendingClipboardCopies } = await import('../src/main/services/clipboard.js');
+    expect(await copyToClipboard('Normal copy')).toEqual({ kind: 'copied' });
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    clipboardWriteText.mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+    });
+    const pending = copyToClipboard('Submitted write');
+    try {
+      await started.promise;
+      const queued = copyToClipboard('Queued write');
+      cancelPendingClipboardCopies();
+      finish.resolve();
+      expect(await queued).toEqual({ kind: 'failed' });
+      expect(clipboardWrites).toEqual(['Normal copy']);
+    } finally {
+      finish.resolve();
+      await pending;
+    }
+  });
+
   test('a copy whose second sequence read fails is still verified by its text', async () => {
     sequenceRead.mockResolvedValueOnce(clipboardSequence).mockRejectedValueOnce(new Error('Synthetic sequence timeout'));
     expect(await copyToClipboard('Synthetic copy')).toEqual({ kind: 'copied' });
