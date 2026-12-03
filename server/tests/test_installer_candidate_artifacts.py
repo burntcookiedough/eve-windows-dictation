@@ -47,10 +47,17 @@ def staged(tmp_path):
     source.mkdir()
     unpacked.mkdir()
     (unpacked / "Eve.exe").write_bytes(b"fictional unpacked content")
+    koffi_addon = unpacked / "resources" / "app.asar.unpacked" / "node_modules" / "@koromix" / "koffi-win32-x64" / "win32_x64" / "koffi.node"
+    koffi_addon.parent.mkdir(parents=True)
+    koffi_addon.write_bytes(b"fictional koffi addon")
     legal_dir = unpacked / "resources" / "legal"
     legal_dir.mkdir(parents=True)
     for legal_name in ("THIRD_PARTY_NOTICES.txt", "LICENSE.txt", "NOTICE.txt"):
         (legal_dir / legal_name).write_text("fictional legal notice\n", encoding="utf-8")
+    (legal_dir / "KOFFI-LICENSE.txt").write_text(
+        "MIT License\nPermission is hereby granted, free of charge\n",
+        encoding="utf-8",
+    )
     names = {
         "Eve.Web.Setup.0.9.0-beta.4.exe": unsigned_pe(),
         "murmur-0.9.0-beta.4-x64.nsis.7z": b"fixture payload",
@@ -121,6 +128,21 @@ def test_rejects_unexpected_latest_yml_and_missing_bundled_legal_notices(tmp_pat
     missing_legal = run_ps(prepare, SRC=source, UNPACKED=unpacked, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
     assert missing_legal.returncode != 0
     assert "Bundled candidate legal resource is missing" in missing_legal.stdout + missing_legal.stderr
+
+    legal_dir = unpacked / "resources" / "legal"
+    legal_dir.mkdir(parents=True)
+    for legal_name in ("THIRD_PARTY_NOTICES.txt", "LICENSE.txt", "NOTICE.txt"):
+        (legal_dir / legal_name).write_text("fictional legal notice\n", encoding="utf-8")
+    missing_koffi = run_ps(prepare, SRC=source, UNPACKED=unpacked, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
+    assert missing_koffi.returncode != 0
+    assert "Bundled candidate Koffi win32-x64 native addon is missing" in missing_koffi.stdout + missing_koffi.stderr
+
+    koffi_addon = unpacked / "resources" / "app.asar.unpacked" / "node_modules" / "@koromix" / "koffi-win32-x64" / "win32_x64" / "koffi.node"
+    koffi_addon.parent.mkdir(parents=True)
+    koffi_addon.write_bytes(b"fictional koffi addon")
+    missing_mit = run_ps(prepare, SRC=source, UNPACKED=unpacked, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
+    assert missing_mit.returncode != 0
+    assert "Koffi MIT license text is missing" in missing_mit.stdout + missing_mit.stderr
 
 
 @pytest.mark.parametrize("target", ["installer", "payload", "qa-manifest", "retained-qa", "retained-manifest", "source"])

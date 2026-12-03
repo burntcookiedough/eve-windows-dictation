@@ -45,14 +45,6 @@ export class HotkeyGestureRecognizer {
     return this.activePress !== null;
   }
 
-  isActivePressPhysicallyHeld(modifiers: ModifierState): boolean {
-    return (
-      this.activePress !== null &&
-      this.activePress.modifierOnly &&
-      requiredModifierStillHeld(modifiers, this.activePress.requiredModifiers)
-    );
-  }
-
   keyDown(event: KeyEventSnapshot, hotkey: Hotkey): HotkeyGestureAction | null {
     if (this.activePress || !matchesHotkeyDown(event, hotkey)) {
       return null;

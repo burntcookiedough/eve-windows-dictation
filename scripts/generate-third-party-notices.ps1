@@ -45,6 +45,9 @@ function Resolve-NodePackage([string]$Name,[string]$FromDirectory) {
   }
   return $null
 }
+$koffiWindowsPackage = '@koromix/koffi-win32-x64'
+$koffiLicense = $null
+$foundKoffiWindowsAddon = $false
 $rootPackage=Get-Content (Join-Path $app 'package.json') -Raw | ConvertFrom-Json
 $pending=[System.Collections.Generic.Queue[object]]::new()
 foreach($property in $rootPackage.dependencies.PSObject.Properties){$pending.Enqueue([pscustomobject]@{Name=$property.Name;Optional=$false;From=$app})}
@@ -52,18 +55,28 @@ $visited=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ord
 while($pending.Count -gt 0) {
   $entry=$pending.Dequeue(); $requested=$entry.Name; $pkgPath=Resolve-NodePackage $requested $entry.From
   if($null -eq $pkgPath){
-    if($entry.Optional){continue}
+    if($entry.Optional -and $requested -ne $koffiWindowsPackage){continue}
     throw "Production Node dependency could not be resolved: $requested"
   }
   if(-not $visited.Add($pkgPath)){continue}
   $data=Get-Content $pkgPath -Raw|ConvertFrom-Json; if(!$data.name){throw "Node package lacks a name: $pkgPath"}
   $dir=Split-Path $pkgPath -Parent; $licenseFile=Get-ChildItem $dir -File|Where-Object {$_.Name -like 'LICENSE*' -or $_.Name -like 'COPYING*' -or $_.Name -like 'NOTICE*'}|Select-Object -First 1
+  if ($data.name -eq 'koffi' -and $licenseFile) { $koffiLicense = $licenseFile.FullName }
+  if ($data.name -eq $koffiWindowsPackage) {
+    $addon = Join-Path $dir 'win32_x64/koffi.node'
+    if (-not (Test-Path -LiteralPath $addon -PathType Leaf) -or (Get-Item -LiteralPath $addon).Length -eq 0) {
+      throw "Required Windows Koffi prebuilt addon is missing: $koffiWindowsPackage/win32_x64/koffi.node"
+    }
+    $foundKoffiWindowsAddon = $true
+  }
   $override=$overrideLookup[[string]$data.name.Trim().ToLowerInvariant()]
   Assert-OverrideHash $override $licenseFile ([string]$data.name)
   $license=Normalize-License ([string]$data.license); if(!$license -and $override){$license=Normalize-License ([string]$override.license)}; $source=if($licenseFile){Get-StableSource $licenseFile.FullName}elseif($override){[string]$override.source}elseif($license){"package metadata: $(Get-StableSource $pkgPath)"}else{''}
   Add-Component $data.name ([string]$data.version) 'node' ($pkgPath.Substring($RepositoryRoot.Length+1)) $license $source
   foreach($groupName in @('dependencies','optionalDependencies')){$groupProperty=$data.PSObject.Properties[$groupName];if($null -ne $groupProperty){foreach($property in $groupProperty.Value.PSObject.Properties){$pending.Enqueue([pscustomobject]@{Name=$property.Name;Optional=($groupName -eq 'optionalDependencies');From=$dir})}}}
 }
+if (-not $foundKoffiWindowsAddon) { throw "Required Windows Koffi prebuilt package was not inventoried: $koffiWindowsPackage" }
+if (-not $koffiLicense) { throw 'Required Koffi MIT license file is missing.' }
 $sitePackages=Join-Path $server '.venv\Lib\site-packages'
 if(!(Test-Path -LiteralPath $sitePackages)){throw "Managed Python site-packages is missing: $sitePackages"}
 foreach($dist in Get-ChildItem -LiteralPath $sitePackages -Directory -Filter '*.dist-info') {
@@ -91,3 +104,4 @@ $text | Set-Content (Join-Path $output 'THIRD_PARTY_NOTICES.txt') -Encoding utf8
 Copy-Item (Join-Path $RepositoryRoot 'LICENSE') (Join-Path $output 'LICENSE.txt') -Force
 Copy-Item (Join-Path $RepositoryRoot 'NOTICE.md') (Join-Path $output 'NOTICE.txt') -Force
 Copy-Item (Join-Path $RepositoryRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $output 'THIRD_PARTY_NOTICES_SOURCE.md') -Force
+Copy-Item -LiteralPath $koffiLicense -Destination (Join-Path $output 'KOFFI-LICENSE.txt') -Force

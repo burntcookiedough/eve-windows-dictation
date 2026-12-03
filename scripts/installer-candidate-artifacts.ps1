@@ -97,6 +97,15 @@ function New-CandidateArtifactSet {
             throw "Bundled candidate legal resource is missing: $legalFile"
         }
     }
+    $koffiAddon = Join-Path $WinUnpackedDir 'resources/app.asar.unpacked/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node'
+    if (-not (Test-Path -LiteralPath $koffiAddon -PathType Leaf) -or (Get-Item -LiteralPath $koffiAddon).Length -eq 0) {
+        throw 'Bundled candidate Koffi win32-x64 native addon is missing.'
+    }
+    $koffiLicense = Join-Path $WinUnpackedDir 'resources/legal/KOFFI-LICENSE.txt'
+    if (-not (Test-Path -LiteralPath $koffiLicense -PathType Leaf) -or
+        (Get-Content -LiteralPath $koffiLicense -Raw) -notmatch 'Permission is hereby granted, free of charge') {
+        throw 'Bundled candidate Koffi MIT license text is missing.'
+    }
     $runtimeVersion = Get-CandidateRuntimeVersion -WinUnpackedDir $WinUnpackedDir
     Assert-SevenZipArchiveMethods -ArchivePath (Join-Path $SourceBuildDir "murmur-$CandidateVersion-x64.nsis.7z") -AppDir (Join-Path $RepoRoot 'app')
     New-Item -ItemType Directory -Path $TargetDir | Out-Null
