@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import importlib.util
 import json
 from fnmatch import fnmatchcase
@@ -410,8 +411,11 @@ def test_packaged_build_omits_server_settings_json_and_code_defaults_match(
 
     import config
 
+    for name in list(os.environ):
+        if name.upper().startswith("MURMUR_"):
+            monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MURMUR_SETTINGS_FILE", str(tmp_path / "absent-settings.json"))
-    dumped = config.Settings().model_dump()
+    dumped = config.Settings(_env_file=None).model_dump()
     assert dumped["engine"] == "whisper"
     assert dumped["whisper_model"] == "large-v3-turbo"
     assert dumped["whisper_device"] == "auto"
