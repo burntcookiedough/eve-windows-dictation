@@ -1,9 +1,12 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { recordingDelivery } from '../src/main/services/delivery-status.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
+import { applyDataReset, clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument } from '../src/main/data-reset.js';
 
 function probe() {
   // Exercise the actual listener, with only Electron and the clock controlled.
@@ -168,11 +171,12 @@ test('the reset relaunch is scheduled only after successful managed server clean
   expect(failed.events.slice(-3)).toEqual(['server', 'reset error', 'exit']);
 });
 
-test('reset IPC ignores supplied confirmation and requires the main window and native confirmation', async () => {
+test.each([0, 1])('the main-process reset confirmation controls marker creation and relaunch (response %i)', async (choice) => {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) &&
-    ['setupMainWindowHandlers', 'requestDataReset'].includes(node.name?.text ?? ''));
-  const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
+  const statements = source.statements.filter(node =>
+    (ts.isFunctionDeclaration(node) && ['setupMainWindowHandlers', 'requestDataReset', 'relaunchForDataReset'].includes(node.name?.text ?? '')) ||
+    node.getText(source).startsWith("app.on('will-quit'"));
+  const script = ts.transpileModule(statements.map(node => node.getText(source)).join('\n'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const mainFrame = {};
@@ -181,40 +185,74 @@ test('reset IPC ignores supplied confirmation and requires the main window and n
   type Invoke = (event: { sender: typeof sender; senderFrame: object }, confirmed: boolean) => Promise<void>;
   const handlers = new Map<string, Invoke>();
   const confirmations: { defaultId: number; cancelId: number; buttons: string[] }[] = [];
-  let response = Promise.withResolvers<{ response: number }>();
+  const response = Promise.withResolvers<{ response: number }>();
+  const appData = mkdtempSync(path.join(tmpdir(), 'eve-reset-confirmation-'));
+  const profile = path.join(appData, 'Eve');
+  const env = { HF_HOME: path.join(appData, 'shared-hf') };
+  const relaunches: string[][] = [];
+  const cleanupIntents: boolean[] = [];
+  let willQuit!: (event: { preventDefault: () => void }) => Promise<void>;
   let quits = 0;
-  runInNewContext(script + '\nsetupMainWindowHandlers();', {
-    IPC_CHANNELS,
-    app: { isPackaged: true },
-    ipcMain: { handle: (channel: string, fn: Invoke) => handlers.set(channel, fn) },
-    mainWindow,
-    dataResetDialogOpen: false,
-    dataResetRequested: false,
-    quitCleanupStarted: false,
-    dialog: { showMessageBox: (parent: unknown, options: typeof confirmations[number]) => {
-      expect(parent).toBe(mainWindow);
-      confirmations.push(options);
-      return response.promise;
-    } },
-    quitForDataReset: () => { quits += 1; },
-  });
-  const invoke = handlers.get(IPC_CHANNELS.DELETE_ALL_EVE_DATA)!;
-  expect(() => invoke({ sender, senderFrame: {} }, true)).toThrow('Unauthorized IPC sender');
-  expect(confirmations).toHaveLength(0);
-  const event = { sender, senderFrame: mainFrame };
-  const canceled = invoke(event, true);
-  await invoke(event, true);
-  expect(confirmations).toHaveLength(1);
-  expect(confirmations[0]?.buttons[confirmations[0].defaultId]).toBe('Cancel');
-  expect(confirmations[0]?.cancelId).toBe(confirmations[0]?.defaultId);
-  response.resolve({ response: 0 });
-  await canceled;
-  expect(quits).toBe(0);
-  response = Promise.withResolvers();
-  const accepted = invoke(event, false);
-  response.resolve({ response: 1 });
-  await accepted;
-  expect(quits).toBe(1);
+  try {
+    mkdirSync(profile);
+    writeFileSync(path.join(profile, 'settings.json'), 'synthetic');
+    runInNewContext(script + '\nsetupMainWindowHandlers();', {
+      IPC_CHANNELS,
+      app: {
+        isPackaged: true, getPath: () => appData,
+        on: (_: string, handler: typeof willQuit) => { willQuit = handler; },
+        relaunch: ({ args }: { args: string[] }) => { relaunches.push(args); },
+        exit: () => {},
+      },
+      ipcMain: { handle: (channel: string, fn: Invoke) => handlers.set(channel, fn) },
+      mainWindow,
+      dataResetDialogOpen: false, dataResetRequested: false, quitCleanupStarted: false,
+      dialog: {
+        showMessageBox: (parent: unknown, options: typeof confirmations[number]) => {
+          expect(parent).toBe(mainWindow);
+          confirmations.push(options);
+          return response.promise;
+        },
+        showErrorBox: (_title: string, message: string) => { throw new Error(message); },
+      },
+      quitForDataReset: () => { quits += 1; },
+      serverManager: { cleanup: async ({ forDataReset }: { forDataReset: boolean }) => {
+        cleanupIntents.push(forDataReset);
+        return true;
+      } },
+      captureSession: null, transcriptionService: null, historyService: null,
+      suspendClipboardPaste: () => {},
+      log: { error: (_message: string, detail: { error: Error }) => { throw detail.error; } },
+      path, process: { argv: [], env, platform: process.platform },
+      clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument,
+      applyLaunchOnBoot: () => {},
+    });
+    const invoke = handlers.get(IPC_CHANNELS.DELETE_ALL_EVE_DATA)!;
+    expect(() => invoke({ sender, senderFrame: {} }, true)).toThrow('Unauthorized IPC sender');
+    expect(confirmations).toHaveLength(0);
+    const event = { sender, senderFrame: mainFrame };
+    const answer = invoke(event, choice === 0);
+    await invoke(event, true);
+    expect(confirmations).toHaveLength(1);
+    expect(confirmations[0]?.buttons[confirmations[0].defaultId]).toBe('Cancel');
+    expect(confirmations[0]?.cancelId).toBe(confirmations[0]?.defaultId);
+    response.resolve({ response: choice });
+    await answer;
+
+    // An ordinary quit after Cancel must still leave the profile untouched.
+    expect(quits).toBe(choice);
+    await willQuit({ preventDefault: () => {} });
+    expect(relaunches).toHaveLength(choice);
+    if (choice === 0) {
+      expect(readdirSync(profile)).toEqual(['settings.json']);
+    } else {
+      expect(applyDataReset(appData, relaunches[0]!, env)).toEqual([]);
+      expect(readdirSync(profile)).toEqual([]);
+    }
+    expect(cleanupIntents).toEqual([choice === 1]);
+  } finally {
+    rmSync(appData, { recursive: true, force: true });
+  }
 });
 
 test('a failing early quit step still closes History and stops the server', async () => {

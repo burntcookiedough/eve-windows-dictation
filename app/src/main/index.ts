@@ -846,9 +846,9 @@ app.on('will-quit', async (event) => {
     captureSession = null;
     step('abort transcription', () => service?.abort('Application is quitting.'));
     step('close history', () => historyService?.close());
-    const serverStopped = await serverManager?.cleanup();
+    const serverStopped = await serverManager?.cleanup({ forDataReset: dataResetRequested });
     if (dataResetRequested) {
-      if (serverStopped === false) {
+      if (serverStopped !== true) {
         dialog.showErrorBox('Eve data reset did not start', 'The speech service could not be stopped. Reopen Eve and try again once the speech service has stopped.');
       } else {
         await relaunchForDataReset();

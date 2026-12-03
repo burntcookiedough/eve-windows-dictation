@@ -92,6 +92,87 @@ function createRunningDeps(options: {
 }
 
 describe('ServerManager stop, restart, exit, and termination paths', () => {
+  test.each(['survives', 'ownership lost', 'exits'] as const)(
+    'data reset requires a verified adopted CPU server to exit (%s)',
+    async (outcome) => {
+      const existing = { pid: 21070, port: 9540, startedAt: Date.now() };
+      let alive = true;
+      let owned = true;
+      const requests: string[] = [];
+      const signals: Array<NodeJS.Signals | number | undefined> = [];
+      const manager = new ServerManager(undefined, {
+        ...createRunningDeps({
+          children: [],
+          pidForSpawn: () => existing.pid,
+          isProcessAlive: (pid) => pid === existing.pid && alive,
+          waitForProcessExit: async () => !alive,
+          readPidFile: () => existing,
+        }),
+        isOwnedServerProcess: async () => owned,
+      });
+      globalThis.fetch = (async (url) => {
+        requests.push(String(url));
+        if (outcome === 'exits') alive = false;
+        return new Response(null, { status: 200 });
+      }) as typeof fetch;
+      process.kill = ((_pid, signal) => {
+        signals.push(signal);
+        return true;
+      }) as typeof process.kill;
+
+      await manager.start();
+      expect(manager.getState()).toMatchObject({ status: 'running', managed: false });
+      owned = outcome !== 'ownership lost';
+
+      expect(await manager.cleanup({ forDataReset: true })).toBe(outcome === 'exits');
+      expect(requests).toEqual(owned ? ['http://localhost:9540/shutdown'] : []);
+      expect(signals).toEqual(outcome === 'survives' ? ['SIGTERM', 'SIGKILL'] : []);
+      expect(manager.getState().status).toBe(outcome === 'exits' ? 'stopped' : 'error');
+    },
+  );
+
+  test('ordinary quit leaves a separately started development server alone', async () => {
+    const existing = { pid: 21071, port: 9541, startedAt: Date.now() };
+    const fetchSpy = mock(async () => new Response(null, { status: 200 }));
+    const killSpy = mock(() => true);
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    process.kill = killSpy as typeof process.kill;
+    const manager = new ServerManager(undefined, {
+      isPackaged: false,
+      isProcessAlive: () => true,
+      isOwnedServerProcess: async () => true,
+      readPidFile: () => existing,
+      getHealthState: async () => ({ healthy: true }),
+    });
+
+    expect(await manager.detectExisting()).toBeTrue();
+    expect(await manager.cleanup()).toBeTrue();
+    expect(manager.getState()).toMatchObject({ status: 'running', managed: false });
+    expect(await manager.cleanup({ forDataReset: true })).toBeFalse();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(killSpy).not.toHaveBeenCalled();
+  });
+
+  test('data reset is blocked by a live profile PID when startup never adopted it', async () => {
+    const existing = { pid: 21072, port: 9542, startedAt: Date.now() };
+    const fetchSpy = mock(async () => new Response(null, { status: 200 }));
+    const killSpy = mock(() => true);
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    process.kill = killSpy as typeof process.kill;
+    const manager = new ServerManager(undefined, {
+      isPackaged: true,
+      appVersion: '0.9.0-beta.4',
+      isProcessAlive: (pid) => pid === existing.pid,
+      isOwnedServerProcess: async () => false,
+      readPidFile: () => existing,
+    });
+
+    await manager.start();
+    expect(await manager.cleanup({ forDataReset: true })).toBeFalse();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(killSpy).not.toHaveBeenCalled();
+  });
+
   test('stop() escalates from SIGTERM to SIGKILL and transitions to stopped', async () => {
     let alive = true;
     const waits: Array<{ pid: number; timeoutMs: number }> = [];
