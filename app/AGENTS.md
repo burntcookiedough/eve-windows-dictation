@@ -1,0 +1,31 @@
+# App guide
+
+[Root guidance](../AGENTS.md) applies here. `src/main/` owns lifecycle, IPC, and native integration. `src/renderer/` holds the Svelte app and overlay, `src/shared/` holds their contracts, and `tests/` holds Bun and hosted desktop fixtures.
+
+## Invariants
+
+- Save successful dictation to History before clipboard delivery. Paste at most once, only into the window captured at hotkey keydown, and preserve a newer clipboard copy.
+- Validate renderer requests in the main process before privileged work. Keep packaged server startup on the managed local runtime.
+- Preserve existing user settings, History, and hardware preferences across upgrades. Keep session-only fallback state out of saved settings.
+
+## How to verify
+
+From `app/` in Windows PowerShell, run `bun install --frozen-lockfile` on a fresh checkout. Run the relevant focused test file, such as `bun test tests/clipboard.test.ts`. For app source changes, run `bun run typecheck`, `bun run build`, and the full `bun test` before pushing (Electron-backed tests skip locally).
+
+Use hosted Windows CI for rendered fixtures and desktop input coverage.
+
+## Known pitfalls
+
+- A failed switch with the old engine still ready can block recording. Gate on current process failure or engine unavailability and preserve recording with the working model (no test yet).
+- Cached Ready and a WebSocket URL can outlive a process failure. Check current process failure before accepting readiness (no test yet).
+- Stale `/health` can overwrite a newer `/settings` result. Give process failures priority and derive Settings copy, phase, and label from one current engine snapshot (no test yet).
+- A test-only readiness resolver can keep obsolete error priority alive. Use the shared failure selector and test it through its consumers (no test yet).
+- Stale Shift flags or queued keydowns can turn a fresh Quick chord into Long during resume recovery. Distinguish stale events from new input even when timestamps tie (no test yet).
+- A late modifier sample can resurrect Ctrl or Shift after unlock. Keep observed releases across overlapping recovery events and apply them before accepting the sample (no test yet).
+- Unlock during resume recovery can cancel a valid Quick chord. Preserve the pending chord and its grace window across overlapping recovery events (no test yet).
+- Capturing a shortcut can clear a modifier that is still held. Keep held modifiers coherent when control returns from shortcut capture (no test yet).
+- A dev environment flag can leak Lab into packaged builds. Require explicit opt-in and Vite serve mode ([packaged renderer build excludes Lab chunk and shortcut even when NODE_ENV=development](tests/lab-availability.test.ts)).
+- In-memory settings migration can vanish on restart. Persist migrated values on startup and test a reopen ([migrates a synthetic settings file on startup and preserves values across reopen](tests/settings-migration.test.ts)).
+- Restarting the speech server keeps the session CPU override. Tell users to restart Eve to retry GPU ([the GPU setup card tells users to restart Eve after CPU fallback fails](tests/settings-server-cohesion.test.ts)).
+- A fresh-launch test can miss GPU fallback entirely. Trigger a real CUDA failure in the test scenario before checking that a fresh launch retries GPU ([a missing CUDA DLL falls back to CPU once, and a fresh Eve launch retries GPU](tests/server-manager-cuda-fallback.test.ts)).
+- A failed successor clipboard write can roll back bytes while advancing the sequence and losing the original restore. Keep the original baseline and re-arm only with a sequence verified as Eve-owned after rollback (no test yet).
