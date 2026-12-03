@@ -64,6 +64,44 @@ describe('Home and shared server status', () => {
     }
   });
 
+  test('refreshes live announcement when the mapped recovery message changes within error phase', async () => {
+    const offlineError: ServerStatePayload = {
+      status: 'running',
+      managed: true,
+      engineStatus: { current: 'whisper', status: 'error', error_code: 'offline_cache_miss' },
+    };
+    const processExitError: ServerStatePayload = {
+      status: 'error',
+      managed: true,
+      error: 'Server process exited unexpectedly',
+    };
+    let publish: (state: ServerStatePayload) => void = () => { throw new Error('Server status is not subscribed'); };
+    (globalThis as { window: unknown }).window = {
+      murmurMain: {
+        getServerStatus: async () => offlineError,
+        onServerStateChange: (callback: typeof publish) => { publish = callback; return () => {}; },
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    initializeServerStatus();
+    try {
+      await Promise.resolve();
+      expect(get(serverStatusState)).toMatchObject({
+        phase: 'error',
+        announcement: 'Internet connection needed. Connect to the internet, then try again in Settings.',
+      });
+      publish(processExitError);
+      expect(get(serverStatusState)).toMatchObject({
+        phase: 'error',
+        announcement: 'Speech setup stopped. Try again in Settings, or restart Eve.',
+      });
+    } finally {
+      disposeServerStatus();
+    }
+  });
+
   test('initializes one subscription, reseeds on focus, and tears down only its own listener', async () => {
     let getCalls = 0;
     let stateSubscriptions = 0;
@@ -213,10 +251,44 @@ describe('Home and shared server status', () => {
     // The speech model still decides first: a loading model is not "preparing auto-paste".
     expect(getServerStatusPhase({ ...running, engineStatus: { current: 'whisper', status: 'loading' }, pasteReadiness: 'warming' })).toBe('loading');
     expect(getServerStatusAnnouncement('preparing', { ...running, pasteReadiness: 'warming' }))
-      .toBe('Dictation is ready. Paste is warming up.');
+      .toBe('Dictation is ready. Auto-paste is still starting.');
     expect(getServerStatusAnnouncement('ready', { ...running, pasteReadiness: 'degraded' }))
       .toBe('Dictation is ready. Auto-paste is unavailable.');
     expect(getServerStatusAnnouncement('ready', { ...running, pasteReadiness: 'ready' })).toBe('Speech model is ready.');
+    expect(getServerStatusAnnouncement('downloading', {
+      status: 'running',
+      managed: true,
+      modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'downloading', phase: 'downloading', progress_percent: 42 },
+    })).toBe('Downloading model (42%). Keep Eve open until the download finishes.');
+    expect(getServerStatusAnnouncement('error', {
+      status: 'running',
+      managed: true,
+      engineStatus: { current: 'whisper', status: 'error', message: 'Not enough free space to prepare the selected model.' },
+    })).toBe('Not enough disk space. Free up disk space, then try again in Settings.');
+    expect(getServerStatusAnnouncement('error', {
+      status: 'error',
+      managed: true,
+      error: 'Server runtime identity changed',
+      engineStatus: {
+        current: 'whisper',
+        status: 'error',
+        error_code: 'authentication_failed',
+        message: 'Hugging Face authentication failed while preparing this model.',
+        pending: {
+          engine: 'whisper',
+          model: 'custom/private',
+          status: 'error',
+          error_code: 'authentication_failed',
+          message: 'Hugging Face authentication failed while preparing this model.',
+        },
+      },
+      modelDownload: {
+        model: 'custom/private',
+        size_gb: 1.5,
+        status: 'error',
+        detail: 'download failed',
+      },
+    })).toBe('Speech setup needs restart. Restart Eve to finish updating.');
   });
   test('announces only bounded download milestones after 25%', () => {
     expect(getDownloadMilestone(0)).toBeNull();

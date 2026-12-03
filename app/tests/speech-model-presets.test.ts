@@ -101,7 +101,7 @@ describe('speech model presets', () => {
     expect(settings).not.toContain('async function pollEngineStatus');
     expect(settings).toContain("enginePreparationPhase(sharedEngineStatus) === 'failed'");
     expect(transaction).toContain("status.pending?.status === 'error'");
-    expect(settings).toContain('sharedEngineStatus?.pending?.message ?? sharedEngineStatus?.message');
+    expect(settings).toContain('selectReadinessFailure(currentServerSnapshot)');
     expect(modelSheet).toContain("? 'retry preparation' : 'use model'");
     expect(settingsMarkup).not.toContain('Nemotron');
     expect(settingsMarkup).not.toContain('nemotron_model');
