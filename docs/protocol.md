@@ -565,6 +565,22 @@ A session ends when any of the following occur:
 
 5. **Non-fatal warning** — Server may send `warning` at any time during an active session. Session continues.
 
+## HTTP `/health` Engine Status and GPU Fallback
+
+`GET /health` (and `engine_status` in `GET`/`PATCH /settings`) reports model readiness under `engine`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `current` | string | Active engine ID (`"whisper"`) |
+| `status` | string | `"loading"`, `"ready"`, or `"error"` |
+| `message` | string | Optional bounded human-readable status or error message |
+| `error_code` | string | Present when `status` is `"error"`: `"cuda_dll_missing"`, `"cuda_unavailable"`, `"authentication_failed"`, `"repository_unavailable"`, `"offline_cache_miss"`, `"provider_unreachable"`, or `"preparation_failed"` |
+| `pending` | object | Optional candidate preparation state; includes `error_code` when `pending.status` is `"error"` |
+
+`cuda_dll_missing` is emitted only when a missing/unloadable CUDA runtime DLL (`cublas`, `cudart`, `cufft`, `cudnn`) is detected; other CUDA initialization failures use the generic `"cuda_unavailable"` code.
+
+When the desktop app launches a managed server with the optional GPU runtime and initial model loading reports a typed CUDA load error (`"cuda_dll_missing"` or `"cuda_unavailable"`), `ServerManager` stops that server, releases its GPU pack lease once, and restarts once CPU-only for the current app session with `MURMUR_WHISPER_DEVICE=cpu` and `MURMUR_WHISPER_MODEL=small`. Non-CUDA failures (such as `"preparation_failed"` from disk preflight or `"offline_cache_miss"`) stay errors without a GPU fallback restart. Saved `server-settings.json` preferences are not overwritten, the `"GPU unavailable — running on CPU"` notice is surfaced in `diagnostics.warnings` only once the CPU server is ready, there is no retry loop if CPU fails, and the next app start tries GPU again. Hung CUDA load detection is tracked separately (#308).
+
 ## Optional test timing diagnostics
 
 With explicit `MURMUR_PERF_TRACE=1` opt-in, clients may supply start `trace_id`

@@ -12,7 +12,7 @@ const screenshotDir = resolve(tmpdir(), `eve-history-export-screenshots-${proces
 const electronAllowed = isElectronLaunchAllowed();
 const result = electronAllowed
   ? await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/history-export-fixture.html',
+      fixturePath: '/tests/fixtures/ui/history-export-fixture.html',
       runnerPath: resolve(appRoot, 'tests/fixtures/history-export-electron.cjs'),
       env: { EVE_HISTORY_EXPORT_SCREENSHOT_DIR: screenshotDir },
       timeoutMs: 45_000,

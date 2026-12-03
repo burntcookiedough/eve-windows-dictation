@@ -52,15 +52,15 @@ def staged(tmp_path):
     for legal_name in ("THIRD_PARTY_NOTICES.txt", "LICENSE.txt", "NOTICE.txt"):
         (legal_dir / legal_name).write_text("fictional legal notice\n", encoding="utf-8")
     names = {
-        "Eve.Web.Setup.0.9.0-beta.3.exe": unsigned_pe(),
-        "murmur-0.9.0-beta.3-x64.nsis.7z": b"fixture payload",
+        "Eve.Web.Setup.0.9.0-beta.4.exe": unsigned_pe(),
+        "murmur-0.9.0-beta.4-x64.nsis.7z": b"fixture payload",
     }
     for name, content in names.items():
         (source / name).write_bytes(content)
     values = dict(SRC=source, UNPACKED=unpacked, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
     prepare = (
         "New-CandidateArtifactSet -SourceBuildDir $env:SRC -WinUnpackedDir $env:UNPACKED "
-        "-TargetDir $env:TARGET -CandidateVersion '0.9.0-beta.3' "
+        "-TargetDir $env:TARGET -CandidateVersion '0.9.0-beta.4' "
         "-ExpectedCommit $env:COMMIT -RepoRoot $env:REPO"
     )
     result = run_ps(prepare, **values)
@@ -76,19 +76,19 @@ def staged(tmp_path):
 def binding(retained, candidate):
     return run_ps(
         "Assert-CandidateBinding -CandidateInstaller $env:INSTALLER -CandidatePayload $env:PAYLOAD "
-        "-RetainedDir $env:RETAINED -CandidateVersion '0.9.0-beta.3' -RepoRoot $env:REPO",
-        INSTALLER=candidate / "Eve.Web.Setup.0.9.0-beta.3.exe",
-        PAYLOAD=candidate / "murmur-0.9.0-beta.3-x64.nsis.7z", RETAINED=retained, REPO=ROOT,
+        "-RetainedDir $env:RETAINED -CandidateVersion '0.9.0-beta.4' -RepoRoot $env:REPO",
+        INSTALLER=candidate / "Eve.Web.Setup.0.9.0-beta.4.exe",
+        PAYLOAD=candidate / "murmur-0.9.0-beta.4-x64.nsis.7z", RETAINED=retained, REPO=ROOT,
     )
 
 
 def test_prepares_self_contained_verified_set(staged):
     retained, candidate, _, _ = staged
     assert sorted(p.name for p in retained.iterdir() if p.is_file()) == sorted([
-        "Eve.Web.Setup.0.9.0-beta.3.exe",
-        "murmur-0.9.0-beta.3-x64.nsis.7z",
+        "Eve.Web.Setup.0.9.0-beta.4.exe",
+        "murmur-0.9.0-beta.4-x64.nsis.7z",
         "SHA256SUMS.txt",
-        "eve-v0.9.0-beta.3-artifact-manifest.json",
+        "eve-v0.9.0-beta.4-artifact-manifest.json",
     ])
     provenance = json.loads((retained / "qa/candidate-provenance.json").read_text(encoding="utf-8-sig"))
     assert provenance["commit"] == HEAD
@@ -105,12 +105,12 @@ def test_rejects_unexpected_latest_yml_and_missing_bundled_legal_notices(tmp_pat
     source.mkdir()
     unpacked.mkdir()
     (unpacked / "Eve.exe").write_bytes(b"fictional unpacked content")
-    (source / "Eve.Web.Setup.0.9.0-beta.3.exe").write_bytes(unsigned_pe())
-    (source / "murmur-0.9.0-beta.3-x64.nsis.7z").write_bytes(b"fixture payload")
-    (source / "latest.yml").write_text("version: 0.9.0-beta.3\n", encoding="utf-8")
+    (source / "Eve.Web.Setup.0.9.0-beta.4.exe").write_bytes(unsigned_pe())
+    (source / "murmur-0.9.0-beta.4-x64.nsis.7z").write_bytes(b"fixture payload")
+    (source / "latest.yml").write_text("version: 0.9.0-beta.4\n", encoding="utf-8")
     prepare = (
         "New-CandidateArtifactSet -SourceBuildDir $env:SRC -WinUnpackedDir $env:UNPACKED "
-        "-TargetDir $env:TARGET -CandidateVersion '0.9.0-beta.3' "
+        "-TargetDir $env:TARGET -CandidateVersion '0.9.0-beta.4' "
         "-ExpectedCommit $env:COMMIT -RepoRoot $env:REPO"
     )
     with_yml = run_ps(prepare, SRC=source, UNPACKED=unpacked, TARGET=retained, REPO=ROOT, COMMIT=HEAD)
@@ -128,11 +128,11 @@ def test_rejects_changed_candidate_evidence(staged, target):
     retained, candidate, _, _ = staged
     assert binding(retained, candidate).returncode == 0
     paths = {
-        "installer": candidate / "Eve.Web.Setup.0.9.0-beta.3.exe",
-        "payload": candidate / "murmur-0.9.0-beta.3-x64.nsis.7z",
+        "installer": candidate / "Eve.Web.Setup.0.9.0-beta.4.exe",
+        "payload": candidate / "murmur-0.9.0-beta.4-x64.nsis.7z",
         "qa-manifest": candidate / "candidate-payload-manifest.json",
         "retained-qa": retained / "qa/candidate-payload-manifest.json",
-        "retained-manifest": retained / "eve-v0.9.0-beta.3-artifact-manifest.json",
+        "retained-manifest": retained / "eve-v0.9.0-beta.4-artifact-manifest.json",
     }
     if target == "source":
         path = retained / "qa/candidate-provenance.json"
@@ -184,7 +184,7 @@ def test_workflow_upload_allowlist_excludes_other_qa_files(staged):
     workflow = (ROOT / ".github/workflows/installer-lifecycle-ci.yml").read_text()
     upload = workflow.split("- name: Upload candidate QA artifacts", 1)[1]
     version = re.search(r"^  CANDIDATE_VERSION: '([^']+)'$", workflow, re.MULTILINE)[1]
-    assert version == "0.9.0-beta.3"
+    assert version == "0.9.0-beta.4"
     assert "name: eve-v${{ env.CANDIDATE_VERSION }}-unsigned-candidate-qa-${{ github.run_id }}" in upload
     upload = upload.replace("${{ env.CANDIDATE_VERSION }}", version)
     block = upload.split("path: |\n", 1)[1].split("retention-days", 1)[0]
@@ -203,11 +203,11 @@ def test_binding_defaults_match_lifecycle_scope(staged):
     retained, candidate, _, _ = staged
     command = (
         "$script:candidateInstaller=$env:INSTALLER; $script:candidatePayload=$env:PAYLOAD; "
-        "$script:RetainedArtifactDir=$env:RETAINED; $script:CandidateVersion='0.9.0-beta.3'; "
+        "$script:RetainedArtifactDir=$env:RETAINED; $script:CandidateVersion='0.9.0-beta.4'; "
         "Assert-CandidateBinding"
     )
-    values = dict(INSTALLER=candidate / "Eve.Web.Setup.0.9.0-beta.3.exe",
-                  PAYLOAD=candidate / "murmur-0.9.0-beta.3-x64.nsis.7z", RETAINED=retained)
+    values = dict(INSTALLER=candidate / "Eve.Web.Setup.0.9.0-beta.4.exe",
+                  PAYLOAD=candidate / "murmur-0.9.0-beta.4-x64.nsis.7z", RETAINED=retained)
     result = run_ps(command, **values)
     assert result.returncode == 0, result.stderr
     (candidate / "candidate-payload-manifest.json").write_text("changed QA evidence")

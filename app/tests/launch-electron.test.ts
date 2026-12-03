@@ -13,6 +13,7 @@ import {
   runElectronFixture,
   runRenderedElectronFixture,
   spawnElectronSync,
+  startViteFixture,
 } from './support/launch-electron.mjs';
 
 const tempDirs: string[] = [];
@@ -143,12 +144,29 @@ describe('shared Electron launcher guard', () => {
   test('runRenderedElectronFixture refuses before starting Vite when disallowed', async () => {
     await expect(
       runRenderedElectronFixture({
-        fixturePath: '/app/fixtures/does-not-matter.html',
+        fixturePath: '/tests/fixtures/ui/does-not-matter.html',
         runnerPath: resolve(appRoot, 'tests/fixtures/home-electron.cjs'),
         guardEnv: {},
       }),
     ).rejects.toThrow(ElectronLaunchRefusedError);
   });
+
+  test('startViteFixture serves moved UI fixtures without launching Electron', async () => {
+    const { port, fixtureUrl, vite } = await startViteFixture('/tests/fixtures/ui/home-fixture.html', {
+      readyTimeoutMs: 15_000,
+    });
+    try {
+      const htmlResponse = await fetch(fixtureUrl);
+      expect(htmlResponse.ok).toBeTrue();
+      expect(await htmlResponse.text()).toContain('./home-fixture.ts');
+
+      const scriptResponse = await fetch(`http://127.0.0.1:${port}/tests/fixtures/ui/home-fixture.ts`);
+      expect(scriptResponse.ok).toBeTrue();
+      expect(await scriptResponse.text()).toContain('HomeView.svelte');
+    } finally {
+      await vite.stop();
+    }
+  }, 30_000);
 
   test('assertSafeUserDataPath and cleanupFixtureUserData reject unexpected paths and remove valid ones', async () => {
     const prefix = 'eve-launcher-cleanup-';

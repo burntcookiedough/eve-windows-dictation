@@ -12,7 +12,7 @@ const screenshotDir = resolve(tmpdir(), 'eve-phase3-settings-server-screenshots'
 const electronAllowed = isElectronLaunchAllowed();
 const result = electronAllowed
   ? await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/settings-server-fixture.html',
+      fixturePath: '/tests/fixtures/ui/settings-server-fixture.html',
       runnerPath: resolve(appRoot, 'tests/fixtures/settings-server-electron.cjs'),
       env: { EVE_PHASE3_SCREENSHOT_DIR: screenshotDir },
       userDataPrefix: 'eve-settings-server-',

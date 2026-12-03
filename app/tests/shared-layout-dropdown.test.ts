@@ -20,8 +20,8 @@ const home = source('../src/renderer/app/views/HomeView.svelte');
 const history = source('../src/renderer/app/views/HistoryView.svelte');
 const insights = source('../src/renderer/app/views/InsightsView.svelte');
 const settings = source('../src/renderer/app/views/SettingsView.svelte');
-const layoutFixture = source('../src/renderer/app/fixtures/SettingsLayoutFixture.svelte');
-const speechFixture = source('../src/renderer/app/fixtures/SettingsSpeechFixture.svelte');
+const layoutFixture = source('./fixtures/ui/SettingsLayoutFixture.svelte');
+const speechFixture = source('./fixtures/ui/SettingsSpeechFixture.svelte');
 
 const options = [
   { label: 'Alpha' },

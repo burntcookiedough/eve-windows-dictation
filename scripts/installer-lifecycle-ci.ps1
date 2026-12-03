@@ -12,8 +12,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:ProductGuid = '0204d005-75b3-5b31-b1f6-ef2831e2b204'
-$script:BaselineTag = 'v0.8.2-alpha.5'
-$script:BaselineVersion = '0.8.2-alpha.5'
+$script:BaselineVersion = ''
 $script:CandidateVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../app/package.json') -Raw | ConvertFrom-Json).version
 $script:Repository = 'burntcookiedough/eve-windows-dictation'
 $script:OwnedAppPid = $null
@@ -37,7 +36,7 @@ function Assert-CiHost {
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:OS -ne 'Windows_NT') {
         throw 'Installer execution is restricted to a disposable GitHub-hosted Windows runner.'
     }
-    if (-not $env:RUNNER_TEMP -or -not $env:GITHUB_WORKSPACE -or -not $env:GITHUB_SHA -or -not $env:GH_TOKEN) {
+    if (-not $env:RUNNER_TEMP -or -not $env:GITHUB_WORKSPACE -or -not $env:GITHUB_SHA -or -not $env:GH_TOKEN -or -not $env:LOCALAPPDATA) {
         throw 'Required GitHub Actions workspace, token, or runner paths are missing.'
     }
     $workspace = [System.IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
@@ -74,59 +73,58 @@ function Resolve-TagCommit {
         $tagData = Invoke-GhJson -Endpoint "repos/$script:Repository/git/tags/$($target.sha)"
         $target = $tagData.object
     }
-    if ($target.type -ne 'commit') { throw 'Published alpha.5 tag does not resolve to a commit.' }
+    if ($target.type -ne 'commit') { throw "Published baseline tag $Tag does not resolve to a commit." }
     return [string]$target.sha
 }
 
-function Get-BaselineAssetPins {
-    return @(
-        [pscustomobject]@{ Name = 'murmur-0.8.2-alpha.5-x64.nsis.7z'; Id = '574608952'; Bytes = [int64]1860486151; Digest = 'sha256:ec0f67f2acb1ea6fa479a7a65e9fc712424b23335700fcd17e0a289f18631563' }
-        [pscustomobject]@{ Name = 'Eve.Web.Setup.0.8.2-alpha.5.exe'; Id = '574608953'; Bytes = [int64]654605; Digest = 'sha256:1616d072bd7d230f013976f3659e9e037b2d2e212413ea78cbef2fe8e5db194c' }
-        [pscustomobject]@{ Name = 'latest.yml'; Id = '574608954'; Bytes = [int64]598; Digest = 'sha256:acdb4a9ab42b15872885698a0874b1e417126e00a6ce9750abae7863d6836016' }
-        [pscustomobject]@{ Name = 'SHA256SUMS.txt'; Id = '574608955'; Bytes = [int64]277; Digest = 'sha256:b40424f2c9bc980fcb8fa8795caa84c9b65d6c4d4b9c350850d311801ae0b5ee' }
-        [pscustomobject]@{ Name = 'eve-v0.8.2-alpha.5-artifact-manifest.json'; Id = '574608956'; Bytes = [int64]2020; Digest = 'sha256:f3ee241f1e6ce39ace05f88b90d1c05cd526e97ce66b6e9c28cf62e335a9ada3' }
-        [pscustomobject]@{ Name = 'SHA512SUMS.txt'; Id = '574608982'; Bytes = [int64]469; Digest = 'sha256:a09b70fbedc9eb42bfd4b0fde02175323e62f518c03715d2abf75ef8e655e9ca' }
-        [pscustomobject]@{ Name = 'THIRD_PARTY_NOTICES.txt'; Id = '574608995'; Bytes = [int64]9927; Digest = 'sha256:f1bd635761bd739276b03083bd46518f69b7c49308c61074c18a300f443a819c' }
-    )
-}
-
 function Download-VerifiedBaseline {
-    param([Parameter(Mandatory)][string]$Destination)
+    param(
+        [Parameter(Mandatory)]$Baseline,
+        [Parameter(Mandatory)][string]$Destination
+    )
 
     if (-not (Get-Command gh -ErrorAction SilentlyContinue) -or -not (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
         throw 'The hosted runner must provide gh and curl.exe for authenticated release asset verification.'
     }
-    $resolvedTagCommit = Resolve-TagCommit -Tag $script:BaselineTag
-    if ($resolvedTagCommit -ne 'f0ae5d902fbb47f4cae240a68932a5b76cf6a187') {
-        throw 'Published alpha.5 tag commit differs from the pinned baseline.'
+    $tag = [string]$Baseline.Tag
+    $version = [string]$Baseline.Version
+    $resolvedTagCommit = Resolve-TagCommit -Tag $tag
+    if ($resolvedTagCommit -ne $Baseline.Commit) {
+        throw "Published $tag tag commit differs from the pinned baseline."
     }
 
-    $release = Invoke-GhJson -Endpoint "repos/$script:Repository/releases/392037744"
-    if ([string]$release.id -ne '392037744' -or $release.draft -ne $false -or $release.prerelease -ne $true -or
-        $release.tag_name -ne $script:BaselineTag -or $release.target_commitish -ne $resolvedTagCommit) {
-        throw 'The published alpha.5 release identity or state differs from the pinned baseline.'
+    $release = Invoke-GhJson -Endpoint "repos/$script:Repository/releases/$($Baseline.ReleaseId)"
+    if ([string]$release.id -ne $Baseline.ReleaseId -or $release.draft -ne $false -or [bool]$release.prerelease -ne [bool]$Baseline.Prerelease -or
+        $release.tag_name -ne $tag -or $release.target_commitish -ne $resolvedTagCommit) {
+        throw "The published $tag release identity or state differs from the pinned baseline."
     }
 
-    $pins = @(Get-BaselineAssetPins)
+    $pins = @($Baseline.Assets)
     $assets = @($release.assets)
-    if ($assets.Count -ne $pins.Count) { throw 'Published alpha.5 asset count differs from the pinned baseline.' }
+    if ($assets.Count -ne $pins.Count) { throw "Published $tag asset count differs from the pinned baseline." }
     $expectedNames = @($pins.Name | Sort-Object) -join "`n"
     $actualNames = @($assets.name | Sort-Object) -join "`n"
-    if ($actualNames -ne $expectedNames) { throw 'Published alpha.5 asset allowlist differs from the pinned baseline.' }
+    if ($actualNames -ne $expectedNames) { throw "Published $tag asset allowlist differs from the pinned baseline." }
 
     foreach ($pin in $pins) {
         $asset = @($assets | Where-Object { $_.name -eq $pin.Name })
         if ($asset.Count -ne 1 -or [string]$asset[0].id -ne $pin.Id -or [int64]$asset[0].size -ne $pin.Bytes -or
             [string]$asset[0].digest -ne $pin.Digest -or $asset[0].state -ne 'uploaded' -or
             [string]$asset[0].url -ne "https://api.github.com/repos/$script:Repository/releases/assets/$($pin.Id)") {
-            throw "Published alpha.5 asset metadata differs from its pin: $($pin.Name)"
+            throw "Published $tag asset metadata differs from its pin: $($pin.Name)"
         }
     }
 
-    foreach ($pin in $pins | Where-Object { $_.Name -in @('Eve.Web.Setup.0.8.2-alpha.5.exe', 'murmur-0.8.2-alpha.5-x64.nsis.7z', 'eve-v0.8.2-alpha.5-artifact-manifest.json', 'SHA256SUMS.txt') }) {
+    $installerName = "Eve.Web.Setup.$version.exe"
+    $payloadName = "murmur-$version-x64.nsis.7z"
+    $manifestName = [string]$Baseline.ManifestName
+    if (-not $manifestName) { throw "Pinned baseline $tag is missing ManifestName." }
+    $downloadNames = @($installerName, $payloadName, 'SHA256SUMS.txt', $manifestName)
+
+    foreach ($pin in $pins | Where-Object { $_.Name -in $downloadNames }) {
         $asset = @($assets | Where-Object { $_.name -eq $pin.Name })[0]
         $targetPath = Join-Path $Destination $pin.Name
-        Write-Step "Downloading pinned alpha.5 asset $($pin.Name) ($($pin.Bytes) bytes)"
+        Write-Step "Downloading pinned $tag asset $($pin.Name) ($($pin.Bytes) bytes)"
         & curl.exe --silent --show-error --fail --location --retry 3 --retry-all-errors `
             --header "Authorization: Bearer $env:GH_TOKEN" `
             --header 'Accept: application/octet-stream' `
@@ -135,40 +133,41 @@ function Download-VerifiedBaseline {
         if ($LASTEXITCODE -ne 0) { throw "Authenticated download failed for $($pin.Name)." }
         $file = Get-Item -LiteralPath $targetPath
         $digest = 'sha256:' + (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($file.Length -ne $pin.Bytes -or $digest -ne $pin.Digest) { throw "Downloaded alpha.5 asset failed size or digest validation: $($pin.Name)" }
-    }
-
-    $manifestPath = Join-Path $Destination 'eve-v0.8.2-alpha.5-artifact-manifest.json'
-    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -Depth 20
-    if ($manifest.schema -ne 1 -or $manifest.tag -ne $script:BaselineTag -or $manifest.version -ne $script:BaselineVersion -or
-        $manifest.commit -ne $resolvedTagCommit -or @($manifest.assets).Count -ne 6) {
-        throw 'Published alpha.5 artifact manifest identity or schema is invalid.'
-    }
-    foreach ($entry in @($manifest.assets)) {
-        $pin = @($pins | Where-Object { $_.Name -eq $entry.name })
-        if ($pin.Count -ne 1 -or [int64]$entry.bytes -ne $pin[0].Bytes -or [string]$entry.sha256 -notmatch '^[0-9a-f]{64}$' -or [string]$entry.sha512 -notmatch '^[0-9a-f]{128}$' -or ('sha256:' + [string]$entry.sha256) -ne $pin[0].Digest) {
-            throw "Published alpha.5 manifest entry is malformed: $($entry.name)"
-        }
+        if ($file.Length -ne $pin.Bytes -or $digest -ne $pin.Digest) { throw "Downloaded $tag asset failed size or digest validation: $($pin.Name)" }
     }
 
     $checksumLines = Get-Content -LiteralPath (Join-Path $Destination 'SHA256SUMS.txt')
     $seenChecksums = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+
+    $manifestPath = Join-Path $Destination $manifestName
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -Depth 20
+    if ($manifest.schema -ne 1 -or $manifest.tag -ne $tag -or $manifest.version -ne $version -or
+        $manifest.commit -ne $resolvedTagCommit -or @($manifest.assets).Count -ne [int]$Baseline.ManifestAssetCount) {
+        throw "Published $tag artifact manifest identity or schema is invalid."
+    }
+    foreach ($entry in @($manifest.assets)) {
+        $pin = @($pins | Where-Object { $_.Name -eq $entry.name })
+        if ($pin.Count -ne 1 -or [int64]$entry.bytes -ne $pin[0].Bytes -or [string]$entry.sha256 -notmatch '^[0-9a-f]{64}$' -or [string]$entry.sha512 -notmatch '^[0-9a-f]{128}$' -or ('sha256:' + [string]$entry.sha256) -ne $pin[0].Digest) {
+            throw "Published $tag manifest entry is malformed: $($entry.name)"
+        }
+    }
     foreach ($line in $checksumLines) {
-        if ($line -notmatch '^([0-9a-fA-F]{64}) \*?(.+)$') { throw 'Published alpha.5 SHA256SUMS.txt contains a malformed entry.' }
+        if ($line -notmatch '^([0-9a-fA-F]{64}) \*?(.+)$') { throw "Published $tag SHA256SUMS.txt contains a malformed entry." }
         $name = $Matches[2]
         $entry = @($manifest.assets | Where-Object { $_.name -eq $name })
         if (-not $seenChecksums.Add($name) -or $entry.Count -ne 1 -or $Matches[1].ToLowerInvariant() -ne $entry[0].sha256) {
-            throw "Published alpha.5 checksum does not agree with the manifest: $name"
+            throw "Published $tag checksum does not agree with the manifest: $name"
         }
     }
-    foreach ($name in @('Eve.Web.Setup.0.8.2-alpha.5.exe', 'murmur-0.8.2-alpha.5-x64.nsis.7z')) {
+    foreach ($name in @($installerName, $payloadName)) {
+        if (-not $seenChecksums.Contains($name)) { throw "Published $tag SHA256SUMS.txt is missing required entry: $name" }
         $entry = @($manifest.assets | Where-Object { $_.name -eq $name })[0]
         $file = Get-Item -LiteralPath (Join-Path $Destination $name)
         if ($file.Length -ne [int64]$entry.bytes -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA512).Hash.ToLowerInvariant() -ne $entry.sha512) {
-            throw "Published alpha.5 artifact does not match its SHA-512 manifest entry: $name"
+            throw "Published $tag artifact does not match its SHA-512 manifest entry: $name"
         }
     }
-    Write-Step "Verified published alpha.5 release assets against release ID 392037744 and its manifest."
+    Write-Step "Verified published $tag release assets against release ID $($Baseline.ReleaseId) and its manifest."
 }
 
 function Assert-NoNvidiaDriver {
@@ -395,31 +394,29 @@ function Assert-ShortcutAndIcon {
 }
 
 function Assert-Installed {
-    param([Parameter(Mandatory)][string]$Version)
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        [switch]$VerifyCandidatePayload
+    )
     $exePath = Join-Path $script:CurrentInstallDir 'Eve.exe'
     if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "Installed Eve.exe is missing for $Version." }
     Assert-RegistryState -ExpectedVersion $Version
     Assert-ShortcutAndIcon -InstallDir $script:CurrentInstallDir
-    if ($Version -eq $script:CandidateVersion) {
+    if ($VerifyCandidatePayload) {
         $candidateManifest = Join-Path $script:CandidateArtifactDir 'candidate-payload-manifest.json'
         Assert-InstalledPayload -InstallDir $script:CurrentInstallDir -ManifestPath $candidateManifest
     }
 }
 
 function Assert-SyntheticSentinels {
-    $userData = Join-Path $script:ProfileRoot 'Eve'
-    $profileSentinel = Join-Path $userData 'installer-lifecycle-sentinel.txt'
-    $cacheSentinel = Join-Path $script:CacheRoot 'installer-lifecycle-sentinel.txt'
-    if (-not (Test-Path -LiteralPath $profileSentinel -PathType Leaf) -or (Get-Content -LiteralPath $profileSentinel -Raw) -ne 'eve-alpha7-profile-sentinel') {
-        throw 'Synthetic Eve profile sentinel was removed or changed.'
-    }
-    if (-not (Test-Path -LiteralPath $cacheSentinel -PathType Leaf) -or (Get-Content -LiteralPath $cacheSentinel -Raw) -ne 'eve-alpha7-cache-sentinel') {
-        throw 'Synthetic model cache sentinel was removed or changed.'
-    }
+    Assert-SyntheticSentinelSet -UserDataDir (Join-Path $script:ProfileRoot 'Eve') -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
 }
 
 function Launch-And-Verify {
-    param([Parameter(Mandatory)][string]$Version)
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        [switch]$RequireRuntimeFingerprint
+    )
     $exePath = Join-Path $script:CurrentInstallDir 'Eve.exe'
     $pidFile = Join-Path (Join-Path $script:ProfileRoot 'Eve') 'server.pid'
     Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
@@ -438,8 +435,7 @@ function Launch-And-Verify {
             throw 'PID file does not identify a server process inside the current Eve installation.'
         }
         $script:OwnedServerPid = [int]$pidData.pid
-        $requireRuntimeFingerprint = $Version -eq $script:CandidateVersion
-        $health = Wait-ForModelReady -Url "http://127.0.0.1:$([int]$pidData.port)/health" -RequireRuntimeFingerprint:$requireRuntimeFingerprint
+        $health = Wait-ForModelReady -Url "http://127.0.0.1:$([int]$pidData.port)/health" -RequireRuntimeFingerprint:$RequireRuntimeFingerprint
         if ($health.version -ne $Version) { throw "Packaged server version mismatch: expected $Version, got $($health.version)." }
         Write-Step "Eve $Version server is healthy and Whisper tiny is ready on CPU."
         return $health
@@ -616,18 +612,16 @@ if (-not (Assert-PathWithin -Path $script:RetainedArtifactDir -Root $env:RUNNER_
 
 $script:CandidateArtifactDir = Join-Path $script:RunRoot 'candidate'
 $script:BaselineArtifactDir = Join-Path $script:RunRoot 'baseline'
-$script:InstallDir = Join-Path $script:RunRoot 'install\Programs\Eve'
-$script:ProfileRoot = Join-Path $script:RunRoot 'profile'
 $script:CacheRoot = Join-Path $script:RunRoot 'hf'
-foreach ($directory in @($script:CandidateArtifactDir, $script:BaselineArtifactDir, (Split-Path -Parent $script:InstallDir), $script:ProfileRoot, $script:CacheRoot)) {
+$script:GpuPackRoot = Join-Path $env:LOCALAPPDATA 'Eve\gpu-packs'
+foreach ($directory in @($script:CandidateArtifactDir, $script:BaselineArtifactDir, $script:CacheRoot, $script:GpuPackRoot)) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
 }
-$script:CurrentInstallDir = $script:InstallDir
+$script:ProfileRoot = ''
+$script:CurrentInstallDir = ''
 
 $script:UninstallKey = Get-UninstallKeyPath
 Assert-RegistryState -ExpectedVersion ''
-if (Test-Path -LiteralPath $script:InstallDir) { throw 'Test install destination exists before the run.' }
-if (Test-Path -LiteralPath (Join-Path $script:ProfileRoot 'Eve')) { throw 'Synthetic app profile exists before the first install.' }
 
 $candidateStatusPath = Join-Path $script:RetainedArtifactDir 'qa/candidate-phase-status.json'
 if ($Mode -eq 'RetainedHistory') {
@@ -638,14 +632,20 @@ if ($Mode -eq 'RetainedHistory') {
 try {
     Assert-NoNvidiaDriver
     Move-And-CleanBuildOutput -CandidateDir $script:CandidateArtifactDir
+    $baselines = @(Get-UpgradeBaselines)
     Set-CandidatePhaseStatus -PhaseName 'baseline_download' -Status 'started'
-    Download-VerifiedBaseline -Destination $script:BaselineArtifactDir
+    foreach ($baseline in $baselines) {
+        $baselineDir = Join-Path $script:BaselineArtifactDir $baseline.Id
+        New-Item -ItemType Directory -Path $baselineDir -Force | Out-Null
+        Download-VerifiedBaseline -Baseline $baseline -Destination $baselineDir
+    }
     Set-CandidatePhaseStatus -PhaseName 'baseline_download' -Status 'passed'
     Set-CandidatePhaseStatus -PhaseName 'qa_profile_setup' -Status 'started'
 
-    $profileSentinel = Join-Path $script:ProfileRoot 'Eve\installer-lifecycle-sentinel.txt'
     $cacheSentinel = Join-Path $script:CacheRoot 'installer-lifecycle-sentinel.txt'
+    $gpuPackSentinel = Join-Path $script:GpuPackRoot 'installer-lifecycle-sentinel.txt'
     Set-Content -LiteralPath $cacheSentinel -Value 'eve-alpha7-cache-sentinel' -NoNewline
+    Set-Content -LiteralPath $gpuPackSentinel -Value 'eve-alpha7-gpu-pack-sentinel' -NoNewline
     $env:HF_HOME = $script:CacheRoot
     $env:HF_HUB_CACHE = Join-Path $script:CacheRoot 'hub'
     $env:MURMUR_ENGINE = 'whisper'
@@ -655,56 +655,76 @@ try {
     $env:CUDA_VISIBLE_DEVICES = '-1'
     $env:PYTHONNOUSERSITE = '1'
 
-    $baselineInstaller = Join-Path $script:BaselineArtifactDir 'Eve.Web.Setup.0.8.2-alpha.5.exe'
     $candidateInstaller = Join-Path $script:CandidateArtifactDir "Eve.Web.Setup.$script:CandidateVersion.exe"
-    $baselinePayload = Join-Path $script:BaselineArtifactDir 'murmur-0.8.2-alpha.5-x64.nsis.7z'
     $candidatePayload = Join-Path $script:CandidateArtifactDir "murmur-$script:CandidateVersion-x64.nsis.7z"
-    foreach ($path in @($baselineInstaller, $candidateInstaller, $baselinePayload, $candidatePayload)) {
+    foreach ($path in @($candidateInstaller, $candidatePayload)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Verified installer or web payload is missing: $path" }
+    }
+    foreach ($baseline in $baselines) {
+        $baselineDir = Join-Path $script:BaselineArtifactDir $baseline.Id
+        foreach ($name in @("Eve.Web.Setup.$($baseline.Version).exe", "murmur-$($baseline.Version)-x64.nsis.7z")) {
+            $path = Join-Path $baselineDir $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Verified installer or web payload is missing: $path" }
+        }
     }
     Set-CandidatePhaseStatus -PhaseName 'qa_profile_setup' -Status 'passed'
 
-    Set-CandidatePhaseStatus -PhaseName 'baseline_install_launch' -Status 'started'
-    Write-Step 'Installing published alpha.5 baseline into the temporary install directory.'
-    Invoke-Installer -Installer $baselineInstaller -InstallDir $script:InstallDir
-    Assert-Installed -Version $script:BaselineVersion
-    Launch-And-Verify -Version $script:BaselineVersion | Out-Null
-    Set-Content -LiteralPath $profileSentinel -Value 'eve-alpha7-profile-sentinel' -NoNewline
-    Assert-SyntheticSentinels
-    Set-CandidatePhaseStatus -PhaseName 'baseline_install_launch' -Status 'passed'
+    $earlierProfileSentinels = @()
+    foreach ($baseline in $baselines) {
+        $baselineDir = Join-Path $script:BaselineArtifactDir $baseline.Id
+        $baselineInstaller = Join-Path $baselineDir "Eve.Web.Setup.$($baseline.Version).exe"
+        $baselineProfileRoot = Join-Path $script:RunRoot "profile-$($baseline.Id)"
+        $baselineInstallRoot = Join-Path $script:RunRoot "install-$($baseline.Id)"
+        New-Item -ItemType Directory -Path $baselineProfileRoot, $baselineInstallRoot | Out-Null
+        $script:ProfileRoot = $baselineProfileRoot
+        $script:CurrentInstallDir = Join-Path $baselineInstallRoot 'Programs\Eve'
+        $profileSentinel = Join-Path (Join-Path $script:ProfileRoot 'Eve') 'installer-lifecycle-sentinel.txt'
+        $phasePrefix = "$($baseline.Id)_"
 
-    Set-CandidatePhaseStatus -PhaseName 'candidate_upgrade' -Status 'started'
-    Write-Step 'Upgrading alpha.5 in place to the locally built candidate.'
-    Assert-CandidateBinding
-    Invoke-Installer -Installer $candidateInstaller -InstallDir $script:InstallDir
-    Assert-CandidateBinding
-    Assert-Installed -Version $script:CandidateVersion
-    Assert-SyntheticSentinels
-    Launch-And-Verify -Version $script:CandidateVersion | Out-Null
-    Assert-SyntheticSentinels
-    Invoke-InstalledCpuInference
-    Set-CandidatePhaseStatus -PhaseName 'candidate_upgrade' -Status 'passed'
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}baseline_install_launch" -Status 'started'
+        Write-Step "Installing published $($baseline.Tag) baseline into the temporary install directory."
+        Invoke-Installer -Installer $baselineInstaller -InstallDir $script:CurrentInstallDir
+        Assert-Installed -Version $baseline.Version
+        Launch-And-Verify -Version $baseline.Version | Out-Null
+        Set-Content -LiteralPath $profileSentinel -Value 'eve-alpha7-profile-sentinel' -NoNewline
+        Assert-SyntheticSentinels
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}baseline_install_launch" -Status 'passed'
 
-    Set-CandidatePhaseStatus -PhaseName 'candidate_removal' -Status 'started'
-    Write-Step 'Rolling back by uninstalling the candidate and reinstalling the published alpha.5 baseline.'
-    Uninstall-Current -Version $script:CandidateVersion
-    Set-CandidatePhaseStatus -PhaseName 'candidate_removal' -Status 'passed'
-    Set-CandidatePhaseStatus -PhaseName 'baseline_rollback' -Status 'started'
-    Invoke-Installer -Installer $baselineInstaller -InstallDir $script:InstallDir
-    Assert-Installed -Version $script:BaselineVersion
-    Assert-SyntheticSentinels
-    Launch-And-Verify -Version $script:BaselineVersion | Out-Null
-    Assert-SyntheticSentinels
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}candidate_upgrade" -Status 'started'
+        Write-Step "Upgrading $($baseline.Tag) in place to the locally built candidate."
+        Assert-CandidateBinding
+        Invoke-Installer -Installer $candidateInstaller -InstallDir $script:CurrentInstallDir
+        Assert-CandidateBinding
+        Assert-Installed -Version $script:CandidateVersion -VerifyCandidatePayload
+        Assert-SyntheticSentinels
+        Launch-And-Verify -Version $script:CandidateVersion -RequireRuntimeFingerprint | Out-Null
+        Assert-SyntheticSentinels
+        Invoke-InstalledCpuInference
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}candidate_upgrade" -Status 'passed'
 
-    Set-CandidatePhaseStatus -PhaseName 'baseline_rollback' -Status 'passed'
-    Set-CandidatePhaseStatus -PhaseName 'baseline_removal' -Status 'started'
-    Write-Step 'Uninstalling the rolled-back baseline.'
-    Uninstall-Current -Version $script:BaselineVersion
-    Set-CandidatePhaseStatus -PhaseName 'baseline_removal' -Status 'passed'
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}candidate_removal" -Status 'started'
+        Write-Step "Rolling back by uninstalling the candidate and reinstalling the published $($baseline.Tag) baseline."
+        Uninstall-Current -Version $script:CandidateVersion
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}candidate_removal" -Status 'passed'
+
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}baseline_rollback" -Status 'started'
+        Invoke-Installer -Installer $baselineInstaller -InstallDir $script:CurrentInstallDir
+        Assert-Installed -Version $baseline.Version
+        Assert-SyntheticSentinels
+        Launch-And-Verify -Version $baseline.Version | Out-Null
+        Assert-SyntheticSentinels
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}baseline_rollback" -Status 'passed'
+
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}baseline_removal" -Status 'started'
+        Write-Step "Uninstalling the rolled-back $($baseline.Tag) baseline."
+        Uninstall-Current -Version $baseline.Version
+        Set-CandidatePhaseStatus -PhaseName "${phasePrefix}baseline_removal" -Status 'passed'
+
+        $earlierProfileSentinels += $profileSentinel
+    }
 
     Set-CandidatePhaseStatus -PhaseName 'candidate_clean_install' -Status 'started'
     Write-Step 'Installing the candidate into a fresh installation and synthetic profile.'
-    $earlierProfileSentinel = $profileSentinel
     $cleanProfileRoot = Join-Path $script:RunRoot 'clean-profile'
     $cleanInstallRoot = Join-Path $script:RunRoot 'clean-install'
     New-Item -ItemType Directory -Path $cleanProfileRoot, $cleanInstallRoot | Out-Null
@@ -714,17 +734,19 @@ try {
     Assert-CandidateBinding
     Invoke-Installer -Installer $candidateInstaller -InstallDir $script:CurrentInstallDir
     Assert-CandidateBinding
-    Assert-Installed -Version $script:CandidateVersion
-    Launch-And-Verify -Version $script:CandidateVersion | Out-Null
+    Assert-Installed -Version $script:CandidateVersion -VerifyCandidatePayload
+    Launch-And-Verify -Version $script:CandidateVersion -RequireRuntimeFingerprint | Out-Null
     Set-Content -LiteralPath $profileSentinel -Value 'eve-alpha7-profile-sentinel' -NoNewline
     Assert-SyntheticSentinels
     Invoke-InstalledCpuInference
     Set-CandidatePhaseStatus -PhaseName 'candidate_clean_install' -Status 'passed'
     Set-CandidatePhaseStatus -PhaseName 'candidate_clean_removal' -Status 'started'
     Uninstall-Current -Version $script:CandidateVersion
-    if (-not (Test-Path -LiteralPath $earlierProfileSentinel -PathType Leaf) -or
-        (Get-Content -LiteralPath $earlierProfileSentinel -Raw) -ne 'eve-alpha7-profile-sentinel') {
-        throw 'Earlier profile sentinel was removed or changed during the clean candidate lifecycle.'
+    foreach ($earlierProfileSentinel in $earlierProfileSentinels) {
+        if (-not (Test-Path -LiteralPath $earlierProfileSentinel -PathType Leaf) -or
+            (Get-Content -LiteralPath $earlierProfileSentinel -Raw) -ne 'eve-alpha7-profile-sentinel') {
+            throw 'Earlier profile sentinel was removed or changed during the clean candidate lifecycle.'
+        }
     }
     Assert-CandidateBinding
     Set-CandidatePhaseStatus -PhaseName 'candidate_clean_removal' -Status 'passed'
@@ -747,5 +769,6 @@ try {
     }
 }
 Set-CandidatePhaseStatus -PhaseName 'overall' -Status 'passed'
-Write-Step 'PASS: candidate clean CPU install and uninstall, alpha.5 to candidate upgrade, and alpha.5 rollback completed.'
+$baselineSummary = (@(Get-UpgradeBaselines) | ForEach-Object { $_.Tag }) -join ', '
+Write-Step "PASS: candidate clean CPU install and uninstall, upgrade from [$baselineSummary], and rollback completed."
 Write-Step 'Silent installer UI was exercised; visual installer dialogs/popups were not inspected.'

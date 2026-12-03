@@ -1,9 +1,9 @@
 import { mount } from 'svelte';
 import type { ServerLogEntry, ServerStatePayload } from '$shared/types';
 import { DEFAULT_SETTINGS } from '$shared/types';
-import { serverStatusState } from '../server-status';
+import { serverStatusState } from '../../../src/renderer/app/server-status';
 import SettingsServerFixture from './SettingsServerFixture.svelte';
-import '../app.css';
+import '../../../src/renderer/app/app.css';
 
 type FixtureState =
   | 'managed-ready'

@@ -1,7 +1,7 @@
-import '../app.css';
+import '../../../src/renderer/app/app.css';
 import { mount } from 'svelte';
 import type { InsightsResponse, InsightsTrendPoint } from '$shared/types';
-import InsightsView from '../views/InsightsView.svelte';
+import InsightsView from '../../../src/renderer/app/views/InsightsView.svelte';
 
 const now = Date.now();
 const today = new Date(now);

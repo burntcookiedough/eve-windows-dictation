@@ -22,9 +22,9 @@ $allowed = @(
     'Write-Step', 'Assert-NoNvidiaDriver', 'Set-FunctionalHistoryPhase',
     'Assert-RetainedCandidateStaging', 'Download-VerifiedBaseline',
     'Initialize-PreseededSettings', 'Initialize-SyntheticSentinels',
-    'Invoke-Installer', 'Assert-Installed', 'Observe-RetainedHistoryLaunch',
-    'Invoke-HistoryDatabaseSeed', 'Uninstall-Current', 'Assert-CandidateBinding',
-    'Stop-OwnedHistoryProcess', 'Write-FunctionalHistoryEvidence',
+    'Invoke-Installer', 'Assert-Installed', 'Assert-SyntheticSentinelSet',
+    'Observe-RetainedHistoryLaunch', 'Invoke-HistoryDatabaseSeed', 'Uninstall-Current',
+    'Assert-CandidateBinding', 'Stop-OwnedHistoryProcess', 'Write-FunctionalHistoryEvidence',
     'Join-Path', 'New-Item', 'Out-Null', 'Test-Path', 'Split-Path', 'Get-Content', 'Set-Content', 'Copy-Item',
     'ConvertTo-Json'
 )
@@ -37,17 +37,19 @@ foreach ($command in $sequence[0].FindAll({ param($node) $node -is [System.Manag
 $script:RunRoot = $Root
 $script:ProfileRoot = Join-Path $Root 'profile'
 $script:CacheRoot = Join-Path $Root 'hf'
+$script:GpuPackRoot = Join-Path $Root 'gpu-packs'
 $script:InstallDir = Join-Path $Root 'install\Programs\Eve'
 $script:CurrentInstallDir = $script:InstallDir
 $script:CandidateArtifactDir = Join-Path $Root 'candidate'
 $script:BaselineArtifactDir = Join-Path $Root 'baseline'
 $script:RetainedArtifactDir = Join-Path $Root 'retained'
-$script:BaselineVersion = '0.8.2-alpha.5'
-$script:CandidateVersion = '0.9.0-beta.3'
+$script:BaselineVersion = ''
+$script:CandidateVersion = '0.9.0-beta.4'
 $Candidate = @{ CandidateVersion = $script:CandidateVersion }
 $script:ExpectedCommit = 'b557f7dd772923d35612bde5d32bf8d9103ef42d'
 $script:RepoRoot = $Root
 $script:Installed = ''
+$script:InstalledIsCandidate = $false
 $script:Events = @()
 $script:InstallDirs = @()
 $script:InstallerPaths = @()
@@ -57,8 +59,11 @@ $script:InitializerCalls = @()
 $script:Stopped = $false
 $script:FunctionalHistoryComplete = $false
 
+. (Join-Path $PSScriptRoot '../../../scripts/installer-candidate-artifacts.ps1')
+$baselines = @(Get-UpgradeBaselines)
+
 $evidenceDir = Join-Path $script:RunRoot 'evidence'
-New-Item -ItemType Directory -Path $evidenceDir, $script:ProfileRoot, $script:CacheRoot, $script:CandidateArtifactDir, $script:BaselineArtifactDir -Force | Out-Null
+New-Item -ItemType Directory -Path $evidenceDir, $script:CacheRoot, $script:GpuPackRoot, $script:CandidateArtifactDir, $script:BaselineArtifactDir -Force | Out-Null
 $evidencePath = Join-Path $evidenceDir 'functional-history-evidence.json'
 
 $script:FunctionalHistoryEvidence = [ordered]@{
@@ -66,6 +71,7 @@ $script:FunctionalHistoryEvidence = [ordered]@{
     harnessCommit    = $script:ExpectedCommit
     candidateCommit  = 'b557f7dd772923d35612bde5d32bf8d9103ef42d'
     candidateVersion = $script:CandidateVersion
+    baselines        = @($baselines | ForEach-Object { $_.Tag })
     startTimeUtc     = [DateTimeOffset]::UtcNow.ToString('o')
     currentPhase     = 'candidate_verification'
     phases           = [ordered]@{}
@@ -79,11 +85,7 @@ $script:FunctionalHistoryEvidence = [ordered]@{
     overallStatus    = 'started'
 }
 
-$userData = Join-Path $script:ProfileRoot 'Eve'
-$expectationsPath = Join-Path $script:RunRoot 'expectations.json'
-[ordered]@{ records = @() } | ConvertTo-Json | Set-Content -LiteralPath $expectationsPath -Encoding utf8
-
-foreach ($assignmentName in @('baselineInstaller', 'candidateInstaller')) {
+foreach ($assignmentName in @('candidateInstaller')) {
     $assignments = @($invokeFn[0].Body.EndBlock.Statements | Where-Object {
         $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
         $_.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
@@ -117,47 +119,71 @@ function Assert-RetainedCandidateStaging {
 }
 
 function Download-VerifiedBaseline {
-    param($Destination)
-    if ($Destination -cne (Join-Path $Root 'baseline')) { throw 'Baseline download must use the owned artifact directory.' }
-    $script:Events += 'download-baseline'
+    param($Baseline, $Destination)
+    $expectedDest = Join-Path (Join-Path $Root 'baseline') $Baseline.Id
+    if ($Destination -cne $expectedDest) { throw "Baseline download must use the owned per-baseline directory: $Destination" }
+    $script:Events += "download-baseline:$($Baseline.Id)"
 }
 
 function Initialize-PreseededSettings {
     param($UserDataDir)
     $script:InitializerCalls += @{ Kind = 'settings'; UserDataDir = $UserDataDir }
-    if ($Mode -eq 'settings-failure') { throw 'Synthetic settings initialization failure.' }
+    if ($Mode -eq 'settings-failure' -and $script:FunctionalHistoryEvidence.currentPhase -eq 'alpha5_qa_profile_setup') {
+        throw 'Synthetic settings initialization failure.'
+    }
     $script:Events += 'settings'
 }
 
 function Initialize-SyntheticSentinels {
-    param($UserDataDir, $CacheRoot)
-    $script:InitializerCalls += @{ Kind = 'sentinels'; UserDataDir = $UserDataDir; CacheRoot = $CacheRoot }
-    if ($Mode -eq 'sentinels-failure') { throw 'Synthetic sentinel initialization failure.' }
+    param($UserDataDir, $CacheRoot, $GpuPackRoot)
+    $script:InitializerCalls += @{ Kind = 'sentinels'; UserDataDir = $UserDataDir; CacheRoot = $CacheRoot; GpuPackRoot = $GpuPackRoot }
+    if ($Mode -eq 'sentinels-failure' -and $script:FunctionalHistoryEvidence.currentPhase -eq 'alpha5_qa_profile_setup') {
+        throw 'Synthetic sentinel initialization failure.'
+    }
+    New-Item -ItemType Directory -Path $UserDataDir, $CacheRoot, $GpuPackRoot -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $UserDataDir 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-profile-sentinel' -NoNewline
+    Set-Content -LiteralPath (Join-Path $CacheRoot 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-cache-sentinel' -NoNewline
+    Set-Content -LiteralPath (Join-Path $GpuPackRoot 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-gpu-pack-sentinel' -NoNewline
     $script:Events += 'sentinels'
 }
 
 function Invoke-Installer {
     param($Installer, $InstallDir)
-    $expectedBaseline = Join-Path $script:BaselineArtifactDir "Eve.Web.Setup.$script:BaselineVersion.exe"
     $expectedCandidate = Join-Path $script:CandidateArtifactDir "Eve.Web.Setup.$script:CandidateVersion.exe"
-    if ($Installer -ceq $expectedBaseline) { $script:Installed = $script:BaselineVersion }
-    elseif ($Installer -ceq $expectedCandidate) { $script:Installed = $script:CandidateVersion }
-    else { throw 'Installer path does not match a staged baseline or candidate artifact.' }
+    $matchedBaseline = @($baselines | Where-Object { $Installer -ceq (Join-Path (Join-Path $script:BaselineArtifactDir $_.Id) "Eve.Web.Setup.$($_.Version).exe") })
+    if ($Installer -ceq $expectedCandidate) {
+        $script:Installed = $script:CandidateVersion
+        $script:InstalledIsCandidate = $true
+        $kind = "candidate:$script:CandidateVersion"
+        if ($Mode -eq 'gpu-pack-removed' -and $script:FunctionalHistoryEvidence.currentPhase -eq 'alpha5_candidate_upgrade') {
+            Remove-Item -LiteralPath (Join-Path $script:GpuPackRoot 'installer-lifecycle-sentinel.txt')
+        }
+    } elseif ($matchedBaseline.Count -eq 1) {
+        $script:Installed = $matchedBaseline[0].Version
+        $script:InstalledIsCandidate = $false
+        $kind = "baseline:$($matchedBaseline[0].Id):$($matchedBaseline[0].Version)"
+    } else {
+        throw "Installer path does not match a staged baseline or candidate artifact: $Installer"
+    }
     $script:InstallDirs += $InstallDir
     $script:InstallerPaths += $Installer
-    $script:Events += "install:$script:Installed"
+    $script:Events += "install:$kind"
 }
 
 function Assert-Installed {
-    param($Version)
+    param($Version, [switch]$VerifyCandidatePayload)
     if ($script:Installed -ne $Version) { throw "Synthetic installed version mismatch: expected $Version, got $script:Installed" }
+    if ($VerifyCandidatePayload -and -not $script:InstalledIsCandidate) { throw 'Candidate payload verification was requested for a baseline install.' }
+    if (-not $VerifyCandidatePayload -and $script:InstalledIsCandidate) { throw 'Candidate install skipped candidate payload verification.' }
 }
 
 function Observe-RetainedHistoryLaunch {
     param($Phase, $InstallDir, $UserDataDir, $ExpectationsPath)
-    $script:ObservationCalls += @{ Phase = $Phase; InstallDir = $InstallDir; UserDataDir = $UserDataDir; ExpectationsPath = $ExpectationsPath }
-    if ($Mode -eq $Phase) { throw "Synthetic failure during observation phase $Phase." }
-    $script:Events += "observe:$Phase"
+    $currentPhase = $script:FunctionalHistoryEvidence.currentPhase
+    $script:ObservationCalls += @{ Phase = $Phase; CurrentPhase = $currentPhase; InstallDir = $InstallDir; UserDataDir = $UserDataDir; ExpectationsPath = $ExpectationsPath; BaselineVersion = $script:BaselineVersion }
+    if ($Mode -eq $Phase -and $currentPhase.StartsWith('alpha5_')) { throw "Synthetic failure during observation phase $Phase." }
+    if ($Mode -eq $currentPhase) { throw "Synthetic failure during observation phase $currentPhase." }
+    $script:Events += "observe:$currentPhase"
     return @{ phase = $Phase; status = 'passed'; observations = @{ phase = $Phase }; closeRequested = $true }
 }
 
@@ -178,8 +204,10 @@ function Invoke-HistoryDatabaseSeed {
 
 function Uninstall-Current {
     param($Version)
-    $script:Events += "uninstall:$Version"
+    $kind = if ($script:InstalledIsCandidate) { "candidate:$Version" } else { "baseline:$Version" }
+    $script:Events += "uninstall:$kind"
     $script:Installed = ''
+    $script:InstalledIsCandidate = $false
 }
 
 function Assert-CandidateBinding {
@@ -206,11 +234,18 @@ $evidence = if (Test-Path -LiteralPath $evidencePath) {
 } else { $null }
 
 $expectedEvents = @(
-    'staging', 'download-baseline', 'settings', 'sentinels',
-    'install:0.8.2-alpha.5', 'observe:baseline-initialize', 'seed', 'observe:baseline-read',
-    'staging', 'install:0.9.0-beta.3', 'observe:candidate-upgrade-read-mutate',
-    'observe:candidate-relaunch-verify', 'uninstall:0.9.0-beta.3',
-    'install:0.8.2-alpha.5', 'observe:baseline-rollback-read', 'uninstall:0.8.2-alpha.5', 'staging'
+    'staging', 'download-baseline:alpha5', 'download-baseline:beta3',
+    'settings', 'sentinels',
+    'install:baseline:alpha5:0.8.2-alpha.5', 'observe:alpha5_baseline_initialize', 'seed', 'observe:alpha5_baseline_read',
+    'staging', 'install:candidate:0.9.0-beta.4', 'observe:alpha5_candidate_upgrade_read_mutate',
+    'observe:alpha5_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.4',
+    'install:baseline:alpha5:0.8.2-alpha.5', 'observe:alpha5_baseline_rollback_read', 'uninstall:baseline:0.8.2-alpha.5',
+    'settings', 'sentinels',
+    'install:baseline:beta3:0.9.0-beta.3', 'observe:beta3_baseline_initialize', 'seed', 'observe:beta3_baseline_read',
+    'staging', 'install:candidate:0.9.0-beta.4', 'observe:beta3_candidate_upgrade_read_mutate',
+    'observe:beta3_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.4',
+    'install:baseline:beta3:0.9.0-beta.3', 'observe:beta3_baseline_rollback_read', 'uninstall:baseline:0.9.0-beta.3',
+    'staging'
 )
 foreach ($call in $script:StagingCalls) {
     if ($call.RetainedDir -cne (Join-Path $Root 'retained') -or
@@ -219,36 +254,40 @@ foreach ($call in $script:StagingCalls) {
     }
 }
 foreach ($call in $script:ObservationCalls) {
-    if ($call.InstallDir -cne (Join-Path $Root 'install\Programs\Eve') -or
-        $call.UserDataDir -cne (Join-Path $Root 'profile\Eve') -or
-        $call.ExpectationsPath -cne (Join-Path $Root 'expectations.json')) {
-        throw 'Observation must use the owned install, profile and expectations paths.'
+    $id = ($call.CurrentPhase -split '_')[0]
+    if ($call.InstallDir -cne (Join-Path $Root "install-$id\Programs\Eve") -or
+        $call.UserDataDir -cne (Join-Path $Root "profile-$id\Eve") -or
+        $call.ExpectationsPath -cne (Join-Path $Root "expectations-$id.json")) {
+        throw "Observation must use the owned per-baseline install, profile and expectations paths for $id."
     }
 }
 foreach ($call in $script:InitializerCalls) {
-    if ($call.UserDataDir -cne (Join-Path $Root 'profile\Eve') -or
-        ($call.Kind -eq 'sentinels' -and $call.CacheRoot -cne (Join-Path $Root 'hf'))) {
-        throw 'Initialization must use the owned profile and cache directories.'
+    if ($call.UserDataDir -notin @((Join-Path $Root 'profile-alpha5\Eve'), (Join-Path $Root 'profile-beta3\Eve')) -or
+        ($call.Kind -eq 'sentinels' -and ($call.CacheRoot -cne (Join-Path $Root 'hf') -or $call.GpuPackRoot -cne (Join-Path $Root 'gpu-packs')))) {
+        throw 'Initialization must use the owned profile, cache, and GPU-pack directories.'
     }
 }
 if ($Mode -eq 'success') {
     if ($failure) { throw "Expected success but got failure: $failure" }
     if (-not $script:Stopped) { throw 'Cleanup was not called in finally block.' }
-    if ($script:InstallDirs.Count -ne 3 -or @($script:InstallDirs | Where-Object { $_ -cne $script:InstallDir }).Count) {
-        throw 'Every installation must target the owned install directory.'
+    if ($script:InstallDirs.Count -ne 6) {
+        throw "Expected 6 installations across two baselines, got $($script:InstallDirs.Count)."
     }
     $expectedCandidate = Join-Path $script:CandidateArtifactDir "Eve.Web.Setup.$script:CandidateVersion.exe"
-    if ($script:InstallerPaths[1] -cne $expectedCandidate) {
-        throw 'The candidate installation must use the staged candidate artifact.'
+    if ($script:InstallerPaths[1] -cne $expectedCandidate -or $script:InstallerPaths[4] -cne $expectedCandidate) {
+        throw 'Every candidate installation must use the staged candidate artifact.'
     }
     if (($script:Events -join '|') -cne ($expectedEvents -join '|')) {
-        throw 'Required retained History lifecycle order was not established.'
+        throw "Required retained History lifecycle order was not established. Got: $($script:Events -join '|')"
     }
     if ($null -eq $evidence) { throw 'Evidence file was not created.' }
-    foreach ($phaseName in @('baseline_initialize', 'database_seed', 'baseline_read',
-        'candidate_upgrade_read_mutate', 'candidate_relaunch_verify', 'baseline_rollback_read')) {
-        if (-not $evidence.phases[$phaseName].Contains('observations')) {
-            throw "Production evidence lost observations for $phaseName."
+    foreach ($b in $baselines) {
+        foreach ($phaseName in @('baseline_initialize', 'database_seed', 'baseline_read',
+            'candidate_upgrade_read_mutate', 'candidate_relaunch_verify', 'baseline_rollback_read')) {
+            $fullName = "$($b.Id)_$phaseName"
+            if (-not $evidence.phases[$fullName].Contains('observations')) {
+                throw "Production evidence lost observations for $fullName."
+            }
         }
     }
     if ($evidence.overallStatus -ne 'passed') { throw "Expected overallStatus 'passed', got '$($evidence.overallStatus)'" }
@@ -268,25 +307,36 @@ if ($Mode -eq 'success') {
         $expectedFailure = 'Synthetic candidate verification failure.'
         $expectedPrefix = @()
     } elseif ($Mode -in @('settings-failure', 'sentinels-failure')) {
-        $expectedPhase = 'qa_profile_setup'
+        $expectedPhase = 'alpha5_qa_profile_setup'
         $expectedFailure = if ($Mode -eq 'settings-failure') { 'Synthetic settings initialization failure.' } else { 'Synthetic sentinel initialization failure.' }
-        $expectedPrefix = if ($Mode -eq 'settings-failure') { $expectedEvents[0..1] } else { $expectedEvents[0..2] }
+        $expectedPrefix = if ($Mode -eq 'settings-failure') { $expectedEvents[0..2] } else { $expectedEvents[0..3] }
         if ($evidence.phases['baseline_download'].status -cne 'passed') { throw 'Setup failure changed the download outcome.' }
     } elseif ($Mode -eq 'cleanup-failure') {
         $expectedPhase = 'candidate_final_binding'
         $expectedFailure = 'Generic error: cleanup failed.'
         $expectedPrefix = $expectedEvents
-    } else {
-        $expectedPhase = $Mode.Replace('-', '_')
+    } elseif ($Mode -eq 'gpu-pack-removed') {
+        $expectedPhase = 'alpha5_candidate_upgrade'
+        $expectedFailure = 'Synthetic GPU pack sentinel was removed or changed.'
+        $stopIndex = [array]::IndexOf($expectedEvents, 'observe:alpha5_candidate_upgrade_read_mutate')
+        $expectedPrefix = $expectedEvents[0..($stopIndex - 1)]
+    } elseif ($Mode -like 'beta3_*') {
+        $expectedPhase = $Mode
         $expectedFailure = "Synthetic failure during observation phase $Mode."
         $stopIndex = [array]::IndexOf($expectedEvents, "observe:$Mode")
+        if ($stopIndex -lt 1) { throw 'Unknown requested beta3 observation failure phase.' }
+        $expectedPrefix = $expectedEvents[0..($stopIndex - 1)]
+    } else {
+        $expectedPhase = "alpha5_$($Mode.Replace('-', '_'))"
+        $expectedFailure = "Synthetic failure during observation phase $Mode."
+        $stopIndex = [array]::IndexOf($expectedEvents, "observe:$expectedPhase")
         if ($stopIndex -lt 1) { throw 'Unknown requested observation failure phase.' }
         $expectedPrefix = $expectedEvents[0..($stopIndex - 1)]
     }
     if ($failure -cne $expectedFailure -or $evidence.currentPhase -cne $expectedPhase -or
         ($Mode -ne 'cleanup-failure' -and $evidence.phases[$expectedPhase].status -cne 'failed') -or
         ($script:Events -join '|') -cne ($expectedPrefix -join '|')) {
-        throw 'Sequence did not reach the requested failure phase with its required preceding lifecycle events.'
+        throw "Sequence did not reach the requested failure phase with its required preceding lifecycle events. failure=$failure phase=$($evidence.currentPhase)"
     }
 }
 

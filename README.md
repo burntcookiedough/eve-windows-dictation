@@ -11,14 +11,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3"><img src="https://img.shields.io/badge/v0.9.0-beta.3-orange?style=flat-square&amp;label=v0.9.0%20pre-release" alt="v0.9.0-beta.3 pre-release"></a>
+  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4"><img src="https://img.shields.io/badge/v0.9.0-beta.4-orange?style=flat-square&amp;label=v0.9.0%20pre-release" alt="v0.9.0-beta.4 pre-release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-111111?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/engine-Faster--Whisper-111111?style=flat-square" alt="Faster-Whisper">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3"><strong>Download</strong></a> ·
+  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4"><strong>Download</strong></a> ·
   <a href="https://burntcookiedough.github.io/eve-windows-dictation/">Website</a> ·
   <a href="#a-quick-tour">Tour</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -35,9 +35,9 @@
 <br>
 
 > [!NOTE]
-> The current published pre-release is **v0.9.0-beta.3**. Read its
-> [release notes](docs/releases/eve-v0.9.0-beta.3-release-notes.md) before installing.
-> The previous pre-release was [v0.9.0-beta.2](docs/releases/eve-v0.9.0-beta.2-release-notes.md).
+> The current published pre-release is **v0.9.0-beta.4**. Read its
+> [release notes](docs/releases/eve-v0.9.0-beta.4-release-notes.md) before installing.
+> The previous pre-release was [v0.9.0-beta.3](docs/releases/eve-v0.9.0-beta.3-release-notes.md).
 
 ## Why Eve
 
@@ -109,14 +109,28 @@ into a small timer pill while you talk, and disappears when the text is pasted.
 
 ## Install
 
-1. Download [`Eve.Web.Setup.0.9.0-beta.3.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.3/Eve.Web.Setup.0.9.0-beta.3.exe) from the
-   [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3).
+1. Download [`Eve.Web.Setup.0.9.0-beta.4.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe) from the
+   [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4).
 2. Run it. This is a small `nsis-web` installer that downloads the app during setup, so you need
    an internet connection. It is **unsigned**, so Windows SmartScreen may ask you to confirm.
 3. Open Eve. On first launch it downloads the speech model from Hugging Face. When it is ready,
    hold <kbd>Ctrl</kbd>+<kbd>Win</kbd> and speak.
 
 Checksums (`SHA256SUMS.txt`) are published with each release.
+
+### Speech model downloads
+
+Built-in models download anonymously over HTTPS from public Hugging Face repositories (`Systran/faster-whisper-small`, `tiny`, `medium`, `large-v3`, and `mobiuslabsgmbh/faster-whisper-large-v3-turbo`) into the shared Hugging Face cache (`%USERPROFILE%\.cache\huggingface\hub`, or `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, or `%HF_HOME%\hub` when set). Eve fetches only model weight, config, tokenizer, and vocabulary files, checks free disk space before downloading, and checks that required files exist with no zero-byte or temporary/incomplete files. Eve does not pin Hugging Face revisions or check speech models against a hardcoded SHA-256 allowlist (unlike the optional GPU pack, which is pinned by exact size and SHA-256 hash).
+
+## Uninstall
+
+Uninstalling Eve from Windows **Installed apps** removes the app files (normally `%LOCALAPPDATA%\Programs\Eve`), Start Menu shortcut, and uninstall entry. It keeps your data and downloads so upgrades and reinstalls do not wipe them:
+
+- **Eve-owned data:** `%APPDATA%\Eve` (settings, History, Insights, and Electron session/cache files) and `%LOCALAPPDATA%\Eve\gpu-packs` (optional GPU pack). Eve does not write log files to disk.
+- **Shared Hugging Face cache (not Eve-only):** `%USERPROFILE%\.cache\huggingface\hub` (or your `HF_HUB_CACHE` / `HUGGINGFACE_HUB_CACHE` / `%HF_HOME%\hub` override), which other Hugging Face tools may share.
+- **Optional login item:** if you enabled **Open at login** under **Settings → App**, turn it off before uninstalling (or remove Eve in Windows Startup Apps).
+
+To remove Eve and its data manually: quit Eve, uninstall it, delete `%APPDATA%\Eve` and `%LOCALAPPDATA%\Eve\gpu-packs`, and—if no other tool on your PC uses those models—delete only the `models--Systran--faster-whisper-*` and `models--mobiuslabsgmbh--faster-whisper-large-v3-turbo` folders inside the Hugging Face cache instead of deleting the whole cache. Any separate legacy Murmur profile (`%APPDATA%\murmur`) is untouched.
 
 ## Privacy
 
