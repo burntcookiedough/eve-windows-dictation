@@ -27,7 +27,7 @@ import { getAudioFrameLevel } from '../shared/audio-level.js';
 import {
   formatReadinessMessage,
   getReadinessMessage,
-  resolveServerReadinessErrorCode,
+  selectReadinessFailure,
 } from '../shared/readiness-messages.js';
 import type {
   RecordingStatePayload,
@@ -220,9 +220,9 @@ async function startRecording(
       serverStatus: serverState?.status,
       managed: serverState?.managed,
     });
-    const isError = serverState?.status === 'error';
-    const code = isError ? resolveServerReadinessErrorCode(serverState) : 'connecting';
-    const message = formatReadinessMessage(getReadinessMessage(code));
+    const failure = selectReadinessFailure(serverState);
+    const code = failure ? failure.code : 'connecting';
+    const message = failure ? failure.formatted : formatReadinessMessage(getReadinessMessage('connecting'));
     showTransientOverlayError(code, message, sessionMode);
     return;
   }
@@ -233,26 +233,25 @@ async function startRecording(
   ) {
     const engineStatus = serverState?.engineStatus;
     const modelDownload = serverState?.modelDownload;
-    const isError =
-      serverState?.status === 'error' ||
-      engineStatus?.status === 'error' ||
-      modelDownload?.status === 'error';
+    const failure = selectReadinessFailure(serverState);
     const isDownloading =
       modelDownload?.phase === 'downloading' ||
       modelDownload?.status === 'downloading';
-    const code = isError
-      ? resolveServerReadinessErrorCode(serverState)
+    const code = failure
+      ? failure.code
       : isDownloading
         ? 'downloading'
         : modelDownload?.phase === 'checking'
           ? 'checking'
           : 'engine_not_ready';
-    const message = formatReadinessMessage(
-      getReadinessMessage(code, {
-        percent: isDownloading ? modelDownload?.progress_percent : undefined,
-        model: modelDownload?.model,
-      }),
-    );
+    const message = failure
+      ? failure.formatted
+      : formatReadinessMessage(
+          getReadinessMessage(code, {
+            percent: isDownloading ? modelDownload?.progress_percent : undefined,
+            model: modelDownload?.model,
+          }),
+        );
     log.warn('Cannot start recording: speech model is not ready', {
       engine: engineStatus?.current,
       engineStatus: engineStatus?.status ?? 'unknown',

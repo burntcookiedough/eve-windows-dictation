@@ -3,7 +3,7 @@
   import {
     formatReadinessMessage,
     getReadinessMessage,
-    resolveServerReadinessErrorCode,
+    selectReadinessFailure,
   } from '$shared/readiness-messages';
   import { retryManagedServer, serverStatusState } from '../server-status';
 
@@ -27,8 +27,9 @@
   let message = $derived.by(() => {
     const model = modelDownload?.model;
     if (snapshot.phase === 'error') {
-      return formatReadinessMessage(
-        getReadinessMessage(resolveServerReadinessErrorCode(snapshot.state), { model }),
+      return (
+        selectReadinessFailure(snapshot.state)?.formatted ??
+        formatReadinessMessage(getReadinessMessage('engine_failed', { model }))
       );
     }
     if (snapshot.phase === 'unavailable' || snapshot.phase === 'missing' || snapshot.phase === 'partial') {

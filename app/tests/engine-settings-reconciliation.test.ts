@@ -43,9 +43,11 @@ beforeAll(async () => {
   if (!effect || functions.length < 5) throw new Error('Production confirmation flow not found');
   const helper = new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url).href;
   const readinessHelper = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
+  const serverStatusHelper = new URL('../src/renderer/app/server-status.ts', import.meta.url).href;
   const input = `
     import {enginePreparationPhase,engineSettingsPatchMatches,clearAppliedEngineSettings,shouldRefreshCommittedSettings} from '${helper}';
-    import {formatReadinessMessage,getReadinessMessage,resolveReadinessErrorCode} from '${readinessHelper}';
+    import {formatReadinessMessage,getReadinessMessage,selectReadinessFailure} from '${readinessHelper}';
+    import {getServerStatusPhase} from '${serverStatusHelper}';
     export function createProbe(ipc, initial = {}) {
       const window = {murmurMain: ipc};
       let controls;
@@ -59,9 +61,20 @@ beforeAll(async () => {
         let serverSettingsLoading = $state(false), serverConnected = $state(true);
         let serverSettingsRead = null;
         let engineStatus = $state({current:'whisper',status:'ready'});
-        const sharedServerState = null;
+        let sharedServerState = $state(initial.serverState ?? null);
         const sharedEngineStatus = $derived(engineStatus);
         const preparationFailed = $derived(enginePreparationPhase(sharedEngineStatus) === 'failed');
+        const engineFailure = $derived(selectReadinessFailure({
+          status: sharedServerState?.status,
+          error: sharedServerState?.error,
+          engineStatus: sharedEngineStatus,
+          modelDownload: sharedServerState?.modelDownload,
+        }));
+        const engineFailureMessage = $derived(
+          engineFailure?.formatted ??
+          (engineApplyError ||
+            (preparationFailed ? formatReadinessMessage(getReadinessMessage('preparation_failed')) : ''))
+        );
         ${functions.map(node => node.getText(source)).join('\n')}
         ${effect.getText(source)}
         controls = {
@@ -69,10 +82,11 @@ beforeAll(async () => {
           apply: applyEngineSettings, revert: revertEngineSettings,
           confirm: confirmEnginePreparationStatus,
           status: value => {engineStatus = value;},
+          serverState: value => {sharedServerState = value;},
           stage: patch => {pendingEngine = {...pendingEngine,...patch};},
           snapshot: () => JSON.parse(JSON.stringify({pendingEngine,enginePreparationPatch,serverSettings,
             enginePreparationRequested,enginePreparationActive,enginePreparationObserved,
-            engineApplyError,engineStatus,refreshingCommittedSettings})),
+            engineApplyError,engineFailureMessage,engineStatus,refreshingCommittedSettings})),
         };
       });
       return {...controls,dispose};
@@ -293,5 +307,50 @@ test('Revert during an ordinary read refreshes current settings after that read 
     expect(reads).toBe(2);
     expect(probe.snapshot().pendingEngine).toEqual({});
     expect(probe.snapshot().serverSettings?.whisper_model?.value).toBe('current-after-revert');
+  } finally { probe.dispose(); }
+});
+
+test('new 401 engine_status error_code overrides an older disk-space download snapshot and live process exit overrides engineApplyError', async () => {
+  const staleDiskSpaceSnapshot = {
+    status: 'running',
+    managed: true,
+    modelDownload: {
+      model: 'large-v3',
+      size_gb: 2.9,
+      status: 'error',
+      detail: 'Not enough free space to prepare the selected model (needs about 3.1 GB free; 1.0 GB available).',
+    },
+  };
+  const authFailedEngine = {
+    current: 'whisper',
+    status: 'error',
+    error_code: 'authentication_failed',
+    message: 'Hugging Face authentication failed while preparing this model.',
+    pending: {
+      engine: 'whisper',
+      model: 'custom/private',
+      status: 'error',
+      error_code: 'authentication_failed',
+      message: 'Hugging Face authentication failed while preparing this model.',
+    },
+  };
+  const probe = createProbe(
+    { getServerSettings: async () => ({ settings: { whisper_model: { value: 'large-v3-turbo' } }, engine_status: authFailedEngine }) },
+    { observed: true, serverState: staleDiskSpaceSnapshot },
+  );
+  try {
+    await probe.confirm();
+    expect((probe.snapshot() as ProbeState & { engineFailureMessage: string }).engineApplyError).toBe(
+      'Model access denied. Check your model access or choose another model in Settings.',
+    );
+    (probe as Probe & { serverState(v: object): void }).serverState({
+      ...staleDiskSpaceSnapshot,
+      status: 'error',
+      error: 'Server process exited unexpectedly',
+    });
+    await settle();
+    expect((probe.snapshot() as ProbeState & { engineFailureMessage: string }).engineFailureMessage).toBe(
+      'Speech setup stopped. Try again in Settings, or restart Eve.',
+    );
   } finally { probe.dispose(); }
 });

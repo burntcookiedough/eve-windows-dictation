@@ -1,5 +1,5 @@
 import { GPU_FALLBACK_WARNING_PREFIX } from './constants.js';
-import type { DiagnosticWarning, ServerStatePayload } from './types.js';
+import type { DiagnosticWarning, EngineStatus, ModelDownloadState, ServerStatePayload } from './types.js';
 
 export interface ReadinessMessage {
   title: string;
@@ -15,7 +15,20 @@ export interface FormattedDiagnosticWarning {
 export interface ReadinessMessageOptions {
   percent?: number | null;
   model?: string | null;
-  fallbackTitle?: string;
+}
+
+export interface ReadinessFailureSnapshot {
+  status?: ServerStatePayload['status'] | null;
+  error?: string | null;
+  engineStatus?: EngineStatus | null;
+  modelDownload?: ModelDownloadState | null;
+  model?: string | null;
+}
+
+export interface ReadinessFailureSelection {
+  code: string;
+  message: ReadinessMessage;
+  formatted: string;
 }
 
 export interface ReadinessErrorInput {
@@ -250,12 +263,7 @@ export function getReadinessMessage(
   code: string,
   options: ReadinessMessageOptions = {},
 ): ReadinessMessage {
-  const found = findReadinessMessage(code, options);
-  if (found) return found;
-  if (options.fallbackTitle) {
-    return { title: options.fallbackTitle, nextStep: '' };
-  }
-  return DEFAULT_ERROR_MESSAGE;
+  return findReadinessMessage(code, options) ?? DEFAULT_ERROR_MESSAGE;
 }
 
 export function formatReadinessMessage(message: ReadinessMessage): string {
@@ -352,6 +360,58 @@ export function resolveServerReadinessErrorCode(
     downloadDetail: state?.modelDownload?.detail,
     serverError: state?.error,
   });
+}
+
+function selectFailureCode(snapshot: ReadinessFailureSnapshot): string | null {
+  const hasProcessError = typeof snapshot.error === 'string' && snapshot.error.trim().length > 0;
+  if (snapshot.status === 'error' || hasProcessError) {
+    return resolveReadinessErrorCode({ serverError: snapshot.error });
+  }
+  if (snapshot.engineStatus?.status === 'error') {
+    const engineCode = resolveReadinessErrorCode({
+      errorCode: snapshot.engineStatus.error_code,
+      engineMessage: snapshot.engineStatus.message,
+    });
+    if (!GENERIC_ERROR_CODES.has(engineCode)) {
+      return engineCode;
+    }
+    if (snapshot.modelDownload?.status === 'error') {
+      const downloadCode = resolveReadinessErrorCode({
+        downloadDetail: snapshot.modelDownload.detail,
+      });
+      if (!GENERIC_ERROR_CODES.has(downloadCode)) {
+        return downloadCode;
+      }
+    }
+    return engineCode;
+  }
+  if (snapshot.modelDownload?.status === 'error') {
+    return resolveReadinessErrorCode({
+      downloadDetail: snapshot.modelDownload.detail,
+    });
+  }
+  return null;
+}
+
+/**
+ * Select the single active readiness failure by strict source priority:
+ * speech-process error > current engine error > failed model download.
+ * Terminal `pending` objects (`pending.status === 'error'`) are ignored so stale
+ * switch details do not override a recovered or higher-priority failure.
+ */
+export function selectReadinessFailure(
+  snapshot: ReadinessFailureSnapshot | null | undefined,
+): ReadinessFailureSelection | null {
+  if (!snapshot) return null;
+  const code = selectFailureCode(snapshot);
+  if (!code) return null;
+  const model = snapshot.model ?? snapshot.modelDownload?.model;
+  const message = getReadinessMessage(code, { model });
+  return {
+    code,
+    message,
+    formatted: formatReadinessMessage(message),
+  };
 }
 
 /**

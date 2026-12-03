@@ -1,5 +1,5 @@
 import type { ModelDownloadState } from './types.js';
-import { formatReadinessMessage, getReadinessMessage } from './readiness-messages.js';
+import { getReadinessMessage } from './readiness-messages.js';
 
 export interface ModelProgressView {
   phase: 'checking' | 'downloading' | 'loading';
@@ -125,26 +125,4 @@ export function getModelProgressView(
     metrics: metricParts.join(' • '),
     progressPercent,
   };
-}
-
-export function getModelProgressShortSummary(
-  state?: ModelDownloadState
-): string | null {
-  const view = getModelProgressView(state);
-  if (!view) return null;
-  if (view.phase !== 'downloading') {
-    return formatReadinessMessage(getReadinessMessage(view.phase, { model: state?.model }));
-  }
-
-  const base = formatReadinessMessage(
-    getReadinessMessage('downloading', { model: state?.model, percent: view.progressPercent }),
-  );
-  if (
-    state?.eta_seconds !== undefined &&
-    Number.isFinite(state.eta_seconds) &&
-    state.eta_seconds >= 0
-  ) {
-    return `${base} About ${formatProgressDuration(state.eta_seconds)} remaining.`;
-  }
-  return base;
 }

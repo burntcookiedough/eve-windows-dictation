@@ -4,7 +4,7 @@ import { shouldShowModelProgress } from '$shared/model-progress';
 import {
   formatReadinessMessage,
   getReadinessMessage,
-  resolveServerReadinessErrorCode,
+  selectReadinessFailure,
 } from '$shared/readiness-messages';
 import type { DiagnosticWarning, ServerStatePayload } from '$shared/types';
 
@@ -64,8 +64,9 @@ export function getServerStatusAnnouncement(phase: ServerStatusPhase, state: Ser
     );
   }
   if (phase === 'error') {
-    return formatReadinessMessage(
-      getReadinessMessage(resolveServerReadinessErrorCode(state), { model }),
+    return (
+      selectReadinessFailure(state)?.formatted ??
+      formatReadinessMessage(getReadinessMessage('engine_failed', { model }))
     );
   }
   if (phase === 'downloading') {

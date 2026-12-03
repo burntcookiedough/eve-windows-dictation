@@ -12,7 +12,7 @@ import { IPC_CHANNELS } from '../src/shared/constants.js';
 import {
   formatReadinessMessage,
   getReadinessMessage,
-  resolveServerReadinessErrorCode,
+  selectReadinessFailure,
 } from '../src/shared/readiness-messages.js';
 
 const userDataDir = mkdtempSync(join(tmpdir(), 'eve-server-manager-cuda-fallback-'));
@@ -668,7 +668,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         IPC_CHANNELS,
         formatReadinessMessage,
         getReadinessMessage,
-        resolveServerReadinessErrorCode,
+        selectReadinessFailure,
         showTransientOverlayError: (code: string, message: string, mode: string) => {
           overlayErrors.push({ code, message, mode });
         },

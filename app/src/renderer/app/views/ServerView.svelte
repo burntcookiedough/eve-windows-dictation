@@ -5,10 +5,7 @@
   import { shouldShowModelProgress } from '$shared/model-progress';
   import {
     formatDiagnosticWarning,
-    formatReadinessMessage,
-    getReadinessMessage,
-    resolveReadinessErrorCode,
-    resolveServerReadinessErrorCode,
+    selectReadinessFailure,
   } from '$shared/readiness-messages';
   import { serverStatusState } from '../server-status';
   import {
@@ -76,21 +73,13 @@
   );
   let modelDownload = $derived(serverState.modelDownload);
   let showModelProgress = $derived(shouldShowModelProgress(modelDownload));
-  let modelDownloadError = $derived(modelDownload?.status === 'error');
-  let serverErrorMessage = $derived(
-    serverState.error
-      ? formatReadinessMessage(getReadinessMessage(resolveReadinessErrorCode({ serverError: serverState.error })))
-      : ''
-  );
-  let engineFailure = $derived(
-    serverState.engineStatus?.status === 'error'
-      ? getReadinessMessage(resolveServerReadinessErrorCode(serverState))
-      : null
-  );
-  let downloadFailure = $derived(
-    modelDownloadError && !engineFailure
-      ? getReadinessMessage(resolveServerReadinessErrorCode(serverState))
-      : null
+  let failure = $derived(selectReadinessFailure(serverState));
+  let showFailedModelName = $derived(
+    !!failure &&
+      serverState.status !== 'error' &&
+      serverState.engineStatus?.status !== 'error' &&
+      modelDownload?.status === 'error' &&
+      !!modelDownload?.model
   );
   let logBodySize = $derived(getServerLogBodySize(logsLoadState, logs.length));
   let logCountLabel = $derived(getServerLogCountLabel(logsLoadState, logs.length));
@@ -377,38 +366,25 @@
         </div>
       </div>
 
-      {#if serverErrorMessage}
+      {#if failure}
         <div class="mt-4 rounded-lg border border-red-900/60 bg-red-950/30 p-3">
-          <p class="text-sm text-red-300 [overflow-wrap:anywhere]">{serverErrorMessage}</p>
-        </div>
-      {/if}
-
-      {#if engineFailure}
-        <div class="mt-4 rounded-lg border border-red-900/60 bg-red-950/30 p-3">
-          <p class="text-sm text-red-300">{engineFailure.title}</p>
-          <p class="mt-1 text-xs leading-5 text-red-300/80 [overflow-wrap:anywhere]">
-            {engineFailure.nextStep}
+          <p class="text-sm text-red-300">
+            {failure.message.title}
+            {#if showFailedModelName}
+              <span class="text-red-300/80 [overflow-wrap:anywhere]">({modelDownload?.model})</span>
+            {/if}
           </p>
+          {#if failure.message.nextStep}
+            <p class="mt-1 text-xs leading-5 text-red-300/80 [overflow-wrap:anywhere]">
+              {failure.message.nextStep}
+            </p>
+          {/if}
         </div>
       {/if}
 
       {#if modelDownload && showModelProgress}
         <div class="mx-auto mt-4 max-w-2xl">
           <ModelProgressCard state={modelDownload} announce={false} />
-        </div>
-      {/if}
-
-      {#if downloadFailure}
-        <div class="mt-4 rounded-lg border border-red-900/60 bg-red-950/30 p-3">
-          <p class="text-sm text-red-300">
-            {downloadFailure.title}
-            {#if modelDownload?.model}
-              <span class="text-red-300/80 [overflow-wrap:anywhere]">({modelDownload.model})</span>
-            {/if}
-          </p>
-          <p class="mt-1 text-xs leading-5 text-red-300/80 [overflow-wrap:anywhere]">
-            {downloadFailure.nextStep}
-          </p>
         </div>
       {/if}
 

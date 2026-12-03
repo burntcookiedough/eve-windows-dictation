@@ -12,7 +12,7 @@
   import SpeechModelSelectionSheet from '../components/SpeechModelSelectionSheet.svelte';
   import ServerView from './ServerView.svelte';
   import { hasPendingCompatibilityChanges, presetMatchesReadyEngine, presetPatch, speechModelPresetsFromCatalog, stagedPresetFromPending, type SpeechModelPreset } from '../speech-model-presets';
-  import { selectGpuFallbackWarning, serverStatusState } from '../server-status';
+  import { getServerStatusPhase, selectGpuFallbackWarning, serverStatusState } from '../server-status';
   import {
     recoverInterruptedManagedPreparation,
     serverSettingsStateKey,
@@ -35,7 +35,7 @@
     formatReadinessMessage,
     getReadinessMessage,
     resolveReadinessErrorCode,
-    resolveServerReadinessErrorCode,
+    selectReadinessFailure,
   } from '$shared/readiness-messages';
 
   const TEXT_OPTIONS = [
@@ -178,21 +178,19 @@
     (!enginePreparationActive && stagedPreset !== null && sharedServerState?.modelDownload?.model === stagedPreset.model && sharedServerState.modelDownload.status === 'error')
   );
   let engineRevertDisabled = $derived(shouldDisableEngineRevert(enginePreparationActive || refreshingCommittedSettings));
-  let engineFailureMessage = $derived.by(() => {
-    if (engineApplyError) return engineApplyError;
-    const hasError =
-      sharedEngineStatus?.status === 'error' ||
-      sharedServerState?.status === 'error' ||
-      sharedServerState?.modelDownload?.status === 'error' ||
-      preparationFailed;
-    if (!hasError) return '';
-    const code = resolveServerReadinessErrorCode({
+  let engineFailure = $derived(
+    selectReadinessFailure({
+      status: sharedServerState?.status,
       error: sharedServerState?.error,
       engineStatus: sharedEngineStatus ?? undefined,
       modelDownload: sharedServerState?.modelDownload,
-    });
-    return formatReadinessMessage(getReadinessMessage(code));
-  });
+    }),
+  );
+  let engineFailureMessage = $derived(
+    engineFailure?.formatted ??
+      (engineApplyError ||
+        (preparationFailed ? formatReadinessMessage(getReadinessMessage('preparation_failed')) : '')),
+  );
   let enginePendingMessage = $derived.by(() => {
     const download = sharedServerState?.modelDownload;
     const isDownloading = download?.phase === 'downloading' || download?.status === 'downloading';
@@ -222,7 +220,7 @@
     if (isChecking) {
       return formatReadinessMessage(getReadinessMessage('checking', { model: download?.model }));
     }
-    if (enginePreparationActive || engineApplying || sharedEngineStatus?.status === 'loading' || !!sharedEngineStatus?.pending) {
+    if (enginePreparationActive || engineApplying || sharedEngineStatus?.status === 'loading' || (!!sharedEngineStatus?.pending && sharedEngineStatus.pending.status !== 'error')) {
       return formatReadinessMessage(getReadinessMessage('loading'));
     }
     return '';
@@ -244,23 +242,30 @@
   let canRestartServer = $derived(
     !serverRestarting && sharedServerState?.managed === true && sharedServerState.status === 'running'
   );
-  let serverStatusLabel = $derived(
-    sharedServerState?.status === 'running'
-      ? sharedEngineStatus?.status === 'ready' && !sharedEngineStatus.pending
-        ? 'running · model ready'
-        : sharedEngineStatus?.status === 'loading' || sharedEngineStatus?.pending
-          ? 'running · preparing model'
-          : sharedEngineStatus?.status === 'error'
-            ? 'running · needs attention'
-            : 'running'
-      : sharedServerState?.status === 'starting'
-        ? 'starting'
-        : sharedServerState?.status === 'stopping'
-          ? 'stopping'
-          : sharedServerState?.status === 'error'
-            ? 'needs attention'
-            : 'not connected'
-  );
+  let serverStatusLabel = $derived.by(() => {
+    const phase = getServerStatusPhase(sharedServerState);
+    if (sharedServerState?.status === 'running') {
+      if (phase === 'error' || sharedEngineStatus?.status === 'error') {
+        return 'running · needs attention';
+      }
+      if (
+        phase === 'checking' ||
+        phase === 'downloading' ||
+        phase === 'loading' ||
+        (!!sharedEngineStatus?.pending && sharedEngineStatus.pending.status !== 'error')
+      ) {
+        return 'running · preparing model';
+      }
+      if (phase === 'ready' || phase === 'preparing') {
+        return 'running · model ready';
+      }
+      return 'running';
+    }
+    if (sharedServerState?.status === 'starting') return 'starting';
+    if (sharedServerState?.status === 'stopping') return 'stopping';
+    if (sharedServerState?.status === 'error') return 'needs attention';
+    return 'not connected';
+  });
   let inputDeviceSummary = $derived(
     audioDeviceError
       ? 'Microphone unavailable'
@@ -885,12 +890,15 @@
         return;
       }
       if (phase === 'failed') {
-        const failureCode = resolveReadinessErrorCode({
-          engineMessage: engineStatus?.pending?.message ?? engineStatus?.message,
-          downloadDetail: sharedServerState?.modelDownload?.detail,
-          serverError: sharedServerState?.error,
+        const failure = selectReadinessFailure({
+          status: sharedServerState?.status,
+          error: sharedServerState?.error,
+          engineStatus,
+          modelDownload: sharedServerState?.modelDownload,
         });
-        finishEnginePreparation(formatReadinessMessage(getReadinessMessage(failureCode)));
+        finishEnginePreparation(
+          failure?.formatted ?? formatReadinessMessage(getReadinessMessage('preparation_failed')),
+        );
         return;
       }
       if (phase !== 'ready' || !engineSettingsPatchMatches(patch, serverSettings)) {
@@ -911,12 +919,15 @@
     if (Object.keys(pendingEngine).length === 0) return;
     if (preparationFailed) {
       if (enginePreparationActive && !enginePreparationObserved) return;
-      const failureCode = resolveReadinessErrorCode({
-        engineMessage: sharedEngineStatus?.pending?.message ?? sharedEngineStatus?.message,
-        downloadDetail: sharedServerState?.modelDownload?.detail,
-        serverError: sharedServerState?.error,
+      const failure = selectReadinessFailure({
+        status: sharedServerState?.status,
+        error: sharedServerState?.error,
+        engineStatus: sharedEngineStatus ?? undefined,
+        modelDownload: sharedServerState?.modelDownload,
       });
-      finishEnginePreparation(formatReadinessMessage(getReadinessMessage(failureCode)));
+      finishEnginePreparation(
+        failure?.formatted ?? formatReadinessMessage(getReadinessMessage('preparation_failed')),
+      );
       return;
     }
     if (!serverSettingsLoading && shouldRefreshCommittedSettings(
@@ -1223,14 +1234,14 @@
               {#if sharedEngineStatus}
                 <div data-engine-status class="settings-engine-details">
                   <div class="settings-engine-summary">
-                    <span>Speech model: {sharedEngineStatus.status === 'ready' && !sharedEngineStatus.pending ? 'ready' : sharedEngineStatus.status === 'error' ? 'needs attention' : 'preparing'}</span>
+                    <span>Speech model: {getServerStatusPhase(sharedServerState) === 'error' || sharedEngineStatus.status === 'error' ? 'needs attention' : sharedEngineStatus.status === 'ready' && (!sharedEngineStatus.pending || sharedEngineStatus.pending.status === 'error') ? 'ready' : 'preparing'}</span>
                     {#if sharedEngineStatus.info}
                       <span>~{sharedEngineStatus.info.model_size_gb} GB model</span>
                     {/if}
                   </div>
-                  {#if sharedEngineStatus.status === 'error' || sharedEngineStatus.pending?.status === 'error'}
-                    <span>{formatReadinessMessage(getReadinessMessage(resolveServerReadinessErrorCode({ error: sharedServerState?.error, engineStatus: sharedEngineStatus, modelDownload: sharedServerState?.modelDownload })))}</span>
-                  {:else if sharedEngineStatus.pending}
+                  {#if engineFailure}
+                    <span>{engineFailure.formatted}</span>
+                  {:else if sharedEngineStatus.pending && sharedEngineStatus.pending.status !== 'error'}
                     <span>{formatReadinessMessage(getReadinessMessage(sharedServerState?.modelDownload?.phase === 'downloading' ? 'downloading' : 'loading', { percent: sharedServerState?.modelDownload?.progress_percent }))}</span>
                   {/if}
                   {#if sharedEngineStatus.info}

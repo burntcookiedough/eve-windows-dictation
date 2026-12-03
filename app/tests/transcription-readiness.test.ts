@@ -18,7 +18,7 @@ import {
 import {
   formatReadinessMessage,
   getReadinessMessage,
-  resolveServerReadinessErrorCode,
+  selectReadinessFailure,
 } from '../src/shared/readiness-messages';
 
 function deferred<T>() {
@@ -159,7 +159,7 @@ describe('Recording start silence timeout', () => {
       transcriptionService: null, captureSession: null, latestTranscription: null,
       LOCAL_SERVER_URL: 'ws://127.0.0.1:1234',
       autoPasteEnabled: false, deliveryMode: 'copy_only',
-      getReadinessMessage, formatReadinessMessage, resolveServerReadinessErrorCode,
+      getReadinessMessage, formatReadinessMessage, selectReadinessFailure,
       showTransientOverlayError: (code: string, message: string) => warnings.push({ code, message }),
       beginOverlaySession: () => 1, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: noop, completeTrace: noop },
@@ -190,7 +190,7 @@ describe('Recording start silence timeout', () => {
       transcriptionService: null, captureSession: null, latestTranscription: null,
       LOCAL_SERVER_URL: 'ws://127.0.0.1:1234',
       autoPasteEnabled: false, deliveryMode: 'copy_only',
-      getReadinessMessage, formatReadinessMessage, resolveServerReadinessErrorCode,
+      getReadinessMessage, formatReadinessMessage, selectReadinessFailure,
       showTransientOverlayError: (code: string, message: string) => warnings.push({ code, message }),
       beginOverlaySession: () => 1, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: noop, completeTrace: noop },

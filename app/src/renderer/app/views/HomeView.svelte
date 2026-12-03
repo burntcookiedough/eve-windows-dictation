@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { HistoryEntryWithGroup, InsightsResponse, Settings } from '$shared/types';
   import { formatDayUnit } from '$shared/insights';
-  import { getReadinessMessage, resolveServerReadinessErrorCode } from '$shared/readiness-messages';
+  import { getReadinessMessage, selectReadinessFailure } from '$shared/readiness-messages';
   import PrimaryPage from '../components/PrimaryPage.svelte';
   import Cactus from '../components/Cactus.svelte';
   import { serverStatusState, retryManagedServer } from '../server-status';
@@ -47,10 +47,13 @@
     if (serverSnapshot.phase === 'ready') {
       return serverSnapshot.state?.pasteReadiness === 'degraded' ? 'ready · paste unavailable' : 'ready';
     }
-    const code = serverSnapshot.phase === 'error'
-      ? resolveServerReadinessErrorCode(serverSnapshot.state)
-      : serverSnapshot.phase;
-    return getReadinessMessage(code, {
+    if (serverSnapshot.phase === 'error') {
+      return (
+        selectReadinessFailure(serverSnapshot.state)?.message ??
+        getReadinessMessage('engine_failed', { model: model?.model })
+      ).title.toLowerCase();
+    }
+    return getReadinessMessage(serverSnapshot.phase, {
       model: model?.model,
       percent: model?.progress_percent,
     }).title.toLowerCase();

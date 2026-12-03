@@ -265,6 +265,30 @@ describe('Home and shared server status', () => {
       managed: true,
       engineStatus: { current: 'whisper', status: 'error', message: 'Not enough free space to prepare the selected model.' },
     })).toBe('Not enough disk space. Free up disk space, then try again in Settings.');
+    expect(getServerStatusAnnouncement('error', {
+      status: 'error',
+      managed: true,
+      error: 'Server runtime identity changed',
+      engineStatus: {
+        current: 'whisper',
+        status: 'error',
+        error_code: 'authentication_failed',
+        message: 'Hugging Face authentication failed while preparing this model.',
+        pending: {
+          engine: 'whisper',
+          model: 'custom/private',
+          status: 'error',
+          error_code: 'authentication_failed',
+          message: 'Hugging Face authentication failed while preparing this model.',
+        },
+      },
+      modelDownload: {
+        model: 'custom/private',
+        size_gb: 1.5,
+        status: 'error',
+        detail: 'download failed',
+      },
+    })).toBe('Speech setup needs restart. Restart Eve to finish updating.');
   });
   test('announces only bounded download milestones after 25%', () => {
     expect(getDownloadMilestone(0)).toBeNull();

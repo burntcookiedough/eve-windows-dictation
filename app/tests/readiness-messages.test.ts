@@ -12,10 +12,14 @@ import {
   getReadinessMessage,
   resolveReadinessErrorCode,
   resolveServerReadinessErrorCode,
+  selectReadinessFailure,
 } from '../src/shared/readiness-messages';
+import { getServerStatusPhase } from '../src/renderer/app/server-status';
 import { GPU_FALLBACK_WARNING_PREFIX } from '../src/shared/constants';
 import type { ServerStatePayload } from '../src/shared/types';
 import { condenseWarning } from '../src/renderer/overlay/pill-view';
+import ts from 'typescript';
+import { compileModule } from 'svelte/compiler';
 
 describe('shared readiness message mapping', () => {
   test.each([
@@ -296,5 +300,184 @@ describe('ServerView readiness and diagnostic rendering', () => {
     expect(html).toContain('GPU setup failed');
     expect(html).toContain('Switch to CPU in Settings, or restart Eve.');
     expect(html).toContain(`${GPU_FALLBACK_WARNING_PREFIX} using small on CPU for this session.`);
+  });
+
+  test('shows one process-exit recovery card over retained 401 engine and download details', () => {
+    const html = renderServerView({
+      status: 'error',
+      managed: true,
+      error: 'Server runtime identity changed',
+      engineStatus: {
+        current: 'whisper',
+        status: 'error',
+        error_code: 'authentication_failed',
+        message: 'Hugging Face authentication failed while preparing this model.',
+        pending: {
+          engine: 'whisper',
+          model: 'custom/private',
+          status: 'error',
+          error_code: 'authentication_failed',
+          message: 'Hugging Face authentication failed while preparing this model.',
+        },
+      },
+      modelDownload: {
+        model: 'custom/private',
+        size_gb: 1.5,
+        status: 'error',
+        detail: 'download failed',
+      },
+    });
+
+    expect(html).toContain('Speech setup needs restart');
+    expect(html).toContain('Restart Eve to finish updating.');
+    expect(html).not.toContain('Model access denied');
+    expect(html).not.toContain('Model download failed');
+  });
+});
+
+describe('selectReadinessFailure priority and Settings status label', () => {
+  test('enforces process failure > engine error_code > download detail and ignores pending error objects', () => {
+    expect(selectReadinessFailure({
+      status: 'error',
+      error: 'Server runtime identity changed',
+      engineStatus: {
+        current: 'whisper',
+        status: 'error',
+        error_code: 'authentication_failed',
+        message: 'Hugging Face authentication failed while preparing this model.',
+        pending: {
+          engine: 'whisper',
+          model: 'custom/private',
+          status: 'error',
+          error_code: 'authentication_failed',
+          message: 'Hugging Face authentication failed while preparing this model.',
+        },
+      },
+      modelDownload: {
+        model: 'custom/private',
+        size_gb: 1.5,
+        status: 'error',
+        detail: 'Not enough free space to prepare the selected model.',
+      },
+    })).toEqual({
+      code: 'server_identity_mismatch',
+      message: { title: 'Speech setup needs restart', nextStep: 'Restart Eve to finish updating.' },
+      formatted: 'Speech setup needs restart. Restart Eve to finish updating.',
+    });
+
+    expect(selectReadinessFailure({
+      status: 'running',
+      engineStatus: {
+        current: 'whisper',
+        status: 'error',
+        error_code: 'authentication_failed',
+        message: 'Hugging Face authentication failed while preparing this model.',
+      },
+      modelDownload: {
+        model: 'large-v3',
+        size_gb: 2.9,
+        status: 'error',
+        detail: 'Not enough free space to prepare the selected model.',
+      },
+    })).toEqual({
+      code: 'authentication_failed',
+      message: {
+        title: 'Model access denied',
+        nextStep: 'Check your model access or choose another model in Settings.',
+      },
+      formatted: 'Model access denied. Check your model access or choose another model in Settings.',
+    });
+
+    expect(selectReadinessFailure({
+      status: 'running',
+      engineStatus: {
+        current: 'whisper',
+        status: 'ready',
+        pending: {
+          engine: 'whisper',
+          model: 'custom/private',
+          status: 'error',
+          error_code: 'cuda_unavailable',
+          message: 'CUDA failed',
+        },
+      },
+      modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'ready', phase: 'ready' },
+    })).toBeNull();
+  });
+
+  test('Settings serverStatusLabel derives from shared phase and never shows preparing on terminal 401', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'eve-settings-status-label-'));
+    try {
+      const settingsSource = readFileSync(new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url), 'utf8');
+      const script = settingsSource.split('<script lang="ts">')[1]!.split('</script>')[0]!;
+      const parsed = ts.createSourceFile('SettingsView.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      const decl = (name: string) => {
+        const stmt = parsed.statements.find(
+          (node) => ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name),
+        );
+        if (!stmt) throw new Error(`Missing declaration ${name}`);
+        return stmt.getText(parsed);
+      };
+      const readinessUrl = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
+      const statusUrl = new URL('../src/renderer/app/server-status.ts', import.meta.url).href;
+      const txUrl = new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url).href;
+      const input = `
+        import { formatReadinessMessage, getReadinessMessage, selectReadinessFailure } from '${readinessUrl}';
+        import { getServerStatusPhase } from '${statusUrl}';
+        import { enginePreparationPhase } from '${txUrl}';
+        export function evaluateSettingsStatus(serverState, engineStatusOverride = null) {
+          let result;
+          const dispose = $effect.root(() => {
+            const sharedServerState = serverState;
+            const sharedEngineStatus = engineStatusOverride ?? serverState?.engineStatus ?? null;
+            const stagedPreset = null;
+            const enginePreparationActive = false;
+            const engineApplying = false;
+            const engineApplyError = '';
+            const preparationFailed = enginePreparationPhase(sharedEngineStatus) === 'failed';
+            ${decl('engineFailure')}
+            ${decl('engineFailureMessage')}
+            ${decl('enginePendingMessage')}
+            ${decl('serverStatusLabel')}
+            result = { serverStatusLabel, enginePendingMessage, engineFailureMessage };
+          });
+          dispose();
+          return result;
+        }
+      `;
+      const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(input);
+      const compiled = compileModule(js, { filename: 'settingsStatus.svelte.js', generate: 'client', dev: false }).js.code
+        .replaceAll('svelte/internal/client', import.meta.resolve('svelte/internal/client'));
+      const outPath = join(workDir, 'settingsStatus.mjs');
+      writeFileSync(outPath, compiled);
+      const { evaluateSettingsStatus } = await import(pathToFileURL(outPath).href);
+
+      const terminal401 = evaluateSettingsStatus({
+        status: 'running',
+        managed: true,
+        engineStatus: {
+          current: 'whisper',
+          status: 'error',
+          error_code: 'authentication_failed',
+          message: 'Hugging Face authentication failed while preparing this model.',
+          pending: {
+            engine: 'whisper',
+            model: 'custom/private',
+            status: 'error',
+            error_code: 'authentication_failed',
+            message: 'Hugging Face authentication failed while preparing this model.',
+          },
+        },
+      });
+
+      expect(terminal401.serverStatusLabel).toBe('running · needs attention');
+      expect(terminal401.serverStatusLabel).not.toContain('preparing');
+      expect(terminal401.enginePendingMessage).toBe('');
+      expect(terminal401.engineFailureMessage).toBe(
+        'Model access denied. Check your model access or choose another model in Settings.',
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   });
 });
