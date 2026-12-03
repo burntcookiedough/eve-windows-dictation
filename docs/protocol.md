@@ -112,7 +112,12 @@ the cut against a noise floor measured before that pause. If Silero fails, the
 session estimates its noise floor from recent 32 ms RMS windows classified as
 background, limits how quickly the floor can rise, and caps the activity
 threshold between 0.001 and 0.12. With that fallback,
-commits use forced boundaries with overlap. The regular dictation final decodes
+commits use forced boundaries with overlap. On fast sessions (CUDA, or CPU
+`small` using short padded encoder windows), the server may also silently
+pre-decode the uncommitted tail during a recording pause without emitting a
+`partial` frame; if speech resumes across a clean pause, that completed decode
+is promoted to committed, and if trailing silence stays settled through stop,
+final reuses it directly. The regular dictation final decodes
 any nonempty uncommitted tail. Whisper can end a decode at a sentence pause
 although speech follows, so a tail that holds a pause in speech activity
 (Silero, or its energy fallback) decodes with timestamps. When a decode ends

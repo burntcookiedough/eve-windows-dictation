@@ -15,7 +15,8 @@ from transcription.contracts import ModelSession, SessionId
 from transcription.errors import IncompleteTranscriptionError, VramExhaustedError
 from transcription.factory import get_model_runtime
 from transcription.incremental import (
-    CommittedTranscript, Decode, holds_pause, is_settled, plan_seal, uncovered_start,
+    CommittedTranscript, Decode, can_predecode_pause, can_promote_pause_cut,
+    holds_pause, is_pause_settled, is_settled, plan_seal, uncovered_start,
 )
 from transcription.long_dictation import AudioChunk, plan_chunks, stitch_text
 from transcription.types import TranscribeOptions, TranscribeResult
@@ -128,6 +129,41 @@ class TranscriptionProcessor:
         enabled = bool(getattr(self._settings, "incremental_commit", True))
         return enabled and not self._commit_disabled
 
+    @property
+    def _fast_pause_predecode(self) -> bool:
+        return bool(getattr(self._session, "fast_pause_predecode", False))
+
+    def _promote_pause_tail(self, state: CommittedTranscript, cached: Decode | None, total: int) -> bool:
+        """Promote a cached pause pre-decode into ``state`` if speech resumed cleanly."""
+        if cached is None:
+            return False
+        tail = cached.chunk
+        if (
+            tail.start_sample != state.end_sample
+            or tail.start_sample != tail.logical_start_sample
+            or not cached.result.text.strip()
+        ):
+            return False
+        if not can_promote_pause_cut(
+            self._context.audio_buffer,
+            self._context.speech_activity,
+            cut_sample=tail.end_sample,
+            committed_end=state.end_sample,
+            total_samples=total,
+        ):
+            return False
+        resume = uncovered_start(self._context.speech_activity, cached)
+        if resume is not None:
+            if resume <= tail.logical_start_sample:
+                return False
+            cached = Decode(
+                replace(tail, end_sample=resume, logical_end_sample=resume),
+                cached.result,
+            )
+        state.append(cached)
+        state.overlap_samples = 0
+        return True
+
     async def transcribe_partial(self) -> TranscriptionResult | None:
         """Run at most one bounded background job: a commit, a partial, or nothing."""
         audio_buffer = self._context.audio_buffer
@@ -145,6 +181,9 @@ class TranscriptionProcessor:
                 self._context.speculative_partials
                 and total / AUDIO_SAMPLE_RATE < self._long_dictation_threshold_s
             )
+            if self._incremental and not live_partials and self._fast_pause_predecode:
+                if self._promote_pause_tail(self._committed, self._tail, total):
+                    self._tail = None
             if self._incremental:
                 # Give the Lab time to emit a draft even when several seals are due.
                 seal = None if live_partials and self._last_job_committed else self._plan_seal(total)
@@ -159,10 +198,60 @@ class TranscriptionProcessor:
                     return None
                 self._last_job_committed = False
             if not live_partials:
+                if (
+                    self._incremental
+                    and self._fast_pause_predecode
+                    and can_predecode_pause(
+                        self._context.speech_activity,
+                        committed_end=self._committed.end_sample,
+                        total_samples=total,
+                        last_tail_end=(
+                            self._tail.chunk.end_sample
+                            if self._tail is not None
+                            and self._tail.chunk.start_sample == self._committed.tail_chunk(total).start_sample
+                            else None
+                        ),
+                    )
+                ):
+                    await self._predecode_tail(total, start_time)
                 return None
             if self._tail is not None and is_settled(audio_buffer, self._tail, total):
                 return None  # Only silence since the last Lab draft.
             return await self._transcribe_tail_partial(total, start_time)
+
+    async def _predecode_tail(self, total: int, start_time: float) -> None:
+        """Silently decode the uncommitted tail on a pause so stop finishes faster."""
+        tail = self._committed.tail_chunk(total)
+        audio = self._context.audio_buffer.get_audio_range_float32(
+            tail.start_sample, tail.end_sample,
+        )
+        if len(audio) == 0:
+            return
+        try:
+            result = await self._run_transcribe(
+                audio, loop=asyncio.get_running_loop(), options=self._tail_options(tail),
+            )
+        except Exception:
+            # Never cache or commit a failed speculative decode; final decodes the tail.
+            self._commit_disabled = True
+            logger.warning("[%s] Background pre-decode failed; final will decode the tail", self._session_id)
+            raise
+        decode = Decode(tail, result)
+        current_total = self._context.audio_buffer.sample_count
+        if self._promote_pause_tail(self._committed, decode, current_total):
+            self._tail = None
+            logger.debug(
+                "[%s] Promoted pause pre-decode to commit: %.0fms",
+                self._session_id,
+                (time.perf_counter() - start_time) * 1000,
+            )
+            return
+        self._tail = decode
+        logger.debug(
+            "[%s] Background pause pre-decode cached: %.0fms",
+            self._session_id,
+            (time.perf_counter() - start_time) * 1000,
+        )
 
     async def _transcribe_tail_partial(
         self, total: int, start_time: float,
@@ -356,6 +445,17 @@ class TranscriptionProcessor:
         chunks: list[AudioChunk] = []
         try:
             cached = self._tail
+            pause_predecode = self._fast_pause_predecode and not self._context.speculative_partials
+            if (
+                self._incremental
+                and pause_predecode
+                and self._promote_pause_tail(state, cached, total)
+            ):
+                cached = None
+                tail = state.tail_chunk(total)
+                if tail.end_sample <= tail.logical_start_sample:
+                    return state.to_result()
+
             if (
                 self._incremental
                 and cached is not None
@@ -366,7 +466,10 @@ class TranscriptionProcessor:
                 + int(cached.result.last_speech_end * AUDIO_SAMPLE_RATE)
                 > tail.logical_start_sample
                 and cached.chunk.start_sample == tail.start_sample
-                and is_settled(audio_buffer, cached, total)
+                and (
+                    is_pause_settled(audio_buffer, self._context.speech_activity, cached, total)
+                    if pause_predecode else is_settled(audio_buffer, cached, total)
+                )
                 and uncovered_start(self._context.speech_activity, cached) is None
             ):
                 state.append(cached)

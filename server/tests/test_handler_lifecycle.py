@@ -985,3 +985,38 @@ async def test_handler_invalid_audio_parse_error_fatal_closes_and_cleans_resourc
     # Backing storage cleanly unlinked
     assert not os.path.exists(path)
     assert processor.context.state_machine.state == SessionState.CLOSED
+
+
+@pytest.mark.asyncio
+async def test_partial_loop_wakes_promptly_on_audio_event_for_final_only_sessions() -> None:
+    """Final-only sessions wake on new audio frames instead of sleeping a full interval."""
+    context = SessionContext(speculative_partials=False)
+    context.state_machine.transition_to(SessionState.STARTED)
+    context.state_machine.transition_to(SessionState.STREAMING)
+    ws = _LifecycleWebSocket()
+    sender = handler_module.FrameSender(ws, context.session_id)
+    processor = _LifecycleProcessor(context)
+    second_call = asyncio.Event()
+    original_partial = processor.transcribe_partial
+
+    async def observed_partial():
+        result = await original_partial()
+        if processor.transcribe_partial_calls >= 2:
+            second_call.set()
+        return result
+
+    processor.transcribe_partial = observed_partial  # type: ignore[method-assign]
+    # Use a long min_interval so a plain sleep would time out below.
+    loop_task = asyncio.create_task(
+        handler_module._partial_emission_loop(sender, context, processor, min_interval=5.0)
+    )
+    try:
+        await asyncio.wait_for(processor.in_partial_event.wait(), timeout=1.0)
+        await asyncio.sleep(0.05)
+        context.audio_event.set()
+        await asyncio.wait_for(second_call.wait(), timeout=0.5)
+        assert processor.transcribe_partial_calls >= 2
+    finally:
+        loop_task.cancel()
+        await asyncio.gather(loop_task, return_exceptions=True)
+        context.audio_buffer.close()

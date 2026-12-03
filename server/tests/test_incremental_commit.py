@@ -1186,3 +1186,110 @@ def test_committed_transcript_dedupes_overlap_with_timed_segments() -> None:
         "b c", 0.9, 2.0, (TranscribeSegment("b", 0.05, 0.65), TranscribeSegment("c", 0.8, 2.0)),
     )))
     assert state.text == "a b c"
+
+
+async def test_pause_predecode_reuses_settled_tail_without_emitting_partials(engine) -> None:
+    engine.fast_pause_predecode = True
+    audio, expected = _speech([6], trailing_s=0.8)  # ~3.3 s with 0.8 s trailing silence
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        partials = await _record(processor, context, audio, step_s=0.2)
+        assert partials == []  # No live typing: final is emitted once on stop.
+        assert len(engine.calls) == 1
+        before = len(engine.calls)
+
+        result = await processor.transcribe_final()
+
+        assert len(engine.calls) == before  # Reused the settled pause pre-decode.
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_pause_predecode_redecodes_when_whispered_word_arrives_after_pause(engine, monkeypatch) -> None:
+    def probabilities(frames):
+        return np.where(np.max(np.abs(frames), axis=1) >= 1500 / 32768, 0.9, 0.05)
+
+    monkeypatch.setattr(activity_module, "_SileroStream", lambda: SimpleNamespace(probabilities=probabilities))
+    engine.fast_pause_predecode = True
+    spoken, expected = _speech([6], trailing_s=0.4)
+    whisper_word = np.concatenate([_burst(750, 0.4), _noise(0.1)])
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, spoken, step_s=0.2)
+        assert len(engine.calls) == 1
+        # A soft word missed by Silero arrives before stop; RMS guard must reject reuse.
+        _append(context, 999, whisper_word)
+        before = len(engine.calls)
+
+        result = await processor.transcribe_final()
+
+        assert len(engine.calls) == before + 1
+        assert result.text == f"{expected} w-5"
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_pause_predecode_promotes_clean_mid_utterance_pause_to_commit(engine) -> None:
+    engine.fast_pause_predecode = True
+    audio, expected = _speech([5, 5], pause_s=0.8, trailing_s=0.1)  # ~5.0 s with 0.8 s mid pause
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        partials = await _record(processor, context, audio, step_s=0.2)
+        assert partials == []
+        assert processor._committed.text == "w0 w1 w2 w3 w4"
+        committed_end = processor._committed.end_sample
+        before = len(engine.calls)
+
+        result = await processor.transcribe_final()
+
+        final_calls = engine.calls[before:]
+        assert len(final_calls) == 1
+        assert final_calls[0][0] == len(audio) - committed_end
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_pause_predecode_does_not_promote_short_gap(engine) -> None:
+    engine.fast_pause_predecode = True
+    audio, expected = _speech([5, 5], pause_s=0.30, trailing_s=0.1)  # < 0.40 s clean seal pause
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        await _record(processor, context, audio, step_s=0.1)
+        assert processor._committed.texts == []
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()
+
+
+async def test_pause_predecode_failure_falls_back_cleanly_to_final(engine) -> None:
+    engine.fast_pause_predecode = True
+    engine.fail_with = RuntimeError("transient background error")
+    audio, expected = _speech([6], trailing_s=0.6)
+    context = _context()
+    processor = processor_module.TranscriptionProcessor(context)
+    try:
+        with pytest.raises(RuntimeError, match="transient background error"):
+            await _record(processor, context, audio, step_s=0.2)
+        assert processor._tail is None
+        assert processor._committed.texts == []
+        engine.fail_with = None
+
+        result = await processor.transcribe_final()
+
+        assert result.text == expected
+    finally:
+        processor.close()
+        context.audio_buffer.close()

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from audio.buffer import AudioBuffer
-from audio.speech_activity import SpeechActivity
+from audio.speech_activity import SpeechActivity, WINDOW_SAMPLES
 from protocol.constants import AUDIO_SAMPLE_RATE
 from transcription.long_dictation import AudioChunk, find_quiet_boundary, stitch_text, text_for_chunk
 from transcription.types import TranscribeResult
@@ -39,6 +39,17 @@ FORCE_SEAL_SEARCH_S = 1.5
 # At least this much speech after a real pause past the decode's end is
 # decoded again.
 MIN_UNCOVERED_SPEECH_S = 0.25
+# Pause duration before starting a silent background pre-decode of the tail.
+PREDECODE_SILENCE_S = 0.25
+# Minimum speech span after committed_end before running a silent pre-decode.
+PREDECODE_MIN_AUDIO_S = 0.5
+# Skip the word-decay tail after Silero's pause onset when checking silence RMS.
+PREDECODE_DECAY_GUARD_S = 0.08
+# Minimum Silero silence inside a cached pre-decode to allow settled reuse.
+PREDECODE_SETTLED_GUARD_S = 0.20
+# Keep silent pause pre-decodes within the fast short-window ceiling; longer
+# spans are handled by plan_seal.
+PREDECODE_MAX_TAIL_S = 24.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,3 +274,112 @@ def is_settled(buffer: AudioBuffer, decode: Decode, total_samples: int) -> bool:
     if float(np.percentile(reference, 95)) > limit:
         return False  # The "non-speech" stretch holds a transient or speech.
     return float(new_audio.max()) <= limit
+
+
+def can_predecode_pause(
+    speech_activity: SpeechActivity,
+    *,
+    committed_end: int,
+    total_samples: int,
+    last_tail_end: int | None,
+) -> bool:
+    """True when speech has paused long enough to pre-decode the uncommitted tail."""
+    pause_start = speech_activity.silero_pause_start
+    if pause_start is None or pause_start <= committed_end:
+        return False
+    rate = AUDIO_SAMPLE_RATE
+    if pause_start - committed_end < int(PREDECODE_MIN_AUDIO_S * rate):
+        return False
+    if total_samples - committed_end > int(PREDECODE_MAX_TAIL_S * rate):
+        return False
+    pause_end = min(speech_activity.processed_samples, total_samples)
+    if pause_end - pause_start < int(PREDECODE_SILENCE_S * rate):
+        return False
+    if last_tail_end is not None and last_tail_end >= pause_start:
+        return False
+    return True
+
+
+def can_promote_pause_cut(
+    buffer: AudioBuffer,
+    speech_activity: SpeechActivity,
+    *,
+    cut_sample: int,
+    committed_end: int,
+    total_samples: int,
+) -> bool:
+    """True when ``cut_sample`` sits safely inside a completed clean pause.
+
+    Used to promote a completed pause pre-decode into committed text once
+    speech has resumed, applying the same silence-duration and frame-RMS guard
+    as ``plan_seal``.
+    """
+    noise_floor = speech_activity.pause_noise_floor
+    if noise_floor is None or speech_activity.silero_pause_start is None:
+        return False
+    if cut_sample <= committed_end or cut_sample >= total_samples:
+        return False
+    if speech_activity.last_speech_sample is None or speech_activity.last_speech_sample <= cut_sample:
+        return False
+    rate = AUDIO_SAMPLE_RATE
+    silence_samples = int(MIN_SEAL_SILENCE_S * rate)
+    guard_samples = silence_samples // 2
+    runs = speech_activity.speech_runs(committed_end, total_samples)
+    for index in range(1, len(runs)):
+        pause_start, pause_end = runs[index - 1][1], runs[index][0]
+        if pause_start <= cut_sample <= pause_end:
+            if (
+                pause_end - pause_start < silence_samples
+                or cut_sample - pause_start < guard_samples
+                or pause_end - cut_sample < guard_samples
+            ):
+                return False
+            rms = frame_rms(buffer, cut_sample - guard_samples, cut_sample + guard_samples)
+            limit = QUIET_NOISE_RATIO * max(noise_floor, SETTLED_ABS_FLOOR)
+            return len(rms) > 0 and float(rms.max()) <= limit
+    return False
+
+
+def is_pause_settled(
+    buffer: AudioBuffer,
+    speech_activity: SpeechActivity,
+    decode: Decode,
+    total_samples: int,
+) -> bool:
+    """True when ``decode`` can be reused at stop without missing new audio.
+
+    Accepts either ``is_settled`` or a Silero-confirmed trailing pause with
+    steady post-decay silence energy through ``total_samples``.
+    """
+    if is_settled(buffer, decode, total_samples):
+        return True
+    pause_start = speech_activity.silero_pause_start
+    if pause_start is None:
+        return False
+    chunk = decode.chunk
+    rate = AUDIO_SAMPLE_RATE
+    if total_samples < chunk.end_sample:
+        return False
+    if total_samples - chunk.end_sample > int(SETTLED_MAX_NEW_S * rate):
+        return False
+    # Fail closed if substantial audio arrived without Silero processing.
+    if speech_activity.processed_samples < total_samples - WINDOW_SAMPLES:
+        return False
+    if pause_start > chunk.end_sample - int(PREDECODE_SETTLED_GUARD_S * rate):
+        return False
+    ref_start = pause_start + int(PREDECODE_DECAY_GUARD_S * rate)
+    if ref_start >= chunk.end_sample:
+        return False
+    reference = frame_rms(buffer, ref_start, chunk.end_sample)
+    new_audio = frame_rms(buffer, chunk.end_sample, total_samples, include_partial=True)
+    if len(reference) == 0:
+        return False
+    floor = max(
+        float(np.median(reference)),
+        speech_activity.pause_noise_floor or 0.0,
+        SETTLED_ABS_FLOOR,
+    )
+    limit = QUIET_NOISE_RATIO * floor
+    if float(np.percentile(reference, 95)) > limit:
+        return False
+    return len(new_audio) == 0 or float(new_audio.max()) <= limit

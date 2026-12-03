@@ -297,6 +297,7 @@ async def _handle_audio_frame(
             logger.info("[%s] Audio streaming started", context.session_id)
 
         context.speech_activity.append(frame.samples)
+        context.audio_event.set()
         speech_end = context.speech_activity.last_speech_sample
         if speech_end is not None and context.audio_start_time is not None:
             context.last_speech_time = context.audio_start_time + speech_end / AUDIO_SAMPLE_RATE
@@ -389,6 +390,8 @@ async def _partial_emission_loop(
             continue
 
         try:
+            if not context.speculative_partials:
+                context.audio_event.clear()
             context.partial_in_flight = True
             try:
                 result = await processor.transcribe_partial()
@@ -444,7 +447,20 @@ async def _partial_emission_loop(
 
         # Adaptive sleep: yield even when transcription took longer than the interval.
         elapsed = time.monotonic() - cycle_start
-        await asyncio.sleep(max(0.0, min_interval - elapsed))
+        if not context.speculative_partials:
+            # Coalesce rapid 8 ms worklet deliveries into one 32 ms Silero window,
+            # then wake promptly on the next audio frame instead of waiting a full
+            # partial_emission_interval after speech pauses.
+            min_poll = min(min_interval, 0.032)
+            if elapsed < min_poll:
+                await asyncio.sleep(min_poll - elapsed)
+            if not context.audio_event.is_set() and context.state_machine.is_active():
+                try:
+                    await asyncio.wait_for(context.audio_event.wait(), timeout=min_interval)
+                except asyncio.TimeoutError:
+                    pass
+        else:
+            await asyncio.sleep(max(0.0, min_interval - elapsed))
 
 
 async def _silence_monitor_loop(

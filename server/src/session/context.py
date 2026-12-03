@@ -55,6 +55,9 @@ class SessionContext:
     # Only one stop/timeout path may produce terminal protocol frames.
     finalization_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
+    # Signals the background recording loop when new PCM audio arrives.
+    audio_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+
     def mark_started(self) -> None:
         """Mark the session as started."""
         self.started_at = time.monotonic()

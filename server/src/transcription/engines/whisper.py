@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable
 
 from faster_whisper import WhisperModel
 from huggingface_hub import snapshot_download
@@ -56,6 +56,38 @@ _WHISPER_MODEL_ALLOW_PATTERNS = (
     "vocabulary.*",
 )
 _NVIDIA_SMI_TIMEOUT_S = 2.0
+_SHORT_WINDOW_REPO_ID = "Systran/faster-whisper-small"
+_SHORT_WINDOW_MIN_FRAMES = 1000
+_SHORT_WINDOW_STEP_FRAMES = 200
+_SHORT_WINDOW_PAD_FRAMES = 200
+_SHORT_WINDOW_MAX_TARGET_FRAMES = 2600
+_SHORT_WINDOW_MIN_EMPTY_FALLBACK_SAMPLES = 8000  # 0.5 s at 16 kHz
+
+
+def _short_window_target_frames(content_frames: int) -> int | None:
+    """Return a 10-26 s padded mel width for short CPU small decodes, else None."""
+    if content_frames <= 0:
+        return None
+    needed = content_frames + _SHORT_WINDOW_PAD_FRAMES
+    buckets = (needed + _SHORT_WINDOW_STEP_FRAMES - 1) // _SHORT_WINDOW_STEP_FRAMES
+    target = max(_SHORT_WINDOW_MIN_FRAMES, buckets * _SHORT_WINDOW_STEP_FRAMES)
+    if target > _SHORT_WINDOW_MAX_TARGET_FRAMES:
+        return None
+    return target
+
+
+def _segment_exceeds_compression_ratio(
+    segment: object,
+    threshold: float,
+    get_compression_ratio: Callable[[str], float],
+) -> bool:
+    ratio = getattr(segment, "compression_ratio", None)
+    if ratio is None:
+        text = getattr(segment, "text", "")
+        if not text:
+            return False
+        ratio = get_compression_ratio(text)
+    return float(ratio) > threshold
 
 
 @dataclass(frozen=True)
@@ -387,10 +419,16 @@ class WhisperEngine:
         )
 
     def create_session(self) -> "WhisperSession":
+        short_cpu_window = (
+            not self._cuda_active
+            and self._repo_id == _SHORT_WINDOW_REPO_ID
+        )
         return WhisperSession(
             self._model,
             self._options,
             lambda latency: setattr(self, "_last_transcription_latency_s", latency),
+            short_cpu_window=short_cpu_window,
+            fast_pause_predecode=self._cuda_active or short_cpu_window,
         )
 
     def shutdown(self) -> None:
@@ -413,11 +451,169 @@ class WhisperSession:
         model: WhisperModel,
         options: WhisperTranscribeOptions,
         report_latency: Callable[[float], None],
+        *,
+        short_cpu_window: bool = False,
+        fast_pause_predecode: bool = False,
     ) -> None:
         self._model = model
         self._options = options
         self._report_latency = report_latency
+        self._short_cpu_window = short_cpu_window
+        self._fast_pause_predecode = fast_pause_predecode
         self._last_result = TranscribeResult(text="", confidence=0.0, last_speech_end=None)
+
+    @property
+    def fast_pause_predecode(self) -> bool:
+        """True when a single decode is fast enough to run on speech pauses."""
+        return self._fast_pause_predecode
+
+    def _try_short_cpu_window(
+        self,
+        audio: NDArray[np.float32],
+        *,
+        hotwords: str | None,
+        beam_size: int,
+        temperature: float,
+        condition_on_previous_text: bool,
+        without_timestamps: bool,
+        word_timestamps: bool,
+        vad_filter: bool,
+    ) -> tuple[Iterable[object], float] | None:
+        """Encode short fixed-language CPU small speech in min-padded 10-26 s mel windows."""
+        if not self._short_cpu_window or word_timestamps:
+            return None
+
+        native_model = self._model.model
+        is_multilingual = bool(native_model.is_multilingual)
+        language = self._options.language
+        if language is None:
+            if is_multilingual:
+                return None
+            language = "en"
+        elif not is_multilingual and language != "en":
+            language = "en"
+
+        # Relies on faster-whisper 1.2.1 internals (Tokenizer, TranscriptionOptions,
+        # FeatureExtractor hop length, restore_speech_timestamps); re-run replay
+        # benchmarks before bumping faster-whisper or ctranslate2.
+        from faster_whisper.transcribe import (
+            Tokenizer,
+            TranscriptionOptions,
+            get_compression_ratio,
+            get_suppressed_tokens,
+            restore_speech_timestamps,
+        )
+        from faster_whisper.vad import (
+            VadOptions,
+            collect_chunks,
+            get_speech_timestamps,
+        )
+
+        speech_chunks = None
+        processed_audio = audio
+        if vad_filter:
+            vad_options = VadOptions(**self._options.vad_parameters)
+            speech_chunks = get_speech_timestamps(audio, vad_options)
+            if not speech_chunks:
+                return (), 0.0
+            audio_chunks, _ = collect_chunks(audio, speech_chunks)
+            processed_audio = np.concatenate(audio_chunks, axis=0)
+        if len(processed_audio) == 0:
+            return (), 0.0
+
+        feature_extractor = self._model.feature_extractor
+        sampling_rate = int(feature_extractor.sampling_rate)
+        content_frames = len(processed_audio) // int(feature_extractor.hop_length)
+        target_frames = _short_window_target_frames(content_frames)
+        if target_frames is None:
+            return None
+
+        features = feature_extractor(processed_audio)
+        pad_frames = target_frames - features.shape[-1]
+        if pad_frames > 0:
+            pad_value = float(features.min()) if features.size else 0.0
+            padded = np.pad(
+                features,
+                ((0, 0), (0, pad_frames)),
+                mode="constant",
+                constant_values=pad_value,
+            )
+        else:
+            padded = features[:, :target_frames]
+
+        encoder_output = self._model.encode(padded)
+        tokenizer = Tokenizer(
+            self._model.hf_tokenizer,
+            is_multilingual,
+            task="transcribe",
+            language=language,
+        )
+        tx_options = TranscriptionOptions(
+            beam_size=beam_size,
+            best_of=5,
+            patience=1.0,
+            length_penalty=1.0,
+            repetition_penalty=1.0,
+            no_repeat_ngram_size=0,
+            log_prob_threshold=-1.0,
+            no_speech_threshold=0.6,
+            compression_ratio_threshold=2.4,
+            condition_on_previous_text=condition_on_previous_text,
+            prompt_reset_on_temperature=0.5,
+            temperatures=[temperature],
+            initial_prompt=None,
+            prefix=None,
+            suppress_blank=True,
+            suppress_tokens=get_suppressed_tokens(tokenizer, [-1]),
+            without_timestamps=without_timestamps,
+            max_initial_timestamp=1.0,
+            word_timestamps=False,
+            prepend_punctuations="\"'“¿([{-",
+            append_punctuations="\"'.。,，!！?？:：”)]}、",
+            multilingual=False,
+            max_new_tokens=None,
+            clip_timestamps="0",
+            hallucination_silence_threshold=None,
+            hotwords=hotwords,
+        )
+        short_segments = list(
+            self._model.generate_segments(
+                features,
+                tokenizer,
+                tx_options,
+                False,
+                encoder_output=encoder_output,
+            )
+        )
+        joined_text = " ".join(
+            getattr(seg, "text", "").strip() for seg in short_segments
+        ).strip()
+        threshold = tx_options.compression_ratio_threshold
+        if threshold is not None and (
+            any(
+                _segment_exceeds_compression_ratio(seg, threshold, get_compression_ratio)
+                for seg in short_segments
+            )
+            or (joined_text and get_compression_ratio(joined_text) > threshold)
+        ):
+            logger.debug(
+                "Short CPU window exceeded compression_ratio_threshold (%.2f); falling back to 30 s decode.",
+                threshold,
+            )
+            return None
+        if len(processed_audio) >= _SHORT_WINDOW_MIN_EMPTY_FALLBACK_SAMPLES and not joined_text:
+            logger.debug(
+                "Short CPU window returned empty text on %.2f s of speech; falling back to 30 s decode.",
+                len(processed_audio) / sampling_rate,
+            )
+            return None
+        max_audio_end = len(audio) / sampling_rate
+        if speech_chunks:
+            return (
+                restore_speech_timestamps(short_segments, speech_chunks, sampling_rate),
+                max_audio_end,
+            )
+        return short_segments, max_audio_end
 
     def transcribe(
         self,
@@ -445,9 +641,8 @@ class WhisperSession:
 
         failure: Exception | None = None
         try:
-            segments, _info = self._model.transcribe(
+            short_result = self._try_short_cpu_window(
                 audio,
-                language=self._options.language,
                 hotwords=hotwords,
                 beam_size=beam_size,
                 temperature=temperature,
@@ -455,21 +650,46 @@ class WhisperSession:
                 without_timestamps=without_timestamps,
                 word_timestamps=options.word_timestamps,
                 vad_filter=vad_filter,
-                vad_parameters=self._options.vad_parameters,
             )
+            max_audio_end: float | None = None
+            if short_result is not None:
+                segments, max_audio_end = short_result
+            else:
+                segments, _info = self._model.transcribe(
+                    audio,
+                    language=self._options.language,
+                    hotwords=hotwords,
+                    beam_size=beam_size,
+                    temperature=temperature,
+                    condition_on_previous_text=condition_on_previous_text,
+                    without_timestamps=without_timestamps,
+                    word_timestamps=options.word_timestamps,
+                    vad_filter=vad_filter,
+                    vad_parameters=self._options.vad_parameters,
+                )
             # Native inference runs during iteration, not just transcribe().
             for segment in segments:
                 text_parts.append(segment.text.strip())
                 total_prob += segment.avg_logprob
                 segment_count += 1
-                last_speech_end = segment.end
+                seg_end = (
+                    min(segment.end, max_audio_end)
+                    if max_audio_end is not None and segment.end is not None
+                    else segment.end
+                )
+                last_speech_end = seg_end
                 if options.mode == "long_chunk" and hasattr(segment, "start"):
+                    seg_start = (
+                        min(segment.start, seg_end)
+                        if seg_end is not None
+                        else segment.start
+                    )
                     words = tuple(
                         TranscribeWord(word.word, word.start, word.end)
                         for word in getattr(segment, "words", None) or ()
                     )
                     timed_segments.append(
-                        TranscribeSegment(segment.text.strip(), segment.start, segment.end, words)
+                        TranscribeSegment(segment.text.strip(), seg_start, seg_end, words)
                     )
         except Exception as exc:
             failure = exc
