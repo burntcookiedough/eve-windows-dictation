@@ -541,7 +541,9 @@ async def test_stalled_transport_cannot_pin_finalization_or_spooled_audio(lifecy
             await asyncio.wait_for(entered.wait(), timeout=10.0)
             # Fatal capture data must be released before blocked network I/O.
             assert not os.path.exists(path)
-        await asyncio.wait_for(asyncio.shield(task), timeout=10.0)
+        # Stay below the unpatched 5 s FRAME_SEND_TIMEOUT_SECONDS so a path that ignores the
+        # patched 20 ms deadline still fails here instead of finishing on the real timeout.
+        await asyncio.wait_for(asyncio.shield(task), timeout=3.0)
         assert not os.path.exists(path)
         assert processors[0].closed
         assert lifecycle_env.manager.active_count == 0
