@@ -11,11 +11,7 @@ handoffs out of public diffs and free of private data.
   `origin/trunk`.
 - Rebase onto fresh `origin/trunk` before opening a PR. Keep each PR focused on
   one purpose.
-- Assign one owner at a time to each high-conflict file.
-  - `server/src/transcription/processor.py`
-  - `server/src/websocket/handler.py`
-  - `app/src/main/index.ts`
-  - `.github/workflows/ci.yml`
+- Assign one owner at a time to each high-conflict file (`server/src/transcription/processor.py`, `server/src/websocket/handler.py`, `app/src/main/index.ts`, `.github/workflows/ci.yml`).
 - Merge only with all required checks green on the exact PR head, a clean review,
   and all conversations resolved. The required checks are `Trunk Integration Target`,
   `Version Consistency`, `App Test And Build`, and `Server Tests`.
@@ -92,11 +88,10 @@ integration merge. Confirm the `Trunk Integration Target` check passes on the
 final pull request before merging, and keep that check required in `trunk`
 branch protection.
 
-Before handoff, inspect the complete diff, run `git diff --check`, and run the
-smallest relevant Windows PowerShell validation. Local full `bun test` in `app/`
-is safe: Electron suites route through `app/tests/support/launch-electron.mjs`
-and skip unless `CI=true` or `EVE_ALLOW_LOCAL_ELECTRON=1`. Release-critical work also requires
-the applicable Gate plan/runbook and independent artifact/lifecycle verification.
+Before handoff, inspect the complete diff, run `git diff --check`, and run focused
+local checks in Windows PowerShell under the root [Windows safety rules](../../AGENTS.md#windows-safety).
+Hosted Windows CI owns desktop coverage. Release-critical work also requires the
+applicable Gate plan/runbook and independent artifact/lifecycle verification.
 
 Stop rather than guessing when scope, privacy, compatibility, or publication authority
 is unclear. The agent that implements a change does not own merge or publication
