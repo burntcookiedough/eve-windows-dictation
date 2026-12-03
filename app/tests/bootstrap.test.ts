@@ -70,7 +70,7 @@ describe('application identity bootstrap', () => {
           fakeApp.events.push(`prepare:${directoryName}`);
           return path.join(appDataPath, directoryName);
         },
-        beforeLoad: () => fakeApp.events.push('before-load'),
+        beforeLoad: () => { fakeApp.events.push('before-load'); },
       }
     );
 
@@ -101,7 +101,7 @@ describe('application identity bootstrap', () => {
         userDataDirectoryName: EVE_USER_DATA_DIRECTORY_NAME,
         prepareUserDataRoot: (appDataPath, directoryName) =>
           path.join(appDataPath, directoryName),
-        beforeLoad: () => fakeApp.events.push('before-load'),
+        beforeLoad: () => { fakeApp.events.push('before-load'); },
       }
     );
 
@@ -139,5 +139,18 @@ describe('application identity bootstrap', () => {
       'get:appData',
       'prepare:failed',
     ]);
+  });
+
+  test('pending profile deletion prevents startup from writing new data', async () => {
+    const fakeApp = new FakeApp();
+    const loaded = await bootstrapApplication(fakeApp, async () => {
+      fakeApp.events.push('load');
+    }, {
+      userDataDirectoryName: EVE_USER_DATA_DIRECTORY_NAME,
+      prepareUserDataRoot: path.join,
+      beforeLoad: () => false,
+    });
+    expect(loaded).toBeFalse();
+    expect(fakeApp.events).not.toContain('load');
   });
 });

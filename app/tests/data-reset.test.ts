@@ -62,6 +62,32 @@ test('a confirmed reset clears the profile and cannot be replayed on new data', 
   expect(fs.existsSync(newSettings)).toBeTrue();
 });
 
+test('a normal reopen finishes an authorized reset interrupted after History deletion', () => {
+  const history = put(path.join(profile, 'history.db'));
+  const settings = put(path.join(profile, 'settings.json'));
+  const outside = put(path.join(env.HF_HOME!, 'hub', 'model.bin'));
+  const argument = authorize();
+  const child = Bun.spawnSync([process.execPath, '-e', `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { applyDataReset } from ${JSON.stringify(new URL('../src/main/data-reset.ts', import.meta.url).href)};
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (file) => {
+      unlink(file);
+      if (path.basename(file) === 'history.db') process.exit(86);
+    };
+    applyDataReset(${JSON.stringify(appData)}, [${JSON.stringify(argument)}], ${JSON.stringify(env)});
+  `]);
+  expect(child.exitCode).toBe(86);
+  expect(fs.existsSync(history)).toBeFalse();
+  expect(fs.existsSync(settings)).toBeTrue();
+
+  expect(applyDataReset(appData, [], env)).toEqual([]);
+  expect(fs.readdirSync(profile)).toEqual([]);
+  expect(fs.existsSync(outside)).toBeTrue();
+  expect(applyDataReset(appData, [], env)).toBeNull();
+});
+
 test('profile reset unlinks nested directory links and refuses a redirected Eve root', () => {
   const outside = path.join(sandbox, 'outside');
   const sentinel = put(path.join(outside, 'settings.json'));
@@ -192,6 +218,6 @@ test.skipIf(process.platform !== 'win32')('a locked Windows file is reported and
     await lock.stdin.end();
     await lock.exited;
   }
-  expect(applyDataReset(appData, [authorize()], env)).toEqual([]);
-  expect(fs.existsSync(locked)).toBeFalse();
+  expect(applyDataReset(appData, [], env)).toEqual([]);
+  expect(fs.readdirSync(profile)).toEqual([]);
 }, 15_000);

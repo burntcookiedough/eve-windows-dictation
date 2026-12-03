@@ -285,15 +285,16 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
 
 async function readBoundedUtf8File(
   filePath: string,
-  maxBytes = MAX_METADATA_BYTES,
+  reportReadFailure = false,
 ): Promise<string | null> {
   try {
     const stats = await fs.promises.lstat(filePath);
-    if (!stats.isFile() || stats.isSymbolicLink() || stats.size > maxBytes) {
+    if (!stats.isFile() || stats.isSymbolicLink() || stats.size > MAX_METADATA_BYTES) {
       return null;
     }
     return await fs.promises.readFile(filePath, 'utf8');
-  } catch {
+  } catch (error) {
+    if (reportReadFailure && !(await isMissing(error))) throw error;
     return null;
   }
 }
@@ -977,6 +978,23 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
       }
     }
     return false;
+  };
+
+  // A crash after manifest deletion can leave an empty slot. Never recurse
+  // into an unverified directory or remove a slot protected by a live lease.
+  const recoverEmptyPackDirectory = async (directory: string, packId: string): Promise<void> => {
+    try {
+      const stats = await fs.promises.lstat(directory);
+      if (!stats.isDirectory() || stats.isSymbolicLink()) return;
+      await assertRegularDirectoryTarget(directory);
+      if ((await fs.promises.readdir(directory)).length !== 0) return;
+      if (await isPackLeased(packId)) {
+        throw new GpuPackError('busy', 'Pack is currently leased by active process', true);
+      }
+      await fs.promises.rmdir(directory);
+    } catch (error) {
+      if (!(await isMissing(error))) throw error;
+    }
   };
 
   const acquireMutationLock = async (
@@ -1712,6 +1730,7 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
       }
 
       const destination = packDirectory();
+      if (existing === 'invalid') await recoverEmptyPackDirectory(destination, descriptor!.packId);
       let destinationStats: fs.Stats | null = null;
       try {
         destinationStats = await fs.promises.lstat(destination);
@@ -1947,6 +1966,7 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
         return setState({ status: 'failed', code: 'busy', retryable: true });
       }
 
+      if (existing === 'invalid') await recoverEmptyPackDirectory(destination, descriptor!.packId);
       let destStats: fs.Stats | null = null;
       try {
         destStats = await fs.promises.lstat(destination);
@@ -2006,6 +2026,8 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
               const inspected = await inspectManagerOwnedPackDirectory(fullPath);
               if (inspected) {
                 await removeOwnedPackDirectory(fullPath, inspected);
+              } else {
+                await recoverEmptyPackDirectory(fullPath, packId);
               }
             }
           }
@@ -2026,25 +2048,25 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
           else if (
             /^(?:\.gpu-partial|asset)-[01](?:-[a-zA-Z0-9_-]+)?\.meta$/.test(entry.name)
           ) {
-            try {
-              const raw = await readBoundedUtf8File(fullPath);
-              if (raw) {
-                const indexMatch = entry.name.match(/^(?:\.gpu-partial|asset)-([01])/);
-                const meta = parseCanonicalPartialMetadata(raw, undefined, Number(indexMatch?.[1]));
-                if (meta) {
-                  const matchingPart = fullPath.slice(0, -5) + '.part';
-                  try {
-                    const partStats = await fs.promises.lstat(matchingPart);
-                    if (partStats.isFile() && !partStats.isSymbolicLink() &&
-                        partStats.size >= meta.verifiedBytes && partStats.size <= meta.compressedBytes &&
-                        await hashFilePrefix(matchingPart, meta.verifiedBytes) === meta.prefixSha256) {
-                      await fs.promises.unlink(matchingPart);
-                      await fs.promises.unlink(fullPath);
-                    }
-                  } catch {}
-                }
-              }
-            } catch {}
+            const raw = await readBoundedUtf8File(fullPath, true);
+            if (!raw) continue;
+            const index = Number(entry.name.match(/^(?:\.gpu-partial|asset)-([01])/)?.[1]);
+            const meta = parseCanonicalPartialMetadata(raw, undefined, index);
+            if (!meta) continue;
+
+            const matchingPart = fullPath.slice(0, -5) + '.part';
+            const partStats = await fs.promises.lstat(matchingPart).catch(async (error: unknown) => {
+              if (!(await isMissing(error))) throw error;
+              return null;
+            });
+            if (partStats) {
+              if (!partStats.isFile() || partStats.isSymbolicLink() ||
+                  partStats.size < meta.verifiedBytes || partStats.size > meta.compressedBytes ||
+                  await hashFilePrefix(matchingPart, meta.verifiedBytes) !== meta.prefixSha256) continue;
+              await fs.promises.unlink(matchingPart);
+            }
+            // Metadata can remain if its unlink failed after deleting the part.
+            await fs.promises.unlink(fullPath);
           }
         }
       }

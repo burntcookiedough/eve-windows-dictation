@@ -107,6 +107,7 @@ export class ServerManager {
   private lifecycleTail: Promise<void> = Promise.resolve();
   private lastLifecycleRequest: { kind: LifecycleRequestKind; promise: Promise<void> } | null = null;
   private cleaningUp = false;
+  private unidentifiedLegacyLaunches = 0;
   private childProcess: ChildProcess | null = null;
   private pidFile: ServerPidFile | null = null;
   private logs: ServerLogEntry[] = [];
@@ -1095,6 +1096,7 @@ export class ServerManager {
 
       const child = this.childProcess;
       childPid = child.pid;
+      if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches += 1;
       this.activeRuntimeConsumers = { pids: childPid ? [childPid] : [], identified: directRuntimeProcess && childPid !== undefined };
 
       let leaseReleased = false;
@@ -1261,6 +1263,7 @@ export class ServerManager {
       this.pidFile = pidData;
       boundServerPid = pidData.pid;
       verifiedServerKnown = true;
+      if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches -= 1;
       this.activeRuntimeConsumers = { pids: [...new Set([childPid, pidData.pid].filter((pid): pid is number => pid !== undefined))], identified: true };
 
       if (pidData.pid && processLease) {
@@ -1590,6 +1593,8 @@ export class ServerManager {
     const stopped = !this.childProcess && !(this.managed && this.pidFile) &&
       !this.activeRuntimeLease && this.retainedRuntimeLeases.size === 0;
     if (!stopped || !forDataReset) return stopped;
+    // A wrapper's exit does not establish the fate of its undiscovered daemon.
+    if (this.unidentifiedLegacyLaunches > 0) return false;
 
     // A startup interrupted by quit can leave a live PID before adoption completes.
     try {

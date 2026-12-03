@@ -173,6 +173,27 @@ describe('ServerManager stop, restart, exit, and termination paths', () => {
     expect(killSpy).not.toHaveBeenCalled();
   });
 
+  test.each([false, true])('data reset requires a legacy launcher to identify its daemon (direct runtime %p)', async (directRuntimeProcess) => {
+    const child = new MockChildProcess(21073);
+    let childAlive = true;
+    const manager = new ServerManager(undefined, {
+      ...createRunningDeps({
+        children: [child],
+        pidForSpawn: () => child.pid,
+        isProcessAlive: (pid) => (pid === child.pid && childAlive) || (!directRuntimeProcess && pid === 21074),
+        waitForProcessExit: async () => !childAlive,
+      }),
+      getServerCommand: () => ({ command: 'python.exe', args: ['main.py'], cwd: 'C:/mock-server', env: {}, directRuntimeProcess }),
+      waitForPidFile: async () => {
+        childAlive = false;
+        child.emit('exit', 1, null);
+        return null;
+      },
+    });
+    await manager.start();
+    expect(await manager.cleanup({ forDataReset: true })).toBe(directRuntimeProcess);
+  });
+
   test('stop() escalates from SIGTERM to SIGKILL and transitions to stopped', async () => {
     let alive = true;
     const waits: Array<{ pid: number; timeoutMs: number }> = [];

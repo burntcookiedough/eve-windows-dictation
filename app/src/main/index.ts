@@ -612,8 +612,8 @@ function setupMainWindowHandlers() {
   });
 }
 
-async function requestDataReset(window: BrowserWindow): Promise<void> {
-  if (dataResetDialogOpen || dataResetRequested || quitCleanupStarted) return;
+async function requestDataReset(window: BrowserWindow): Promise<boolean> {
+  if (dataResetDialogOpen || dataResetRequested || quitCleanupStarted) return false;
   dataResetDialogOpen = true;
   try {
     const { response } = await dialog.showMessageBox(window, {
@@ -626,9 +626,10 @@ async function requestDataReset(window: BrowserWindow): Promise<void> {
       cancelId: 0,
       noLink: true,
     });
-    if (response !== 1 || quitCleanupStarted || window.isDestroyed()) return;
+    if (response !== 1 || quitCleanupStarted || window.isDestroyed()) return false;
     dataResetRequested = true;
     quitForDataReset();
+    return true;
   } finally {
     dataResetDialogOpen = false;
   }

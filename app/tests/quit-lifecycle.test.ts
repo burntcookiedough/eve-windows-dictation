@@ -166,9 +166,11 @@ test('the reset relaunch is scheduled only after successful managed server clean
   await quitting;
   expect(p.events.slice(-3)).toEqual(['server', 'reset and relaunch', 'exit']);
 
-  const failed = probeMainShutdown(async () => false, { dataResetRequested: true });
-  await failed.fire();
-  expect(failed.events.slice(-3)).toEqual(['server', 'reset error', 'exit']);
+  for (const unconfirmed of [false, undefined]) {
+    const failed = probeMainShutdown(async () => unconfirmed, { dataResetRequested: true });
+    await failed.fire();
+    expect(failed.events.slice(-3)).toEqual(['server', 'reset error', 'exit']);
+  }
 });
 
 test.each([0, 1])('the main-process reset confirmation controls marker creation and relaunch (response %i)', async (choice) => {
@@ -182,7 +184,7 @@ test.each([0, 1])('the main-process reset confirmation controls marker creation 
   const mainFrame = {};
   const sender = { id: 42, mainFrame };
   const mainWindow = { isDestroyed: () => false, webContents: sender };
-  type Invoke = (event: { sender: typeof sender; senderFrame: object }, confirmed: boolean) => Promise<void>;
+  type Invoke = (event: { sender: typeof sender; senderFrame: object }, confirmed: boolean) => Promise<boolean>;
   const handlers = new Map<string, Invoke>();
   const confirmations: { defaultId: number; cancelId: number; buttons: string[] }[] = [];
   const response = Promise.withResolvers<{ response: number }>();
@@ -232,12 +234,12 @@ test.each([0, 1])('the main-process reset confirmation controls marker creation 
     expect(confirmations).toHaveLength(0);
     const event = { sender, senderFrame: mainFrame };
     const answer = invoke(event, choice === 0);
-    await invoke(event, true);
+    expect(await invoke(event, true)).toBeFalse();
     expect(confirmations).toHaveLength(1);
     expect(confirmations[0]?.buttons[confirmations[0].defaultId]).toBe('Cancel');
     expect(confirmations[0]?.cancelId).toBe(confirmations[0]?.defaultId);
     response.resolve({ response: choice });
-    await answer;
+    expect(await answer).toBe(choice === 1);
 
     // An ordinary quit after Cancel must still leave the profile untouched.
     expect(quits).toBe(choice);
@@ -253,6 +255,34 @@ test.each([0, 1])('the main-process reset confirmation controls marker creation 
   } finally {
     rmSync(appData, { recursive: true, force: true });
   }
+});
+
+test('Settings permits retry after cancellation or an IPC error and blocks repeats after confirmation', async () => {
+  const markup = readFileSync(new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url), 'utf8');
+  const script = markup.slice(markup.indexOf('>') + 1, markup.indexOf('</script>'));
+  const source = ts.createSourceFile('SettingsView.svelte.ts', script, ts.ScriptTarget.Latest, true);
+  const action = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'deleteAllEveData');
+  const { outputText } = ts.transpileModule(action!.getText(source), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  let requests = 0;
+  const errors: string[] = [];
+  const click: () => Promise<void> = runInNewContext(outputText + '\ndeleteAllEveData;', {
+    dataResetPending: false,
+    toast: (message: string) => { errors.push(message); },
+    window: { murmurMain: { deleteAllEveData: async () => {
+      requests += 1;
+      if (requests === 1) return false;
+      if (requests === 2) throw new Error('Synthetic IPC error');
+      return true;
+    } } },
+  });
+  await click();
+  await click();
+  await click();
+  await click();
+  expect(requests).toBe(3);
+  expect(errors).toEqual(['Eve could not start the data reset']);
 });
 
 test('a failing early quit step still closes History and stops the server', async () => {

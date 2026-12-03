@@ -468,6 +468,9 @@
     try {
       closeSettingsSheet();
       gpuPackState = await window.murmurMain.removeGpuPack();
+      if (gpuPackState.status === 'failed' && gpuPackState.code === 'storage_failed') {
+        gpuPackActionError = 'Some GPU support files could not be removed. Close any apps using them, then try Remove again.';
+      }
     } catch {
       gpuPackActionError = 'GPU support could not be removed. Try again.';
       try { gpuPackState = await window.murmurMain.getGpuPackState(); } catch {}
@@ -664,11 +667,10 @@
     if (dataResetPending) return;
     dataResetPending = true;
     try {
-      await window.murmurMain.deleteAllEveData();
+      dataResetPending = await window.murmurMain.deleteAllEveData();
     } catch {
-      toast('Eve could not start the data reset', 'error');
-    } finally {
       dataResetPending = false;
+      toast('Eve could not start the data reset', 'error');
     }
   }
 

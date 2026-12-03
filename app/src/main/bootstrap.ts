@@ -32,11 +32,12 @@ try {
     beforeLoad: (appDataPath) => {
       const failures = applyDataReset(appDataPath, process.argv);
       if (!failures) return;
-      freshProfile = !failures.includes('profile') && !failures.includes('authorization');
+      const profilePending = failures.includes('profile');
+      freshProfile = !profilePending && !failures.includes('authorization');
       if (failures.length === 0) return;
       const details = {
         authorization: 'Eve could not verify the reset request. Reopen Settings to try again.',
-        profile: 'Some Eve profile files could not be safely removed. Check for locked files, redirected folders, or a custom Hugging Face cache location.',
+        profile: 'Some Eve profile files could not be safely removed. Check for locked files, redirected folders, or a custom Hugging Face cache location. Open Eve again to retry.',
         gpu: 'Some GPU pack files were kept because they are in use, could not be removed, or could not be verified as Eve-owned.',
         login: 'Eve could not turn off Open at login.',
       };
@@ -45,7 +46,10 @@ try {
         title: 'Eve data reset incomplete',
         message: 'Eve could not finish deleting all data.',
         detail: failures.map(failure => details[failure]).join('\n\n'),
-      })).catch(() => log.warn('Could not display the data reset result'));
+      })).catch(() => log.warn('Could not display the data reset result'))
+        .finally(() => { if (profilePending) app.quit(); });
+      // The pending marker will retry on reopen. Do not create new data first.
+      if (profilePending) return false;
     },
     prepareUserDataRoot: (appDataPath, directoryName) => {
       const userDataPath = prepareUserDataRootSync(appDataPath, directoryName);

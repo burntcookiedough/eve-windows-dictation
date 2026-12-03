@@ -5,6 +5,7 @@ import path from 'node:path';
 import { EVE_USER_DATA_DIRECTORY_NAME } from './identity.js';
 
 const RESET_SWITCH = '--eve-reset-data=';
+const RESET_MARKER_PREFIX = '.delete-all-data-';
 const GPU_PACK_DIRECTORY = 'gpu-packs';
 const resetTokenPattern = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(-gpu)?(-login)?$/;
 
@@ -101,10 +102,6 @@ export async function clearGpuPackData(
   return cleared;
 }
 
-function markerPath(profile: string, token: string): string {
-  return path.join(profile, `.delete-all-data-${token}`);
-}
-
 export function createResetRelaunchArgument(
   appData: string,
   failures: { gpu: boolean; login: boolean },
@@ -113,7 +110,7 @@ export function createResetRelaunchArgument(
   const token = randomUUID() + (failures.gpu ? '-gpu' : '') + (failures.login ? '-login' : '');
   // The launch switch alone cannot authorize deletion. Only the confirmed
   // shutdown creates this one-use marker in the verified Eve profile.
-  fs.writeFileSync(markerPath(profile, token), '', { flag: 'wx' });
+  fs.writeFileSync(path.join(profile, RESET_MARKER_PREFIX + token), '', { flag: 'wx' });
   return RESET_SWITCH + token;
 }
 
@@ -123,6 +120,7 @@ export function isResetRelaunchArgument(argument: string): boolean {
 
 function clearProfile(
   profile: string,
+  markerName: string,
   sharedPaths: string[],
   platform: NodeJS.Platform,
 ): boolean {
@@ -136,7 +134,7 @@ function clearProfile(
     let empty = true;
     for (const name of fs.readdirSync(directory)) {
       const reservedName = platform === 'win32' ? name.toLowerCase() : name;
-      if (directory === profile && (reservedName === GPU_PACK_DIRECTORY || singletonFiles.includes(reservedName))) {
+      if (directory === profile && (name === markerName || reservedName === GPU_PACK_DIRECTORY || singletonFiles.includes(reservedName))) {
         empty = false;
         continue;
       }
@@ -193,27 +191,37 @@ export function applyDataReset(
   platform: NodeJS.Platform = process.platform,
 ): ResetFailure[] | null {
   const switches = argv.filter(isResetRelaunchArgument);
-  if (switches.length === 0) return null;
-  const token = switches[0]!.slice(RESET_SWITCH.length);
-  const parsed = switches.length === 1 ? resetTokenPattern.exec(token) : null;
-  if (!parsed) return ['authorization'];
-
   let profile: string;
+  let markerNames: string[];
   try {
     profile = resolveOwnedDirectory(appData, EVE_USER_DATA_DIRECTORY_NAME);
-    const marker = markerPath(profile, token);
-    const entry = fs.lstatSync(marker);
-    if (!entry.isFile() || entry.size !== 0 || entry.nlink !== 1) return ['authorization'];
-    fs.unlinkSync(marker);
+    markerNames = fs.readdirSync(profile).filter((name) =>
+      name.startsWith(RESET_MARKER_PREFIX) && resetTokenPattern.test(name.slice(RESET_MARKER_PREFIX.length)));
   } catch {
-    return ['authorization'];
+    return switches.length ? ['authorization'] : ['profile'];
+  }
+  if (markerNames.length === 0) return switches.length ? ['authorization'] : null;
+  const markerName = markerNames[0]!;
+  const token = markerName.slice(RESET_MARKER_PREFIX.length);
+  if (markerNames.length !== 1 || switches.length > 1 || (switches[0] && switches[0] !== RESET_SWITCH + token)) {
+    return ['authorization', 'profile'];
+  }
+  const parsed = resetTokenPattern.exec(token)!;
+  const marker = path.join(profile, markerName);
+  try {
+    const entry = fs.lstatSync(marker);
+    if (!entry.isFile() || entry.size !== 0 || entry.nlink !== 1) return ['authorization', 'profile'];
+  } catch {
+    return ['authorization', 'profile'];
   }
 
   const failures: ResetFailure[] = [];
   if (parsed[2]) failures.push('gpu');
   if (parsed[3]) failures.push('login');
   try {
-    if (!clearProfile(profile, sharedHuggingFacePaths(env), platform)) failures.push('profile');
+    // Keep authorization durable until the profile is clear, including across a crash.
+    if (clearProfile(profile, markerName, sharedHuggingFacePaths(env), platform)) fs.unlinkSync(marker);
+    else failures.push('profile');
   } catch {
     failures.push('profile');
   }

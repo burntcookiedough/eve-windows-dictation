@@ -26,7 +26,7 @@ Developer data-reset tools have narrower scopes than the whole profile. See [loc
 
 ## Reset, uninstall, and manual data removal
 
-**Settings → App → Advanced → Delete all Eve data** asks for confirmation before deleting Eve settings, History and Insights, and local profile and cache files. It also removes the optional GPU pack and turns off **Open at login**. Eve stops active dictation and restarts with default settings. It keeps the shared Hugging Face cache, the separate legacy Murmur profile, and exports saved outside Eve's data folders. Eve reports an incomplete reset if files are locked or cannot be safely removed.
+**Settings → App → Advanced → Delete all Eve data** asks for confirmation before deleting Eve settings, History and Insights, and local profile and cache files. It also removes the optional GPU pack and turns off **Open at login**. Eve stops active dictation and restarts with default settings. It keeps the shared Hugging Face cache, the separate legacy Murmur profile, and exports saved outside Eve's data folders. If profile deletion is interrupted or blocked by locked files, Eve resumes it the next time it opens, before saving new data.
 
 Normal Windows uninstall removes the Eve program files (normally `%LOCALAPPDATA%\Programs\Eve`), the Start Menu shortcut, and the per-user uninstall registry entry.
 
