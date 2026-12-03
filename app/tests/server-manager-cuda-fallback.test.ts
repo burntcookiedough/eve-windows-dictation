@@ -72,7 +72,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1500): Promise<void
   throw new Error('Timed out waiting for condition');
 }
 
-function createGpuPackStub(packId = 'pack-gpu-123', onRelease?: () => void) {
+function createGpuPackStub(packId = 'pack-gpu-123', onRelease?: () => void | Promise<void>) {
   const runtime: ValidatedGpuRuntime = {
     packId,
     directory: 'C:/mock-gpu-pack',
@@ -97,7 +97,7 @@ function createGpuPackStub(packId = 'pack-gpu-123', onRelease?: () => void) {
         },
         release: async () => {
           releaseCount += 1;
-          onRelease?.();
+          await onRelease?.();
         },
       };
     },
@@ -112,10 +112,12 @@ function createGpuPackStub(packId = 'pack-gpu-123', onRelease?: () => void) {
 }
 
 describe('ServerManager GPU startup deadline (#308)', () => {
-  function simulateStartup({ stallBefore, downloading = false, gpuExits = true }: {
+  function simulateStartup({ stallBefore, downloading = false, gpuExits = true, releaseGpuLease, firstHealthResponseMs }: {
     stallBefore?: 'pid' | 'health';
     downloading?: boolean;
     gpuExits?: boolean;
+    releaseGpuLease?: () => Promise<void>;
+    firstHealthResponseMs?: number;
   } = {}) {
     const events: string[] = [];
     globalThis.fetch = (async () => {
@@ -125,7 +127,10 @@ describe('ServerManager GPU startup deadline (#308)', () => {
     const gpuPid = 30801;
     const cpuPid = 30802;
     const alive = new Set<number>();
-    const gpuPack = createGpuPackStub('watchdog-pack', () => events.push('release GPU lease'));
+    const gpuPack = createGpuPackStub('watchdog-pack', () => {
+      events.push('release GPU lease');
+      return releaseGpuLease?.();
+    });
     const version = '0.9.0-beta.4';
     let now = 0;
     let polls = 0;
@@ -146,7 +151,10 @@ describe('ServerManager GPU startup deadline (#308)', () => {
         model: 'large-v3-turbo', size_gb: 1.6, status: 'downloading', phase: 'downloading', downloaded_bytes: 0,
       } : undefined,
     };
-    let gpuHealth = gpuLoading;
+    let gpuHealth: HealthState = firstHealthResponseMs === undefined ? gpuLoading : {
+      ...gpuLoading,
+      engineStatus: { current: 'whisper', status: 'ready' },
+    };
     const manager = new ServerManager(gpuPack.manager, {
       isPackaged: true,
       appVersion: version,
@@ -176,21 +184,25 @@ describe('ServerManager GPU startup deadline (#308)', () => {
       waitForPidFile: async (_read, timeoutMs) => {
         if (spawnEnvs.length === 1) {
           pidWaitMs = timeoutMs;
-          now += stallBefore === 'pid' ? timeoutMs : 45_000;
+          now += stallBefore === 'pid' ? timeoutMs : firstHealthResponseMs === undefined ? 45_000 : timeoutMs - 5;
           if (stallBefore === 'pid') return null;
         }
         const pid = spawnEnvs.length === 1 ? gpuPid : cpuPid;
         return { pid, port: pid, startedAt: Date.now() };
       },
-      waitForHealth: async (port, timeoutMs) => {
+      waitForHealth: firstHealthResponseMs === undefined ? async (port, timeoutMs) => {
         if (port !== gpuPid) return cpuHealth;
         healthWaitMs = timeoutMs;
         if (stallBefore !== 'health') return gpuLoading;
         now += timeoutMs;
         return null;
-      },
+      } : undefined,
       getHealthState: async (port, timeoutMs = Infinity) => {
         polls += 1;
+        if (port === gpuPid && firstHealthResponseMs !== undefined && polls === 1) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(firstHealthResponseMs, timeoutMs)));
+          if (firstHealthResponseMs > timeoutMs) return { healthy: false };
+        }
         if (port === gpuPid && healthResponseMs > timeoutMs) return { healthy: false };
         return port === gpuPid ? gpuHealth : cpuHealth;
       },
@@ -232,6 +244,42 @@ describe('ServerManager GPU startup deadline (#308)', () => {
         pidWaitMs: GPU_STARTUP_TIMEOUT_MS,
         healthWaitMs: stage === 'pid' ? undefined : GPU_STARTUP_TIMEOUT_MS - 45_000,
       });
+    } finally {
+      stopPolling(startup.manager);
+    }
+  });
+
+  test('retries a lease release shared by timeout shutdown and the GPU exit event before CPU startup', async () => {
+    const firstRelease = Promise.withResolvers<void>();
+    let releaseAttempts = 0;
+    const startup = simulateStartup({
+      stallBefore: 'pid',
+      releaseGpuLease: async () => {
+        releaseAttempts += 1;
+        if (releaseAttempts === 1) await firstRelease.promise;
+      },
+    });
+    const starting = startup.manager.start();
+    try {
+      await waitFor(() => releaseAttempts === 1);
+      expect(startup.spawnEnvs).toHaveLength(1);
+      firstRelease.reject(Object.assign(new Error('Synthetic lease unlink failure'), { code: 'EACCES' }));
+      await starting;
+      expectCpuFallback(startup);
+      expect(releaseAttempts).toBe(2);
+    } finally {
+      firstRelease.resolve();
+      await starting;
+      stopPolling(startup.manager);
+    }
+  });
+
+  test('accepts the first healthy response when PID discovery leaves only five milliseconds', async () => {
+    const startup = simulateStartup({ firstHealthResponseMs: 20 });
+    try {
+      await startup.manager.start();
+      expect(startup.spawnEnvs).toHaveLength(1);
+      expect(startup.manager.getState().engineStatus?.status).toBe('ready');
     } finally {
       stopPolling(startup.manager);
     }

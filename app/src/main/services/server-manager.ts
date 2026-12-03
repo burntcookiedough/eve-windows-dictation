@@ -1328,7 +1328,7 @@ export class ServerManager {
       }
 
       // Wait for health check to pass
-      const health = await this.waitForHealth(pidData.port, startupWait(START_HEALTH_TIMEOUT_MS));
+      const health = await this.waitForHealth(pidData.port, startupWait(START_HEALTH_TIMEOUT_MS), gpuDeadline !== undefined);
       if (!health) {
         if (gpuDeadline !== undefined && this.isProcessAlive(pidData.pid)) {
           return this.restartWithoutGpu(this.gpuStartupTimeoutNotice());
@@ -1407,28 +1407,25 @@ export class ServerManager {
   /**
    * Wait for health check to pass.
    */
-  private async waitForHealth(port: number, timeoutMs: number): Promise<HealthState | null> {
+  private async waitForHealth(port: number, timeoutMs: number, fullProbeWindow = false): Promise<HealthState | null> {
     if (this.deps?.waitForHealth) return this.deps.waitForHealth(port, timeoutMs);
     const deadline = performance.now() + timeoutMs;
-    while (true) {
+    do {
       const remainingMs = deadline - performance.now();
-      if (remainingMs <= 0) return null;
-
-      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      if (!fullProbeWindow && remainingMs <= 0) return null;
+      // CUDA startup gets a complete probe before declaring a timeout.
+      const probeTimeoutMs = fullProbeWindow ? HEALTH_REQUEST_TIMEOUT_MS : Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingMs);
+      let probeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         const health = await Promise.race([
-          this.getHealthState(port, Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingMs)),
+          this.getHealthState(port, probeTimeoutMs),
           new Promise<null>((resolve) => {
-            deadlineTimer = setTimeout(() => resolve(null), remainingMs);
+            probeTimer = setTimeout(() => resolve(null), probeTimeoutMs);
           }),
         ]);
-        if (health?.healthy) {
-          return health;
-        }
+        if (health?.healthy) return health;
       } finally {
-        if (deadlineTimer !== undefined) {
-          clearTimeout(deadlineTimer);
-        }
+        if (probeTimer !== undefined) clearTimeout(probeTimer);
       }
 
       const remainingAfterCheckMs = deadline - performance.now();
@@ -1437,7 +1434,8 @@ export class ServerManager {
       await new Promise((resolve) => {
         setTimeout(resolve, Math.min(500, remainingAfterCheckMs));
       });
-    }
+    } while (performance.now() < deadline);
+    return null;
   }
 
   /**
@@ -1520,7 +1518,7 @@ export class ServerManager {
     const daemonPid = this.pidFile?.pid;
     const daemonStartedAt = this.pidFile?.startedAt ?? 0;
     const lease = this.activeRuntimeLease;
-    const runtimeConsumersIdentified = this.activeRuntimeConsumers.identified;
+    const runtimeConsumers = this.activeRuntimeConsumers;
     const pids = [...new Set([childPid, daemonPid])].filter((pid): pid is number => pid !== undefined);
 
     let stoppedGracefully = false;
@@ -1571,7 +1569,7 @@ export class ServerManager {
         }
       }
 
-      if (lease && !daemonPid && !runtimeConsumersIdentified) {
+      if (lease && !daemonPid && !runtimeConsumers.identified) {
         this.updateStatus('error', 'Server identity could not be confirmed; GPU support remains protected');
         return;
       }
@@ -1589,6 +1587,9 @@ export class ServerManager {
         try {
           await this.releaseRuntimeLease(lease);
         } catch (leaseErr) {
+          // The shared release failed. Retry through normal lease cleanup and
+          // keep tracking it if the file still cannot be removed.
+          this.retainedRuntimeLeases.set(lease, runtimeConsumers);
           log.warn('Failed to release runtime lease on stop', { error: leaseErr });
         }
       }
