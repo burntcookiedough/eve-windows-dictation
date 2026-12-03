@@ -93,7 +93,7 @@ export function selectGpuFallbackWarning(
   return (
     state.diagnostics?.warnings?.find(
       (warning) =>
-        (warning.code === 'cuda_unavailable' || warning.code === 'cuda_dll_missing')
+        (warning.code === 'cuda_unavailable' || warning.code === 'cuda_dll_missing' || warning.code === 'cuda_load_timeout')
         && warning.message.startsWith(GPU_FALLBACK_WARNING_PREFIX),
     ) ?? null
   );

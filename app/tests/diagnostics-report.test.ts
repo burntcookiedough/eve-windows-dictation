@@ -11,6 +11,14 @@ function report(serverState: unknown): string {
 }
 
 describe('privacy-safe diagnostics report', () => {
+  test('reports CUDA startup timeout with a fixed message', () => {
+    const output = report({
+      diagnostics: { warnings: [{ code: 'cuda_load_timeout', message: 'private loader detail' }] },
+    });
+    expect(output).toContain('- cuda_load_timeout: CUDA model startup timed out.');
+    expect(output).not.toContain('private loader detail');
+  });
+
   test('formats an allowlisted healthy CUDA summary deterministically', () => {
     expect(report({
       status: 'running',

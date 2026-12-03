@@ -286,16 +286,16 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
 
 async function readBoundedUtf8File(
   filePath: string,
-  reportReadFailure = false,
+  { maxBytes = MAX_METADATA_BYTES, throwOnIoFailure = false }: { maxBytes?: number; throwOnIoFailure?: boolean } = {},
 ): Promise<string | null> {
   try {
     const stats = await fs.promises.lstat(filePath);
-    if (!stats.isFile() || stats.isSymbolicLink() || stats.size > MAX_METADATA_BYTES) {
+    if (!stats.isFile() || stats.isSymbolicLink() || stats.size > maxBytes) {
       return null;
     }
     return await fs.promises.readFile(filePath, 'utf8');
   } catch (error) {
-    if (reportReadFailure && !(await isMissing(error))) throw error;
+    if (throwOnIoFailure && !(await isMissing(error))) throw error;
     return null;
   }
 }
@@ -1151,7 +1151,7 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
       const match = /^(?:\.gpu-partial|asset)-([01])(?:-[a-zA-Z0-9_-]+)?\.meta$/.exec(entry.name);
       if (!entry.isFile() || !match) continue;
       const metaPath = path.join(root, entry.name);
-      const raw = await readBoundedUtf8File(metaPath, true);
+      const raw = await readBoundedUtf8File(metaPath, { throwOnIoFailure: true });
       const meta = raw && parseCanonicalPartialMetadata(raw, undefined, Number(match[1]));
       if (!meta) continue;
 
@@ -2295,13 +2295,16 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
             await leaseWrites;
             try {
               await ensureRoot();
-              const raw = await readBoundedUtf8File(leasePath);
+              const raw = await readBoundedUtf8File(leasePath, { throwOnIoFailure: true });
               if (!raw) return;
               const record = JSON.parse(raw);
               if (!isRecord(record) || record.packId !== leaseData.packId ||
                   record.leaseId !== leaseData.leaseId || record.pid !== leaseData.pid) return;
               await fs.promises.unlink(leasePath);
-            } catch {}
+            } catch (error) {
+              // An absent or replaced record cannot be released by this owner.
+              if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            }
           },
         };
       } catch {
