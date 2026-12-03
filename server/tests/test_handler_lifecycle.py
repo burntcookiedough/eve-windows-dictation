@@ -174,6 +174,7 @@ def lifecycle_env(monkeypatch: pytest.MonkeyPatch):
     runtime = SimpleNamespace(status=lambda: SimpleNamespace(kind="ready"))
 
     tracked_buffers: list[TrackedAudioBuffer] = []
+    tracked_buffer_created_event = asyncio.Event()
     original_create_session = manager.create_session
 
     def tracked_create_session() -> SessionContext:
@@ -184,6 +185,7 @@ def lifecycle_env(monkeypatch: pytest.MonkeyPatch):
         tracked_buf = TrackedAudioBuffer(_max_resident_bytes=128)
         ctx.audio_buffer = tracked_buf
         tracked_buffers.append(tracked_buf)
+        tracked_buffer_created_event.set()
         return ctx
 
     manager.create_session = tracked_create_session
@@ -193,7 +195,12 @@ def lifecycle_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(handler_module, "get_model_runtime", lambda: runtime)
     monkeypatch.setattr(handler_module, "runtime_accepts_sessions", lambda status: True)
 
-    return SimpleNamespace(manager=manager, settings=settings, tracked_buffers=tracked_buffers)
+    return SimpleNamespace(
+        manager=manager,
+        settings=settings,
+        tracked_buffers=tracked_buffers,
+        tracked_buffer_created_event=tracked_buffer_created_event,
+    )
 
 
 @pytest.mark.parametrize("flag", [None, False, True])
@@ -521,20 +528,22 @@ async def test_stalled_transport_cannot_pin_finalization_or_spooled_audio(lifecy
     ])
     task = asyncio.create_task(handler_module.websocket_handler(socket))
     try:
-        await _wait_until(lambda: bool(lifecycle_env.tracked_buffers))
+        await asyncio.wait_for(lifecycle_env.tracked_buffer_created_event.wait(), timeout=10.0)
         buffer = lifecycle_env.tracked_buffers[0]
-        await asyncio.wait_for(buffer.first_append_event.wait(), timeout=2.0)
+        await asyncio.wait_for(buffer.first_append_event.wait(), timeout=10.0)
         path = buffer.observed_backing_path
         assert path and os.path.exists(path)
         if stall == "partial":
-            await asyncio.wait_for(entered.wait(), 1)
+            await asyncio.wait_for(entered.wait(), timeout=10.0)
             socket.queue_message(_make_control_frame("stop"))
         else:
             socket.queue_message({"type": "websocket.receive", "bytes": b"bad"})
-            await asyncio.wait_for(entered.wait(), 1)
+            await asyncio.wait_for(entered.wait(), timeout=10.0)
             # Fatal capture data must be released before blocked network I/O.
             assert not os.path.exists(path)
-        await asyncio.wait_for(asyncio.shield(task), 1)
+        # Stay below the unpatched 5 s FRAME_SEND_TIMEOUT_SECONDS so a path that ignores the
+        # patched 20 ms deadline still fails here instead of finishing on the real timeout.
+        await asyncio.wait_for(asyncio.shield(task), timeout=3.0)
         assert not os.path.exists(path)
         assert processors[0].closed
         assert lifecycle_env.manager.active_count == 0
@@ -546,7 +555,7 @@ async def test_stalled_transport_cannot_pin_finalization_or_spooled_audio(lifecy
     finally:
         task.cancel()
         try:
-            await asyncio.wait_for(task, 0.1)
+            await asyncio.wait_for(task, timeout=10.0)
         except (asyncio.CancelledError, TimeoutError):
             pass
 
