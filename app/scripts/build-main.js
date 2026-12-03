@@ -17,6 +17,7 @@ const commonOptions = {
   external: [
     'electron',
     'better-sqlite3',
+    'koffi',
     'ws',
     'uiohook-napi',
   ],

@@ -3,22 +3,17 @@ import type { UiohookKeyboardEvent } from 'uiohook-napi';
 import { app, powerMonitor } from 'electron';
 import type { Hotkey } from '../../shared/types.js';
 import { getSetting } from './settings.js';
-import {
-  formatHotkey,
-  isAltKeycode,
-  isCtrlKeycode,
-  isMetaKeycode,
-  isModifierKey,
-  isShiftKeycode,
-} from './keycodes.js';
+import { formatHotkey, isModifierKey } from './keycodes.js';
 import {
   captureModifierChord,
   getRequiredModifiers,
   HotkeyGestureRecognizer,
   includesModifiers,
   isHotkeyPrefix,
+  isHotkeyTriggerKey,
 } from './hotkey-gesture.js';
 import type { KeyEventSnapshot, ModifierState } from './hotkey-gesture.js';
+import { readPhysicalModifiers } from './physical-modifiers.js';
 import { createLogger } from '../lib/logger.js';
 import { isPerfTraceEnabled } from './perf-trace.js';
 
@@ -37,15 +32,22 @@ interface HotkeyCallbacks {
   onLongShortcut: (hotkeyAt: number | undefined, keydownTick: number) => boolean;
 }
 
+type PhysicalModifierReader = () => ModifierState | null;
+
 let callbacks: HotkeyCallbacks | null = null;
 let isStarted = false;
-let heldCtrl = false;
-let heldAlt = false;
-let heldShift = false;
-let heldMeta = false;
+let physicalModifierReader: PhysicalModifierReader = readPhysicalModifiers;
 const quickRecognizer = new HotkeyGestureRecognizer();
 const longRecognizer = new HotkeyGestureRecognizer();
-let pendingQuick: { timer: ReturnType<typeof setTimeout>; dispatch: () => void } | null = null;
+let pendingQuick: {
+  timer: ReturnType<typeof setTimeout>;
+  dispatch: () => void;
+  requiredModifiers: ModifierState;
+} | null = null;
+
+export function setPhysicalModifierReaderForTests(reader: PhysicalModifierReader | null): void {
+  physicalModifierReader = reader ?? readPhysicalModifiers;
+}
 
 function cancelPendingQuick(): void {
   if (pendingQuick) clearTimeout(pendingQuick.timer);
@@ -67,28 +69,17 @@ function getCurrentLongHotkey(): Hotkey {
   return getSetting('longHotkey');
 }
 
-function updateHeldModifiers(e: UiohookKeyboardEvent, isDown: boolean): void {
-  if (isCtrlKeycode(e.keycode)) heldCtrl = isDown;
-  if (isAltKeycode(e.keycode)) heldAlt = isDown;
-  if (isShiftKeycode(e.keycode)) heldShift = isDown;
-  if (isMetaKeycode(e.keycode)) heldMeta = isDown;
-}
-
+// Always read live physical modifiers on Windows instead of trusting
+// libuiohook's cached e.*Key flags, which can stay stale after Secure Desktop
+// or UIPI transitions. Never OR e.keycode or e.*Key into the physical read.
 function currentModifiers(e: UiohookKeyboardEvent): ModifierState {
+  const physical = physicalModifierReader();
+  if (physical) return physical;
   return {
-    ctrl: heldCtrl || e.ctrlKey,
-    alt: heldAlt || e.altKey,
-    shift: heldShift || e.shiftKey,
-    meta: heldMeta || e.metaKey,
-  };
-}
-
-function heldModifiers(): ModifierState {
-  return {
-    ctrl: heldCtrl,
-    alt: heldAlt,
-    shift: heldShift,
-    meta: heldMeta,
+    ctrl: e.ctrlKey,
+    alt: e.altKey,
+    shift: e.shiftKey,
+    meta: e.metaKey,
   };
 }
 
@@ -100,24 +91,24 @@ function eventSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
   };
 }
 
-function keyUpSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
-  return {
-    keycode: e.keycode,
-    modifiers: heldModifiers(),
-    nowMs: Date.now(),
-  };
-}
-
 export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   callbacks = hotkeyCallbacks;
 
   uIOhook.on('keydown', (e) => {
     if (!isStarted) return;
+    const longHotkey = getCurrentLongHotkey();
+    const quickHotkey = getCurrentHotkey();
+    if (
+      !pendingQuick &&
+      !isHotkeyTriggerKey(e.keycode, quickHotkey) &&
+      !isHotkeyTriggerKey(e.keycode, longHotkey)
+    ) {
+      return;
+    }
+
     const hotkeyAt = isPerfTraceEnabled() ? performance.now() : undefined;
     const keydownTick = e.time;
-    updateHeldModifiers(e, true);
     const snapshot = eventSnapshot(e);
-    const longHotkey = getCurrentLongHotkey();
     const longAction = longRecognizer.keyDown(snapshot, longHotkey);
     if (longAction === 'hold-start' || longAction === 'double-tap') {
       if (pendingQuick) {
@@ -138,7 +129,6 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
       return;
     }
 
-    const quickHotkey = getCurrentHotkey();
     const action = quickRecognizer.keyDown(snapshot, quickHotkey);
     if (action !== 'hold-start' && action !== 'double-tap') return;
 
@@ -150,7 +140,11 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
       if (accepted === false) quickRecognizer.rejectActivePress();
     };
     if (isHotkeyPrefix(quickHotkey, longHotkey)) {
-      pendingQuick = { timer: setTimeout(dispatchPendingQuick, CHORD_GRACE_MS), dispatch };
+      pendingQuick = {
+        timer: setTimeout(dispatchPendingQuick, CHORD_GRACE_MS),
+        dispatch,
+        requiredModifiers: getRequiredModifiers(quickHotkey),
+      };
     } else {
       dispatch();
     }
@@ -158,9 +152,9 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
 
   uIOhook.on('keyup', (e) => {
     if (!isStarted) return;
-    updateHeldModifiers(e, false);
-    const snapshot = keyUpSnapshot(e);
     dispatchPendingQuick();
+    if (!quickRecognizer.hasActivePress && !longRecognizer.hasActivePress) return;
+    const snapshot = eventSnapshot(e);
     longRecognizer.keyUp(snapshot);
     const action = quickRecognizer.keyUp(snapshot);
     if (action === 'hold-end') {
@@ -177,8 +171,8 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
 
   powerMonitor.on('lock-screen', resetSessionKeyState);
   powerMonitor.on('suspend', resetSessionKeyState);
-  powerMonitor.on('unlock-screen', resetSessionKeyState);
-  powerMonitor.on('resume', resetSessionKeyState);
+  powerMonitor.on('unlock-screen', reconcileSessionKeyState);
+  powerMonitor.on('resume', reconcileSessionKeyState);
 
   // Clean up on app quit
   app.on('will-quit', () => {
@@ -192,11 +186,38 @@ function resetSessionKeyState(): void {
   if (endHold) callbacks?.onHoldEnd();
 }
 
+function reconcileSessionKeyState(): void {
+  if (!pendingQuick && !quickRecognizer.hasActivePress && !longRecognizer.hasActivePress) {
+    return;
+  }
+  const physical = physicalModifierReader();
+  if (pendingQuick) {
+    if (!physical || !includesModifiers(physical, pendingQuick.requiredModifiers)) {
+      cancelPendingQuick();
+      quickRecognizer.resetKeepingRejectedPress();
+    }
+  } else if (quickRecognizer.isHolding) {
+    if (!physical || !quickRecognizer.isActivePressPhysicallyHeld(physical)) {
+      quickRecognizer.resetKeepingRejectedPress();
+      callbacks?.onHoldEnd();
+    }
+  } else if (quickRecognizer.hasActivePress) {
+    if (!physical || !quickRecognizer.isActivePressPhysicallyHeld(physical)) {
+      quickRecognizer.resetKeepingRejectedPress();
+    }
+  }
+  if (longRecognizer.hasActivePress) {
+    if (!physical || !longRecognizer.isActivePressPhysicallyHeld(physical)) {
+      longRecognizer.resetKeepingRejectedPress();
+    }
+  }
+}
+
 export function unregisterHotkey(): void {
   powerMonitor.off('lock-screen', resetSessionKeyState);
   powerMonitor.off('suspend', resetSessionKeyState);
-  powerMonitor.off('unlock-screen', resetSessionKeyState);
-  powerMonitor.off('resume', resetSessionKeyState);
+  powerMonitor.off('unlock-screen', reconcileSessionKeyState);
+  powerMonitor.off('resume', reconcileSessionKeyState);
   resetKeyState();
   if (isStarted) {
     isStarted = false;
@@ -218,10 +239,6 @@ export function resetKeyState(options: { keepRejectedPresses?: boolean } = {}): 
     quickRecognizer.reset();
     longRecognizer.reset();
   }
-  heldCtrl = false;
-  heldAlt = false;
-  heldShift = false;
-  heldMeta = false;
 }
 
 // --- Hotkey Capture ---
@@ -258,8 +275,13 @@ export function startHotkeyCapture(): Promise<HotkeyCaptureResult> {
         return;
       }
 
+      const modifiers = currentModifiers(e);
       if (isModifierKey(e.keycode)) {
-        const modifierHotkey = captureModifierChord(eventSnapshot(e));
+        const modifierHotkey = captureModifierChord({
+          keycode: e.keycode,
+          modifiers,
+          nowMs: Date.now(),
+        });
         if (!modifierHotkey) {
           return;
         }
@@ -270,10 +292,10 @@ export function startHotkeyCapture(): Promise<HotkeyCaptureResult> {
 
       const hotkey: Hotkey = {
         keycode: e.keycode,
-        ctrlKey: e.ctrlKey,
-        altKey: e.altKey,
-        shiftKey: e.shiftKey,
-        metaKey: e.metaKey,
+        ctrlKey: modifiers.ctrl,
+        altKey: modifiers.alt,
+        shiftKey: modifiers.shift,
+        metaKey: modifiers.meta,
       };
 
       resolveCapturedHotkey(capture, hotkey);

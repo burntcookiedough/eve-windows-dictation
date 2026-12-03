@@ -36,20 +36,25 @@ function Assert-OverrideHash($Override,$LicenseFile,[string]$Name) {
 foreach($required in @('LICENSE','NOTICE.md','THIRD_PARTY_NOTICES.md')) { if(!(Test-Path (Join-Path $RepositoryRoot $required))){ throw "Missing project notice input: $required" } }
 function Resolve-NodePackage([string]$Name,[string]$FromDirectory) {
   $cursor=$FromDirectory
-  while($true) {
+  while(-not [string]::IsNullOrEmpty($cursor)) {
     $candidate=Join-Path $cursor (Join-Path 'node_modules' (Join-Path $Name 'package.json'))
     if(Test-Path -LiteralPath $candidate){return (Resolve-Path $candidate).Path}
+    if($cursor -eq $app){return $null}
     $parent=Split-Path $cursor -Parent
-    if($parent -eq $cursor){return $null}; $cursor=$parent
+    if([string]::IsNullOrEmpty($parent) -or $parent -eq $cursor){return $null}; $cursor=$parent
   }
+  return $null
 }
 $rootPackage=Get-Content (Join-Path $app 'package.json') -Raw | ConvertFrom-Json
-$pending=[System.Collections.Generic.Queue[string]]::new()
-foreach($property in $rootPackage.dependencies.PSObject.Properties){$pending.Enqueue($property.Name)}
+$pending=[System.Collections.Generic.Queue[object]]::new()
+foreach($property in $rootPackage.dependencies.PSObject.Properties){$pending.Enqueue([pscustomobject]@{Name=$property.Name;Optional=$false;From=$app})}
 $visited=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 while($pending.Count -gt 0) {
-  $requested=$pending.Dequeue(); $pkgPath=Resolve-NodePackage $requested $app
-  if($null -eq $pkgPath){throw "Production Node dependency could not be resolved: $requested"}
+  $entry=$pending.Dequeue(); $requested=$entry.Name; $pkgPath=Resolve-NodePackage $requested $entry.From
+  if($null -eq $pkgPath){
+    if($entry.Optional){continue}
+    throw "Production Node dependency could not be resolved: $requested"
+  }
   if(-not $visited.Add($pkgPath)){continue}
   $data=Get-Content $pkgPath -Raw|ConvertFrom-Json; if(!$data.name){throw "Node package lacks a name: $pkgPath"}
   $dir=Split-Path $pkgPath -Parent; $licenseFile=Get-ChildItem $dir -File|Where-Object {$_.Name -like 'LICENSE*' -or $_.Name -like 'COPYING*' -or $_.Name -like 'NOTICE*'}|Select-Object -First 1
@@ -57,7 +62,7 @@ while($pending.Count -gt 0) {
   Assert-OverrideHash $override $licenseFile ([string]$data.name)
   $license=Normalize-License ([string]$data.license); if(!$license -and $override){$license=Normalize-License ([string]$override.license)}; $source=if($licenseFile){Get-StableSource $licenseFile.FullName}elseif($override){[string]$override.source}elseif($license){"package metadata: $(Get-StableSource $pkgPath)"}else{''}
   Add-Component $data.name ([string]$data.version) 'node' ($pkgPath.Substring($RepositoryRoot.Length+1)) $license $source
-  foreach($groupName in @('dependencies','optionalDependencies')){$groupProperty=$data.PSObject.Properties[$groupName];if($null -ne $groupProperty){foreach($property in $groupProperty.Value.PSObject.Properties){$pending.Enqueue($property.Name)}}}
+  foreach($groupName in @('dependencies','optionalDependencies')){$groupProperty=$data.PSObject.Properties[$groupName];if($null -ne $groupProperty){foreach($property in $groupProperty.Value.PSObject.Properties){$pending.Enqueue([pscustomobject]@{Name=$property.Name;Optional=($groupName -eq 'optionalDependencies');From=$dir})}}}
 }
 $sitePackages=Join-Path $server '.venv\Lib\site-packages'
 if(!(Test-Path -LiteralPath $sitePackages)){throw "Managed Python site-packages is missing: $sitePackages"}

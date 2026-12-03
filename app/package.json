@@ -49,6 +49,7 @@
   "dependencies": {
     "better-sqlite3": "^12.6.2",
     "electron-store": "^11.0.2",
+    "koffi": "^3.4.0",
     "svelte": "^5.56.4",
     "uiohook-napi": "^1.5.4",
     "ws": "^8.21.0"
@@ -70,6 +71,9 @@
       "!dist/**/*.map",
       "resources/**/*",
       "!resources/generated/**/*"
+    ],
+    "asarUnpack": [
+      "**/node_modules/@koromix/koffi-win32-x64/**"
     ],
     "extraResources": [
       {

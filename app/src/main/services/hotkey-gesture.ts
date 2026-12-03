@@ -41,6 +41,18 @@ export class HotkeyGestureRecognizer {
     return this.activePress?.kind === 'hold';
   }
 
+  get hasActivePress(): boolean {
+    return this.activePress !== null;
+  }
+
+  isActivePressPhysicallyHeld(modifiers: ModifierState): boolean {
+    return (
+      this.activePress !== null &&
+      this.activePress.modifierOnly &&
+      requiredModifierStillHeld(modifiers, this.activePress.requiredModifiers)
+    );
+  }
+
   keyDown(event: KeyEventSnapshot, hotkey: Hotkey): HotkeyGestureAction | null {
     if (this.activePress || !matchesHotkeyDown(event, hotkey)) {
       return null;
@@ -105,6 +117,13 @@ export class HotkeyGestureRecognizer {
     if (this.activePress?.kind !== 'rejected') this.activePress = null;
     this.lastTapAtMs = 0;
   }
+}
+
+export function isHotkeyTriggerKey(keycode: number, hotkey: Hotkey): boolean {
+  if (isModifierKey(hotkey.keycode)) {
+    return isRequiredModifierEvent(keycode, getRequiredModifiers(hotkey));
+  }
+  return keycode === hotkey.keycode;
 }
 
 export function matchesHotkeyDown(event: KeyEventSnapshot, hotkey: Hotkey): boolean {
