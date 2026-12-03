@@ -43,7 +43,7 @@ describe.skipIf(!electronAllowed)('rendered Home experience', () => {
 
   test('shows truthful service phases and keeps retry available for managed errors', () => {
     expect(result.measurements.find((item) => item.phase === 'ready').status).toBe('ready');
-    expect(result.measurements.find((item) => item.phase === 'downloading').status).toContain('downloading · 48%');
+    expect(result.measurements.find((item) => item.phase === 'downloading').status).toContain('downloading model (48%)');
     expect(result.measurements.find((item) => item.phase === 'error').status).toContain('speech setup needs attention');
     expect(result.measurements.find((item) => item.phase === 'error').retryButton).toBeTrue();
   });

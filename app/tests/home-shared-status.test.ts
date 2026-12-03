@@ -64,6 +64,44 @@ describe('Home and shared server status', () => {
     }
   });
 
+  test('refreshes live announcement when the mapped recovery message changes within error phase', async () => {
+    const offlineError: ServerStatePayload = {
+      status: 'running',
+      managed: true,
+      engineStatus: { current: 'whisper', status: 'error', error_code: 'offline_cache_miss' },
+    };
+    const processExitError: ServerStatePayload = {
+      status: 'error',
+      managed: true,
+      error: 'Server process exited unexpectedly',
+    };
+    let publish: (state: ServerStatePayload) => void = () => { throw new Error('Server status is not subscribed'); };
+    (globalThis as { window: unknown }).window = {
+      murmurMain: {
+        getServerStatus: async () => offlineError,
+        onServerStateChange: (callback: typeof publish) => { publish = callback; return () => {}; },
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    initializeServerStatus();
+    try {
+      await Promise.resolve();
+      expect(get(serverStatusState)).toMatchObject({
+        phase: 'error',
+        announcement: 'Internet connection needed. Connect to the internet, then try again in Settings.',
+      });
+      publish(processExitError);
+      expect(get(serverStatusState)).toMatchObject({
+        phase: 'error',
+        announcement: 'Speech setup stopped. Try again in Settings, or restart Eve.',
+      });
+    } finally {
+      disposeServerStatus();
+    }
+  });
+
   test('initializes one subscription, reseeds on focus, and tears down only its own listener', async () => {
     let getCalls = 0;
     let stateSubscriptions = 0;

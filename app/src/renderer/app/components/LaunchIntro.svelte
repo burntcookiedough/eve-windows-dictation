@@ -25,10 +25,10 @@
 
   let statusText = $derived.by(() => {
     if (phase === 'ready') return 'ready';
-    if (phase === 'downloading' && typeof progressPercent === 'number' && Number.isFinite(progressPercent)) {
-      return `downloading · ${Math.round(progressPercent)}%`;
-    }
-    return getReadinessMessage(phase, { model: modelName }).title.toLowerCase();
+    return getReadinessMessage(phase, {
+      model: modelName,
+      percent: progressPercent,
+    }).title.toLowerCase();
   });
 
   function dismissStatic(): void {

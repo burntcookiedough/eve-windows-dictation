@@ -1,5 +1,5 @@
 import type { RecordingDelivery, RecordingState } from '../../shared/types';
-import { getReadinessMessage } from '../../shared/readiness-messages';
+import { findReadinessMessage, formatReadinessMessage } from '../../shared/readiness-messages';
 
 export const VOICE_THRESHOLD = 0.08;
 /** Long enough to ride out the gaps between words without the pill flapping. */
@@ -47,11 +47,12 @@ export function formatWordCount(wordCount: number | null): string {
   return wordCount === 1 ? '1 word' : `${wordCount.toLocaleString()} words`;
 }
 
-/** Warnings arrive as full sentences; the pill only has room for a few words. */
+/** Warnings carry the plain-language title and recovery step through to the pill and live announcement. */
 export function condenseWarning(code: string, message: string): string {
   const percentMatch = message.match(/(\d+)%/);
   const percent = percentMatch ? Number(percentMatch[1]) : null;
-  return getReadinessMessage(code, { percent, fallbackTitle: message }).title;
+  const mapped = findReadinessMessage(code, { percent });
+  return mapped ? formatReadinessMessage(mapped) : message;
 }
 
 export function holdVoice(level: number, now: number, openUntil: number): number {

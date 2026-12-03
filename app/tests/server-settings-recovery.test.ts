@@ -57,7 +57,7 @@ describe('Settings server-state recovery', () => {
       active: false,
       observed: false,
       applying: false,
-      message: 'The managed speech server stopped while model settings were being prepared. Restart it, then select and apply the model again.',
+      message: 'Model setup interrupted. Restart speech setup in Settings, then select your model again.',
     });
     expect(recoverInterruptedManagedPreparation(ready, lifecycle)).toBeNull();
   });

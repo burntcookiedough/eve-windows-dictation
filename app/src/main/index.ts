@@ -221,16 +221,9 @@ async function startRecording(
       managed: serverState?.managed,
     });
     const isError = serverState?.status === 'error';
-    const message = formatReadinessMessage(
-      isError
-        ? getReadinessMessage(resolveServerReadinessErrorCode(serverState))
-        : getReadinessMessage('connecting'),
-    );
-    showTransientOverlayError(
-      isError ? 'engine_failed' : 'engine_not_ready',
-      message,
-      sessionMode,
-    );
+    const code = isError ? resolveServerReadinessErrorCode(serverState) : 'connecting';
+    const message = formatReadinessMessage(getReadinessMessage(code));
+    showTransientOverlayError(code, message, sessionMode);
     return;
   }
 

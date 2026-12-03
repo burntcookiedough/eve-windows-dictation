@@ -1,8 +1,15 @@
-import type { ServerStatePayload } from './types.js';
+import { GPU_FALLBACK_WARNING_PREFIX } from './constants.js';
+import type { DiagnosticWarning, ServerStatePayload } from './types.js';
 
 export interface ReadinessMessage {
   title: string;
   nextStep: string;
+}
+
+export interface FormattedDiagnosticWarning {
+  message: string;
+  action?: string;
+  url?: string;
 }
 
 export interface ReadinessMessageOptions {
@@ -78,7 +85,7 @@ export function findReadinessMessage(
       };
     case 'checking':
       return {
-        title: 'Checking speech model files',
+        title: model ? `Checking ${model}` : 'Checking speech model files',
         nextStep: 'Keep Eve open until the check finishes.',
       };
     case 'downloading':
@@ -88,7 +95,7 @@ export function findReadinessMessage(
       };
     case 'loading':
       return {
-        title: 'Preparing speech model',
+        title: model ? `Preparing ${model}` : 'Preparing speech model',
         nextStep: 'Keep Eve open and try again in a moment.',
       };
     case 'engine_not_ready':
@@ -172,6 +179,26 @@ export function findReadinessMessage(
         title: 'GPU setup failed',
         nextStep: 'Switch to CPU in Settings, or restart Eve.',
       };
+    case 'cuda_dll_missing':
+      return {
+        title: 'GPU support unavailable',
+        nextStep: 'Update your NVIDIA driver or switch to CPU in Settings.',
+      };
+    case 'vc_redist_missing':
+      return {
+        title: 'Windows runtime component missing',
+        nextStep: 'Install the Microsoft Visual C++ Redistributable, then restart Eve.',
+      };
+    case 'nvidia_driver_old':
+      return {
+        title: 'NVIDIA driver needs an update',
+        nextStep: 'Update your NVIDIA driver and restart Eve.',
+      };
+    case 'diagnostics_refreshing':
+      return {
+        title: 'Checking system hardware',
+        nextStep: 'Wait a moment and check again.',
+      };
     case 'vram_exhausted':
       return {
         title: 'GPU memory low',
@@ -240,14 +267,16 @@ export function formatReadinessMessage(message: ReadinessMessage): string {
   return `${withPeriod(title)} ${withPeriod(nextStep)}`;
 }
 
+const GENERIC_ERROR_CODES = new Set(['preparation_failed', 'engine_failed', 'error']);
+
 /**
  * Resolve a stable readiness error code from server/model error payloads
  * without leaking raw exception or server terminology to the UI.
  */
 export function resolveReadinessErrorCode(input: ReadinessErrorInput): string {
-  if (typeof input.errorCode === 'string' && input.errorCode.trim().length > 0) {
-    const trimmed = input.errorCode.trim();
-    if (findReadinessMessage(trimmed)) return trimmed;
+  const explicitCode = typeof input.errorCode === 'string' ? input.errorCode.trim() : '';
+  if (explicitCode.length > 0 && !GENERIC_ERROR_CODES.has(explicitCode) && findReadinessMessage(explicitCode)) {
+    return explicitCode;
   }
 
   const combined = [input.downloadDetail, input.engineMessage, input.serverError]
@@ -281,6 +310,9 @@ export function resolveReadinessErrorCode(input: ReadinessErrorInput): string {
   if (combined.includes('repository could not be accessed') || combined.includes('repository not found') || combined.includes('gated')) {
     return 'repository_unavailable';
   }
+  if (combined.includes('cuda runtime dlls are missing') || combined.includes('ctranslate2 did not confirm cuda')) {
+    return 'cuda_dll_missing';
+  }
   if (combined.includes('cuda') || combined.includes('cudnn') || combined.includes('cublas')) {
     return 'cuda_unavailable';
   }
@@ -308,15 +340,43 @@ export function resolveReadinessErrorCode(input: ReadinessErrorInput): string {
   if (combined.includes('stopped while model settings were being prepared')) {
     return 'preparation_interrupted';
   }
-  return 'engine_failed';
+  return explicitCode.length > 0 && findReadinessMessage(explicitCode) ? explicitCode : 'engine_failed';
 }
 
 export function resolveServerReadinessErrorCode(
   state: Pick<ServerStatePayload, 'error' | 'engineStatus' | 'modelDownload'> | null | undefined,
 ): string {
   return resolveReadinessErrorCode({
+    errorCode: state?.engineStatus?.pending?.error_code ?? state?.engineStatus?.error_code,
     engineMessage: state?.engineStatus?.pending?.message ?? state?.engineStatus?.message,
     downloadDetail: state?.modelDownload?.detail,
     serverError: state?.error,
   });
+}
+
+/**
+ * Translate setup diagnostic warnings into plain language while preserving the
+ * PR #303 CPU fallback warning verbatim.
+ */
+export function formatDiagnosticWarning(warning: DiagnosticWarning): FormattedDiagnosticWarning {
+  if (warning.message.startsWith(GPU_FALLBACK_WARNING_PREFIX)) {
+    return {
+      message: warning.message,
+      action: warning.action,
+      url: warning.url,
+    };
+  }
+  const mapped = findReadinessMessage(warning.code);
+  if (!mapped) {
+    return {
+      message: warning.message,
+      action: warning.action,
+      url: warning.url,
+    };
+  }
+  return {
+    message: mapped.title,
+    action: mapped.nextStep || warning.action,
+    url: warning.url,
+  };
 }

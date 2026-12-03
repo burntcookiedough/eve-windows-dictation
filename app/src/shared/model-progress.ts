@@ -1,4 +1,5 @@
 import type { ModelDownloadState } from './types.js';
+import { formatReadinessMessage, getReadinessMessage } from './readiness-messages.js';
 
 export interface ModelProgressView {
   phase: 'checking' | 'downloading' | 'loading';
@@ -55,22 +56,24 @@ export function getModelProgressView(
       : null;
 
   if (phase === 'checking') {
+    const copy = getReadinessMessage('checking', { model: state.model });
     return {
       phase,
       stepLabel: 'Step 1 of 3',
-      title: `Checking ${state.model}`,
-      summary: 'Looking for an existing model download.',
+      title: copy.title,
+      summary: copy.nextStep,
       metrics: null,
       progressPercent: null,
     };
   }
 
   if (phase === 'loading') {
+    const copy = getReadinessMessage('loading', { model: state.model });
     return {
       phase,
       stepLabel: 'Step 3 of 3',
-      title: `Preparing ${state.model}`,
-      summary: 'Download complete. Loading the speech model into memory.',
+      title: copy.title,
+      summary: copy.nextStep,
       metrics: 'This step depends on disk and GPU speed.',
       progressPercent: 100,
     };
@@ -108,13 +111,17 @@ export function getModelProgressView(
     metricParts.push('Estimating time remaining…');
   }
 
+  const copy = getReadinessMessage('downloading', {
+    model: state.model,
+    percent: progressPercent,
+  });
   return {
     phase,
     stepLabel: 'Step 2 of 3',
-    title: `Downloading ${state.model}`,
+    title: copy.title,
     summary: state.current_file
-      ? `Fetching ${state.current_file}. Keep Eve open.`
-      : 'Fetching the speech model. Keep Eve open.',
+      ? `Fetching ${state.current_file}. ${copy.nextStep}`
+      : copy.nextStep,
     metrics: metricParts.join(' • '),
     progressPercent,
   };
@@ -125,21 +132,19 @@ export function getModelProgressShortSummary(
 ): string | null {
   const view = getModelProgressView(state);
   if (!view) return null;
-  if (view.phase === 'checking') return 'Checking speech model files.';
-  if (view.phase === 'loading') return 'Download complete — loading the speech model into memory.';
-
-  const details: string[] = [];
-  if (view.progressPercent !== null) {
-    details.push(`${Math.round(view.progressPercent)}%`);
+  if (view.phase !== 'downloading') {
+    return formatReadinessMessage(getReadinessMessage(view.phase, { model: state?.model }));
   }
+
+  const base = formatReadinessMessage(
+    getReadinessMessage('downloading', { model: state?.model, percent: view.progressPercent }),
+  );
   if (
     state?.eta_seconds !== undefined &&
     Number.isFinite(state.eta_seconds) &&
     state.eta_seconds >= 0
   ) {
-    details.push(`about ${formatProgressDuration(state.eta_seconds)} remaining`);
+    return `${base} About ${formatProgressDuration(state.eta_seconds)} remaining.`;
   }
-  return details.length > 0
-    ? `Downloading speech model — ${details.join(', ')}.`
-    : 'Downloading speech model — estimating time remaining.';
+  return base;
 }

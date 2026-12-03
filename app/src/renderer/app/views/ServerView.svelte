@@ -4,6 +4,7 @@
   import type { ServerStatePayload, ServerLogEntry } from '$shared/types';
   import { shouldShowModelProgress } from '$shared/model-progress';
   import {
+    formatDiagnosticWarning,
     formatReadinessMessage,
     getReadinessMessage,
     resolveReadinessErrorCode,
@@ -70,7 +71,9 @@
         : statusConfig[serverState.status]
   );
   let engineReady = $derived(serverState.engineStatus?.status === 'ready');
-  let diagnosticWarnings = $derived(serverState.diagnostics?.warnings ?? []);
+  let diagnosticWarnings = $derived(
+    (serverState.diagnostics?.warnings ?? []).map(formatDiagnosticWarning),
+  );
   let modelDownload = $derived(serverState.modelDownload);
   let showModelProgress = $derived(shouldShowModelProgress(modelDownload));
   let modelDownloadError = $derived(modelDownload?.status === 'error');
@@ -85,8 +88,8 @@
       : null
   );
   let downloadFailure = $derived(
-    modelDownloadError
-      ? getReadinessMessage(resolveReadinessErrorCode({ downloadDetail: modelDownload?.detail }))
+    modelDownloadError && !engineFailure
+      ? getReadinessMessage(resolveServerReadinessErrorCode(serverState))
       : null
   );
   let logBodySize = $derived(getServerLogBodySize(logsLoadState, logs.length));

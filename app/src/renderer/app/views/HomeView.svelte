@@ -47,17 +47,13 @@
     if (serverSnapshot.phase === 'ready') {
       return serverSnapshot.state?.pasteReadiness === 'degraded' ? 'ready · paste unavailable' : 'ready';
     }
-    if (serverSnapshot.phase === 'downloading') {
-      const percent = model?.progress_percent;
-      return typeof percent === 'number' && Number.isFinite(percent)
-        ? `downloading · ${Math.round(percent)}%`
-        : getReadinessMessage('downloading').title.toLowerCase();
-    }
-    if (serverSnapshot.phase === 'preparing') return 'dictation ready · paste starting';
-    if (serverSnapshot.phase === 'error') {
-      return getReadinessMessage(resolveServerReadinessErrorCode(serverSnapshot.state)).title.toLowerCase();
-    }
-    return getReadinessMessage(serverSnapshot.phase, { model: model?.model }).title.toLowerCase();
+    const code = serverSnapshot.phase === 'error'
+      ? resolveServerReadinessErrorCode(serverSnapshot.state)
+      : serverSnapshot.phase;
+    return getReadinessMessage(code, {
+      model: model?.model,
+      percent: model?.progress_percent,
+    }).title.toLowerCase();
   });
 
   let statusAction = $derived.by(() => {

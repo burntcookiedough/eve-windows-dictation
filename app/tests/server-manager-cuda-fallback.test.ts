@@ -649,9 +649,9 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     }).outputText;
 
     for (const [serverState, expectedCode] of [
-      [{ status: 'stopping', managed: true }, 'engine_not_ready'],
-      [{ status: 'starting', managed: true }, 'engine_not_ready'],
-      [{ status: 'error', managed: true, error: 'Failed to start server' }, 'engine_failed'],
+      [{ status: 'stopping', managed: true }, 'connecting'],
+      [{ status: 'starting', managed: true }, 'connecting'],
+      [{ status: 'error', managed: true, error: 'Failed to start server' }, 'server_unresponsive'],
     ] as const) {
       const overlayErrors: Array<{ code: string; message: string; mode: string }> = [];
       const context = {

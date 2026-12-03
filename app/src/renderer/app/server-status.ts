@@ -127,18 +127,22 @@ function publish(state: ServerStatePayload | null): void {
   const phase = getServerStatusPhase(state);
   const nextMilestone = milestone(state);
   const phaseChanged = phase !== current.phase;
-  const readinessChanged = phase === 'ready' && state?.pasteReadiness !== current.state?.pasteReadiness;
   const milestoneChanged = phase === 'downloading' && nextMilestone !== null && nextMilestone !== announcedMilestone;
-  const announcement = phaseChanged || readinessChanged || milestoneChanged
-    ? (milestoneChanged
-        ? formatReadinessMessage(
-            getReadinessMessage('downloading', {
-              percent: nextMilestone,
-              model: state?.modelDownload?.model,
-            }),
-          )
-        : getServerStatusAnnouncement(phase, state))
-    : current.announcement;
+  const nextAnnouncement = getServerStatusAnnouncement(phase, state);
+  const announcement = phase === 'downloading'
+    ? milestoneChanged
+      ? formatReadinessMessage(
+          getReadinessMessage('downloading', {
+            percent: nextMilestone,
+            model: state?.modelDownload?.model,
+          }),
+        )
+      : phaseChanged
+        ? nextAnnouncement
+        : current.announcement
+    : phaseChanged || nextAnnouncement !== current.announcement
+      ? nextAnnouncement
+      : current.announcement;
 
   announcedMilestone = nextMilestone;
   current = { ...current, state, phase, announcement };

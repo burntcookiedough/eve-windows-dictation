@@ -1,10 +1,20 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { compile, preprocess } from 'svelte/compiler';
+import { render as renderSvelteServer } from 'svelte/server';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import {
+  formatDiagnosticWarning,
   formatReadinessMessage,
   getReadinessMessage,
   resolveReadinessErrorCode,
   resolveServerReadinessErrorCode,
 } from '../src/shared/readiness-messages';
+import { GPU_FALLBACK_WARNING_PREFIX } from '../src/shared/constants';
+import type { ServerStatePayload } from '../src/shared/types';
 import { condenseWarning } from '../src/renderer/overlay/pill-view';
 
 describe('shared readiness message mapping', () => {
@@ -53,19 +63,94 @@ describe('shared readiness message mapping', () => {
     }
   });
 
-  test('shares exact titles between overlay condenseWarning and getReadinessMessage', () => {
+  test('shares exact titles and recovery steps between overlay condenseWarning and getReadinessMessage', () => {
     for (const code of [
       'audio_capture_NotAllowedError',
       'audio_capture_NotFoundError',
       'audio_capture_AudioCaptureError',
       'insufficient_space',
       'cuda_unavailable',
+      'cuda_dll_missing',
       'engine_failed',
       'vram_exhausted',
     ]) {
       const full = formatReadinessMessage(getReadinessMessage(code));
-      expect(condenseWarning(code, full)).toBe(getReadinessMessage(code).title);
+      expect(condenseWarning(code, full)).toBe(full);
     }
+  });
+
+  test('consumes existing engine error_code over generic download detail on 401 failure', () => {
+    const code = resolveServerReadinessErrorCode({
+      engineStatus: {
+        current: 'whisper',
+        status: 'error',
+        error_code: 'authentication_failed',
+        message: 'Unexpected auth wording',
+      },
+      modelDownload: {
+        model: 'custom/private',
+        size_gb: 1.5,
+        status: 'error',
+        detail: 'download failed',
+      },
+    });
+    expect(code).toBe('authentication_failed');
+    expect(formatReadinessMessage(getReadinessMessage(code))).toBe(
+      'Model access denied. Check your model access or choose another model in Settings.',
+    );
+
+    const cudaCode = resolveServerReadinessErrorCode({
+      engineStatus: {
+        current: 'whisper',
+        status: 'error',
+        pending: {
+          engine: 'whisper',
+          status: 'error',
+          error_code: 'cuda_dll_missing',
+          message: 'Native CUDA detail',
+        },
+      },
+    });
+    expect(cudaCode).toBe('cuda_dll_missing');
+    expect(formatReadinessMessage(getReadinessMessage(cudaCode))).toBe(
+      'GPU support unavailable. Update your NVIDIA driver or switch to CPU in Settings.',
+    );
+  });
+
+  test('maps CUDA/setup diagnostics to plain copy while preserving the PR #303 GPU fallback warning', () => {
+    expect(formatDiagnosticWarning({
+      code: 'cuda_unavailable',
+      message: 'CUDA was requested but is not available.',
+      action: 'Install a compatible NVIDIA driver or switch to CPU mode in Settings > Server.',
+      severity: 'warning',
+    })).toEqual({
+      message: 'GPU setup failed',
+      action: 'Switch to CPU in Settings, or restart Eve.',
+      url: undefined,
+    });
+
+    expect(formatDiagnosticWarning({
+      code: 'cuda_dll_missing',
+      message: 'CTranslate2 did not confirm CUDA runtime support.',
+      action: 'Check the CTranslate2 CUDA runtime and compatible NVIDIA driver, or switch to CPU mode in Settings > Server.',
+      url: 'https://example.invalid/driver',
+      severity: 'warning',
+    })).toEqual({
+      message: 'GPU support unavailable',
+      action: 'Update your NVIDIA driver or switch to CPU in Settings.',
+      url: 'https://example.invalid/driver',
+    });
+
+    expect(formatDiagnosticWarning({
+      code: 'cuda_unavailable',
+      message: `${GPU_FALLBACK_WARNING_PREFIX} using small on CPU for this session.`,
+      action: 'Restart Eve to try GPU again.',
+      severity: 'warning',
+    })).toEqual({
+      message: `${GPU_FALLBACK_WARNING_PREFIX} using small on CPU for this session.`,
+      action: 'Restart Eve to try GPU again.',
+      url: undefined,
+    });
   });
 
   test('classifies server and model errors to actionable codes', () => {
@@ -111,5 +196,105 @@ describe('shared readiness message mapping', () => {
       engineStatus: { current: 'whisper', status: 'error', message: 'Unknown native error' },
       modelDownload: undefined,
     })).toBe('engine_failed');
+  });
+});
+
+describe('ServerView readiness and diagnostic rendering', () => {
+  let workDir: string;
+  let renderServerView: (state: ServerStatePayload) => string;
+
+  beforeAll(async () => {
+    workDir = mkdtempSync(join(tmpdir(), 'eve-server-view-ssr-'));
+    const modelProgressUrl = new URL('../src/shared/model-progress.ts', import.meta.url).href;
+    const readinessUrl = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
+    const serverLogUrl = new URL('../src/renderer/app/server-log.ts', import.meta.url).href;
+
+    const statusStubPath = join(workDir, 'server-status-stub.mjs');
+    writeFileSync(
+      statusStubPath,
+      `import { writable } from ${JSON.stringify(import.meta.resolve('svelte/store'))};
+      export const serverStatusState = writable({ phase: 'error', announcement: '', state: null });
+      `,
+    );
+    const statusStubUrl = pathToFileURL(statusStubPath).href;
+
+    const cardStubPath = join(workDir, 'model-progress-card-stub.mjs');
+    writeFileSync(cardStubPath, 'export default function ModelProgressCard() { return ""; }\n');
+    const cardStubUrl = pathToFileURL(cardStubPath).href;
+
+    const svelteSource = readFileSync(new URL('../src/renderer/app/views/ServerView.svelte', import.meta.url), 'utf8');
+    const preprocessed = await preprocess(svelteSource, vitePreprocess(), { filename: 'ServerView.svelte' });
+    let compiled = compile(preprocessed.code, { filename: 'ServerView.svelte', generate: 'server', dev: false }).js.code
+      .replaceAll('svelte/internal/server', import.meta.resolve('svelte/internal/server'))
+      .replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(import.meta.resolve('svelte'))}`)
+      .replace(/from ['"]\.\.\/components\/ModelProgressCard\.svelte['"]/g, `from ${JSON.stringify(cardStubUrl)}`)
+      .replace(/from ['"]\$shared\/model-progress['"]/g, `from ${JSON.stringify(modelProgressUrl)}`)
+      .replace(/from ['"]\$shared\/readiness-messages['"]/g, `from ${JSON.stringify(readinessUrl)}`)
+      .replace(/from ['"]\.\.\/server-status['"]/g, `from ${JSON.stringify(statusStubUrl)}`)
+      .replace(/from ['"]\.\.\/server-log['"]/g, `from ${JSON.stringify(serverLogUrl)}`);
+
+    const outPath = join(workDir, 'ServerView.mjs');
+    writeFileSync(outPath, compiled);
+    const mod = await import(pathToFileURL(outPath).href);
+    const statusMod = await import(statusStubUrl);
+
+    renderServerView = (state) => {
+      statusMod.serverStatusState.set({ phase: 'error', announcement: '', state });
+      return renderSvelteServer(mod.default).body;
+    };
+  });
+
+  afterAll(() => {
+    if (workDir) rmSync(workDir, { recursive: true, force: true });
+  });
+
+  test('shows one auth recovery message on 401 and routes CUDA diagnostics without Settings > Server', () => {
+    const html = renderServerView({
+      status: 'running',
+      managed: true,
+      engineStatus: {
+        current: 'whisper',
+        status: 'error',
+        error_code: 'authentication_failed',
+        message: 'Hugging Face authentication failed while preparing this model.',
+      },
+      modelDownload: {
+        model: 'custom/private',
+        size_gb: 1.5,
+        status: 'error',
+        detail: 'download failed',
+      },
+      diagnostics: {
+        generated_at: '2026-12-03T00:00:00Z',
+        cuda: { available: false, device: 'cuda' },
+        cuda_dlls: { available: false },
+        nvidia_driver: { available: true },
+        vc_redist: { required: false },
+        warnings: [
+          {
+            code: 'cuda_unavailable',
+            message: 'CUDA was requested but is not available.',
+            action: 'Install a compatible NVIDIA driver or switch to CPU mode in Settings > Server.',
+            severity: 'warning',
+          },
+          {
+            code: 'cuda_unavailable',
+            message: `${GPU_FALLBACK_WARNING_PREFIX} using small on CPU for this session.`,
+            action: 'Restart Eve to try GPU again.',
+            severity: 'warning',
+          },
+        ],
+      },
+    });
+
+    expect(html).toContain('Model access denied');
+    expect(html).toContain('Check your model access or choose another model in Settings.');
+    expect(html).not.toContain('Check your internet connection');
+    expect(html).not.toContain('Model download failed');
+    expect(html).not.toContain('Settings &gt; Server');
+    expect(html).not.toContain('Settings > Server');
+    expect(html).toContain('GPU setup failed');
+    expect(html).toContain('Switch to CPU in Settings, or restart Eve.');
+    expect(html).toContain(`${GPU_FALLBACK_WARNING_PREFIX} using small on CPU for this session.`);
   });
 });
