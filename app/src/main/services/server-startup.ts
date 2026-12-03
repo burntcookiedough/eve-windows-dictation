@@ -7,6 +7,9 @@ import type { ServerPidFile } from '../../shared/types.js';
  */
 export const START_PID_TIMEOUT_MS = 180_000;
 export const START_HEALTH_TIMEOUT_MS = 180_000;
+// One allowance from GPU spawn through model load. A cold read of 1.6 GB at
+// 100 MB/s alone takes 16 s, in addition to Python imports and CUDA setup.
+export const GPU_STARTUP_TIMEOUT_MS = 180_000;
 export const CPU_FALLBACK_MODEL = 'small';
 
 export interface PidWaitClock {
@@ -20,7 +23,7 @@ export async function waitForPidFile(
   expectedStartedAfterMs?: number,
   clock: PidWaitClock = {},
 ): Promise<ServerPidFile | null> {
-  const now = clock.now ?? Date.now;
+  const now = clock.now ?? (() => performance.now());
   const sleep = clock.sleep ?? ((milliseconds: number) => new Promise<void>((resolve) => {
     setTimeout(resolve, milliseconds);
   }));
