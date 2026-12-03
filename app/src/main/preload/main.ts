@@ -39,6 +39,10 @@ const murmurMainAPI = {
     return ipcRenderer.invoke(IPC_CHANNELS.GET_SETTINGS);
   },
 
+  deleteAllEveData: (): Promise<boolean> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.DELETE_ALL_EVE_DATA);
+  },
+
   updateSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => {
     return ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SETTING, key, value);
   },

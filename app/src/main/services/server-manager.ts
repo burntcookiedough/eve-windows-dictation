@@ -109,6 +109,7 @@ export class ServerManager {
   private lifecycleTail: Promise<void> = Promise.resolve();
   private lastLifecycleRequest: { kind: LifecycleRequestKind; promise: Promise<void> } | null = null;
   private cleaningUp = false;
+  private unidentifiedLegacyLaunches = 0;
   private childProcess: ChildProcess | null = null;
   private pidFile: ServerPidFile | null = null;
   private logs: ServerLogEntry[] = [];
@@ -407,7 +408,7 @@ export class ServerManager {
       code: notice.code,
     });
     this.gpuFallbackNotice = notice;
-    await this.stopOnce(STOP_TIMEOUT_MS, notice.code === 'cuda_load_timeout');
+    await this.stopOnce(STOP_TIMEOUT_MS, { skipGraceful: notice.code === 'cuda_load_timeout' });
     if (!this.cleaningUp && this.status === 'stopped') {
       await this.startOnce();
     }
@@ -1144,6 +1145,7 @@ export class ServerManager {
 
       const child = this.childProcess;
       childPid = child.pid;
+      if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches += 1;
       this.activeRuntimeConsumers = { pids: childPid ? [childPid] : [], identified: directRuntimeProcess && childPid !== undefined };
 
       let leaseOpQueue: Promise<void> = Promise.resolve();
@@ -1311,6 +1313,7 @@ export class ServerManager {
       this.pidFile = pidData;
       boundServerPid = pidData.pid;
       verifiedServerKnown = true;
+      if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches -= 1;
       this.activeRuntimeConsumers = { pids: [...new Set([childPid, pidData.pid].filter((pid): pid is number => pid !== undefined))], identified: true };
 
       if (pidData.pid && processLease) {
@@ -1498,12 +1501,16 @@ export class ServerManager {
     return this.enqueueLifecycle('stop', () => this.stopOnce());
   }
 
-  private async stopOnce(graceMs = STOP_TIMEOUT_MS, skipGraceful = false): Promise<void> {
+  private async stopOnce(
+    graceMs = STOP_TIMEOUT_MS,
+    { allowAdopted = false, skipGraceful = false }: { allowAdopted?: boolean; skipGraceful?: boolean } = {},
+  ): Promise<void> {
     if (this.status === 'stopped' || this.status === 'idle' || this.status === 'stopping') {
       return;
     }
 
-    if (!this.managed) {
+    const adopted = this.managed ? null : this.pidFile;
+    if (!this.managed && (!allowAdopted || !adopted)) {
       log.info('Server is not managed, cannot stop a detected process');
       return;
     }
@@ -1524,8 +1531,14 @@ export class ServerManager {
     let stoppedGracefully = false;
 
     try {
+      // A daemon without a child handle may have exited or reused its PID since adoption.
+      const canRequestShutdown = !adopted || this.isProcessAlive(adopted.pid);
+      if (adopted && canRequestShutdown && !(await this.isOwnedServerProcess(adopted.pid, adopted.startedAt))) {
+        this.updateStatus('error', 'Server process ownership could not be verified');
+        return;
+      }
       // Try graceful shutdown via API first
-      if (!skipGraceful && this.pidFile?.port) {
+      if (canRequestShutdown && !skipGraceful && this.pidFile?.port) {
         try {
           const response = await fetch(`http://localhost:${this.pidFile.port}/shutdown`, {
             method: 'POST',
@@ -1619,17 +1632,31 @@ export class ServerManager {
   }
 
   /**
-   * Cleanup on app quit.
+   * Cleanup on app quit. A reset also needs the profile's server to be gone.
    */
-  async cleanup(): Promise<void> {
+  async cleanup({ forDataReset = false }: { forDataReset?: boolean } = {}): Promise<boolean> {
     this.cleaningUp = true;
     this.stopHealthPolling();
 
-    if (this.childProcess || (this.managed && this.pidFile) || this.startInFlight || this.lastLifecycleRequest) {
+    if (forDataReset || this.childProcess || (this.managed && this.pidFile) || this.startInFlight || this.lastLifecycleRequest) {
       log.info('Cleaning up server on app quit');
-      await this.enqueueLifecycle('cleanup', () => this.stopOnce(QUIT_SERVER_GRACE_MS));
+      const allowAdopted = forDataReset && (this.deps?.isPackaged ?? app.isPackaged);
+      await this.enqueueLifecycle('cleanup', () => this.stopOnce(QUIT_SERVER_GRACE_MS, { allowAdopted }));
     }
 
     this.clearPendingLogDelivery();
+    const stopped = !this.childProcess && !(this.managed && this.pidFile) &&
+      !this.activeRuntimeLease && this.retainedRuntimeLeases.size === 0;
+    if (!stopped || !forDataReset) return stopped;
+    // A wrapper's exit does not establish the fate of its undiscovered daemon.
+    if (this.unidentifiedLegacyLaunches > 0) return false;
+
+    // A startup interrupted by quit can leave a live PID before adoption completes.
+    try {
+      const recorded = this.readPidFile();
+      return [this.pidFile, recorded].every((server) => !server || !this.isProcessAlive(server.pid));
+    } catch {
+      return false;
+    }
   }
 }

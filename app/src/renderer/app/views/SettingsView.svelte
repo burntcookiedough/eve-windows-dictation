@@ -106,6 +106,7 @@
   let audioDeviceError = $state('');
   let settingsLoaded = $state(false);
   let appVersion = $state('unknown');
+  let dataResetPending = $state(false);
   let hotwordsFileMessage = $state('');
   let gpuPackState = $state<GpuPackState | null>(null);
   let gpuPackOperating = $state(false);
@@ -552,6 +553,9 @@
     try {
       closeSettingsSheet();
       gpuPackState = await window.murmurMain.removeGpuPack();
+      if (gpuPackState.status === 'failed' && gpuPackState.code === 'storage_failed') {
+        gpuPackActionError = 'Some GPU support files could not be removed. Close any apps using them, then try Remove again.';
+      }
     } catch {
       gpuPackActionError = 'GPU support could not be removed. Try again.';
       try { gpuPackState = await window.murmurMain.getGpuPackState(); } catch {}
@@ -746,6 +750,17 @@
     } catch {
       settings.launchOnBoot = previous;
       toast('Eve could not update launch on boot', 'error');
+    }
+  }
+
+  async function deleteAllEveData() {
+    if (dataResetPending) return;
+    dataResetPending = true;
+    try {
+      dataResetPending = await window.murmurMain.deleteAllEveData();
+    } catch {
+      dataResetPending = false;
+      toast('Eve could not start the data reset', 'error');
     }
   }
 
@@ -1351,6 +1366,14 @@
               onchange={(value) => updateSetting('checkForUpdates', value)}
               label="Check for updates"
             />
+          </SettingsRow>
+          <SettingsRow
+            label="Delete all Eve data"
+            description="Erase your Eve profile and remove optional GPU support, then restart Eve."
+          >
+            <button type="button" class="settings-link" onclick={deleteAllEveData} disabled={dataResetPending}>
+              Delete all Eve data
+            </button>
           </SettingsRow>
         </SettingsGroup>
       </SettingsSection>

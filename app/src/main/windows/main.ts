@@ -56,6 +56,12 @@ export interface CreateMainWindowOptions {
   startMinimized?: boolean;
 }
 
+export function quitForDataReset(): void {
+  // Full profile deletion supersedes the renderer's deferred per-entry deletes.
+  isQuitting = true;
+  app.quit();
+}
+
 export function applyMainWindowAppearance(window: BrowserWindow, appearance: 'dark' | 'light'): void {
   const light = appearance === 'light';
   window.setBackgroundColor(light ? '#f4f4f2' : '#0b0b0b');

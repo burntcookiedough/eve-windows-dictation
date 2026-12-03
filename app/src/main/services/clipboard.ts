@@ -31,6 +31,7 @@ const PASTE_DEADLINE_RESERVE_MS = 1500;
 const CLIPBOARD_BUSY_RETRY_DELAY_MS = 25;
 const CLIPBOARD_BUSY_RETRIES = 4;
 let pasteLifetime = new AbortController();
+const copyLifetime = new AbortController();
 
 // Superseding a dispatch does not transfer ownership of a pending restore.
 let latestPasteGeneration = 0;
@@ -76,7 +77,8 @@ export async function copyToClipboard(
   signal?: AbortSignal,
   deadlineUnixMs = Infinity,
 ): Promise<ClipboardCopyOutcome> {
-  const expired = () => signal?.aborted || Date.now() >= deadlineUnixMs;
+  const copySignal = signal ? AbortSignal.any([signal, copyLifetime.signal]) : copyLifetime.signal;
+  const expired = () => copySignal.aborted || Date.now() >= deadlineUnixMs;
   if (expired()) return { kind: 'failed' };
   log.debug('Writing text', { length: text.length });
   const generation = ++latestPasteGeneration;
@@ -92,7 +94,7 @@ export async function copyToClipboard(
       if (expired()) return { kind: 'failed' };
       const writtenAt = writeStart !== null ? performance.now() : null;
       const readTimeout = AbortSignal.timeout(COPY_READ_TIMEOUT_MS);
-      const readSignal = signal ? AbortSignal.any([signal, readTimeout]) : readTimeout;
+      const readSignal = AbortSignal.any([copySignal, readTimeout]);
       const sequenceBy = Date.now() + COPY_READ_TIMEOUT_MS - SEQUENCE_READ_MARGIN_MS;
       const verified = await readClipboardWhileActive(readSignal, async () => {
         // An unknown sequence leaves the text comparison as the proof.
@@ -117,6 +119,10 @@ export async function copyToClipboard(
     }
     return { kind: 'copied' };
   });
+}
+
+export function cancelPendingClipboardCopies(): void {
+  copyLifetime.abort();
 }
 
 export async function readFromClipboard(): Promise<string> {

@@ -19,8 +19,7 @@ async function serverActionAtStartup(isPackaged: boolean, env: Record<string, st
     pasteHelper: { setAutoPaste: () => {}, readiness: () => 'off', onReadinessChange: () => {} },
     historyService: null, gpuPackManager: null, serverManager: null, mainWindow: null, overlayWindow: null,
     HistoryService: class { initialize() {} },
-    createGpuPackManager: () => ({}), resolveGpuPackStorageRoot: () => '',
-    PINNED_GPU_PACK_DESCRIPTOR: null, GPU_PACK_CTRANSLATE2_BUILD_ID: null,
+    createAppGpuPackManager: () => ({}), gpuPackStorageRoot: () => '',
     createReleaseUpdateChecker: () => ({ checkOnLaunch: async () => null }),
     getReleaseCheckState: () => ({}),
     setReleaseCheckState: () => {},
@@ -35,7 +34,7 @@ async function serverActionAtStartup(isPackaged: boolean, env: Record<string, st
     setupDisplayChangeHandlers: () => {}, setupTray: () => {}, secondInstanceShowRequested: false,
     createMainWindow: async () => ({}), createOverlayWindow: async () => ({}),
     setupHotkeyService: () => {},
-    app: { isPackaged, getVersion: () => '0.9.0-beta.2', on: () => {} },
+    app: { isPackaged, getPath: () => '', getVersion: () => '0.9.0-beta.2', on: () => {} },
     process: { platform: 'win32', arch: 'x64', argv: [], env },
   };
   await runInNewContext(script + '\nstartApplication();', context);

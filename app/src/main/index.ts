@@ -1,8 +1,7 @@
 import { isPerfTraceEnabled, perfTraceManager } from './services/perf-trace.js';
 import { app, BrowserWindow, dialog, ipcMain, screen } from 'electron';
-import path from 'node:path';
 import { createOverlayWindow, showOverlay, hideOverlay, positionOverlayOnActiveDisplay } from './windows/overlay.js';
-import { createMainWindow, showMainWindow } from './windows/main.js';
+import { createMainWindow, quitForDataReset, showMainWindow } from './windows/main.js';
 import { setupHotkeyService } from './services/hotkey.js';
 import { setupTray } from './services/tray.js';
 import { setupIpcHandlers } from './ipc/handlers.js';
@@ -12,16 +11,16 @@ import {
 } from './services/transcription.js';
 import { HistoryService } from './services/history.js';
 import { ServerManager } from './services/server-manager.js';
-import { createGpuPackManager, PINNED_GPU_PACK_DESCRIPTOR } from './services/gpu-pack-manager.js';
+import { createAppGpuPackManager } from './services/gpu-pack-manager.js';
 import { processFinalTranscription } from './services/pipeline.js';
 import { recordingDelivery } from './services/delivery-status.js';
-import { suspendClipboardPaste } from './services/clipboard.js';
+import { cancelPendingClipboardCopies, suspendClipboardPaste } from './services/clipboard.js';
 import { isPasteWarmingUp, pasteHelper, type ForegroundSnapshot } from './services/paste-helper.js';
 import { autoPasteEnabled, deliveryMode, getReleaseCheckState, getSettings, getSetting, onAutoPasteChange, setReleaseCheckState } from './services/settings.js';
 import { createReleaseUpdateChecker } from './services/release-check.js';
 import { LOCAL_SERVER_URL } from './services/server-api-url.js';
 import type { TextFrameFinal } from '../shared/protocol.js';
-import { GPU_PACK_CTRANSLATE2_BUILD_ID, IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../shared/constants.js';
+import { IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../shared/constants.js';
 import { buildHotwordsPrompt } from '../shared/hotwords.js';
 import { getAudioFrameLevel } from '../shared/audio-level.js';
 import {
@@ -40,6 +39,7 @@ import type {
 import { DEFAULT_SETTINGS, finalDelivery } from '../shared/types.js';
 import { createLogger } from './lib/logger.js';
 import { CaptureSession } from './services/capture-session.js';
+import { createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument, prepareDataReset } from './data-reset.js';
 
 const log = createLogger('App');
 
@@ -50,12 +50,14 @@ let transcriptionService: TranscriptionService | null = null;
 let captureSession: CaptureSession | null = null;
 let historyService: HistoryService | null = null;
 let serverManager: ServerManager | null = null;
-let gpuPackManager: ReturnType<typeof createGpuPackManager> | null = null;
+let gpuPackManager: ReturnType<typeof createAppGpuPackManager> | null = null;
 let isRecording = false;
 let recordingSource: 'lab' | 'normal' | null = null;
 let recordingSessionMode: DictationSessionMode = 'quick';
 let isStopping = false;
 let quitCleanupStarted = false;
+let dataResetDialogOpen = false;
+let dataResetRequested: readonly string[] | null = null;
 let startLongAfterStop: { hotkeyAt: number | undefined; pasteTarget: Promise<ForegroundSnapshot> | null } | null = null;
 // The window that was foreground when each session stopped. A late paste may
 // bring its keydown window back only while the user is still there.
@@ -81,12 +83,6 @@ const OVERLAY_SUCCESS_DWELL_MS = 900;
 const OVERLAY_NOTICE_DWELL_MS = 1500;
 const OVERLAY_ERROR_DWELL_MS = 2200;
 const OVERLAY_EXIT_ANIMATION_MS = 200;
-
-function resolveGpuPackStorageRoot(): string {
-  const localAppData = process.env.LOCALAPPDATA?.trim();
-  const basePath = localAppData || app.getPath('userData');
-  return path.join(basePath, ...(localAppData ? ['Eve', 'gpu-packs'] : ['gpu-packs']));
-}
 
 function clearOverlayDismissTimers(): void {
   if (overlayExitTimer) {
@@ -598,6 +594,14 @@ function setupMainWindowHandlers() {
     return getRecordingDebugState();
   });
 
+  ipcMain.handle(IPC_CHANNELS.DELETE_ALL_EVE_DATA, (event) => {
+    const window = mainWindow;
+    if (!window || !isMainWindowSender(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Unauthorized IPC sender');
+    }
+    return requestDataReset(window);
+  });
+
   if (app.isPackaged) return;
 
   ipcMain.handle(IPC_CHANNELS.RECORDING_START, async (event) => {
@@ -617,6 +621,42 @@ function setupMainWindowHandlers() {
     await stopRecording();
     return getRecordingDebugState();
   });
+}
+
+async function requestDataReset(window: BrowserWindow): Promise<boolean> {
+  if (dataResetDialogOpen || dataResetRequested || quitCleanupStarted) return false;
+  dataResetDialogOpen = true;
+  try {
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'warning',
+      title: 'Delete all Eve data',
+      message: 'Permanently delete all Eve data?',
+      detail: 'Any dictation in progress will be discarded. Eve will remove your settings, History, Insights, Eve profile and cache files, and the optional GPU pack. Open at login will be turned off.\n\nEve will restart with default settings. Shared Hugging Face speech models, the separate legacy profile, and exports saved outside Eve’s data folders will be kept.',
+      buttons: ['Cancel', 'Delete all Eve data'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (response !== 1 || quitCleanupStarted || window.isDestroyed()) return false;
+    try {
+      dataResetRequested = prepareDataReset(app.getPath('appData'), process.env);
+    } catch {
+      dialog.showErrorBox('Eve data reset did not start', 'Eve could not safely protect the shared Hugging Face cache. Check that any custom cache location is absolute and accessible, then try again.');
+      return false;
+    }
+    cancelPendingClipboardCopies();
+    quitForDataReset();
+    return true;
+  } finally {
+    dataResetDialogOpen = false;
+  }
+}
+
+function relaunchForDataReset(sharedPaths: readonly string[]): void {
+  const appData = app.getPath('appData');
+  const argument = createResetRelaunchArgument(appData, sharedPaths);
+  const args = process.argv.slice(1).filter(arg => arg !== '--show-window' && !isResetRelaunchArgument(arg));
+  app.relaunch({ args: [...args, '--show-window', argument] });
 }
 
 // Handle display configuration changes (monitors added/removed/changed)
@@ -667,14 +707,7 @@ async function startApplication(): Promise<void> {
   );
 
   // GPU-pack identity and storage are machine-local; installation requires an explicit user action.
-  gpuPackManager = createGpuPackManager({
-    descriptor: PINNED_GPU_PACK_DESCRIPTOR,
-    root: resolveGpuPackStorageRoot(),
-    identity: {
-      ctranslate2BuildId: GPU_PACK_CTRANSLATE2_BUILD_ID,
-      platform: `${process.platform}-${process.arch}`,
-    },
-  });
+  gpuPackManager = createAppGpuPackManager(gpuPackStorageRoot(app.getPath('appData'), process.env.LOCALAPPDATA));
 
   // Initialize server manager
   const server = new ServerManager(gpuPackManager);
@@ -816,9 +849,20 @@ app.on('will-quit', async (event) => {
     captureSession = null;
     step('abort transcription', () => service?.abort('Application is quitting.'));
     step('close history', () => historyService?.close());
-    await serverManager?.cleanup();
+    const serverStopped = await serverManager?.cleanup({ forDataReset: dataResetRequested !== null });
+    if (dataResetRequested) {
+      if (serverStopped !== true) {
+        dialog.showErrorBox('Eve data reset did not start', 'The speech service could not be stopped. Reopen Eve and try again once the speech service has stopped.');
+      } else {
+        relaunchForDataReset(dataResetRequested);
+      }
+    }
   } catch (error) {
-    log.error('Application shutdown step failed', { step: 'stop server', error: error as Error });
+    if (dataResetRequested) {
+      dialog.showErrorBox('Eve data reset incomplete', 'Eve could not finish the reset. Some data may remain. Reopen Eve and try again.');
+    } else {
+      log.error('Application shutdown step failed', { step: 'stop server', error: error as Error });
+    }
   } finally {
     app.exit(0);
   }

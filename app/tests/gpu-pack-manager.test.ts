@@ -14,6 +14,7 @@ import {
   type GpuPackIdentity,
 } from '../src/main/services/gpu-pack-manager';
 import { GPU_PACK_CTRANSLATE2_BUILD_ID } from '../src/shared/constants';
+import { clearGpuPackData, gpuPackStorageRoot } from '../src/main/data-reset';
 
 const identity = {
   ctranslate2BuildId: 'ctranslate2-4.6.3-test-wheel-a1b2',
@@ -101,6 +102,95 @@ function managerFor(
 }
 
 describe('GPU pack manager', () => {
+  test.each(['install', 'repair', 'reset'] as const)('a removed manifest cannot block the next %s', async (operation) => {
+    const sandbox = path.dirname(path.dirname(await temporaryRoot()));
+    const appData = path.join(sandbox, 'Roaming');
+    const localAppData = path.join(sandbox, 'Local');
+    const root = gpuPackStorageRoot(appData, localAppData);
+    const env = { LOCALAPPDATA: localAppData, HF_HOME: path.join(sandbox, 'huggingface') };
+    await mkdir(appData);
+    const { manager } = managerFor(root);
+    const ready = await manager.install();
+    if (ready.status !== 'ready') throw new Error('Fixture did not install');
+    const pack = path.join(root, `gpu-pack-${ready.packId}`);
+    const rmdir = fs.promises.rmdir;
+    const interruption = spyOn(fs.promises, 'rmdir').mockImplementation(async (target, options) => {
+      if (String(target) === pack) throw new Error('Interrupted before removing the empty pack directory');
+      return rmdir(target, options);
+    });
+    try {
+      expect(await manager.remove()).toMatchObject({ status: 'failed', code: 'storage_failed' });
+      expect(await readdir(pack)).toEqual([]);
+    } finally {
+      interruption.mockRestore();
+    }
+
+    const reopened = managerFor(root).manager;
+    if (operation === 'reset') {
+      expect(await clearGpuPackData(appData, env, async () => (await reopened.remove()).status === 'missing')).toBeTrue();
+      expect(await readdir(root)).toEqual([]);
+    } else {
+      expect((await reopened[operation]()).status).toBe('ready');
+      expect(await reopened.getValidatedRuntime()).not.toBeNull();
+    }
+  });
+
+  test.each(['part', 'meta'])('startup sweeps a locked download %s once it unlocks (#329)', async (blocked) => {
+    const root = await temporaryRoot();
+    const { data, manager } = managerFor(root);
+    const ready = await manager.install();
+    if (ready.status !== 'ready') throw new Error('Fixture did not install');
+    const asset = data.assets[0];
+    const fragment = data.compressed[0]!.subarray(0, 5);
+    const part = path.join(root, '.gpu-partial-0.part');
+    const meta = path.join(root, '.gpu-partial-0.meta');
+    await writeFile(part, fragment);
+    await writeFile(meta, JSON.stringify({
+      schemaVersion: 1, packId: ready.packId, appBuildId: alpha9ManifestBuildId,
+      ctranslate2BuildId: identity.ctranslate2BuildId, url: asset.url, assetIndex: 0, fileName: asset.fileName,
+      compressedBytes: asset.compressedBytes, compressedSha256: asset.compressedSha256,
+      verifiedBytes: fragment.length, prefixSha256: sha256(fragment),
+    }));
+    expect((await managerFor(root).manager.getState()).status).toBe('ready');
+    expect((await lstat(part)).isFile()).toBeTrue();
+    const unlink = fs.promises.unlink;
+    const locked = blocked === 'part' ? part : meta;
+    const lock = spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      if (String(target) === locked) throw Object.assign(new Error('Synthetic sharing violation'), { code: 'EBUSY' });
+      return unlink(target);
+    });
+    try {
+      expect(await manager.remove()).toMatchObject({ status: 'failed', code: 'storage_failed', retryable: true });
+      expect((await lstat(locked)).isFile()).toBeTrue();
+    } finally {
+      lock.mockRestore();
+    }
+    const reopened = managerFor(root).manager;
+    if (blocked === 'part') expect(await reopened.getValidatedRuntime()).toBeNull();
+    else expect((await reopened.getState()).status).toBe('missing');
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  test('data reset clears the verified GPU pack after its runtime lease is released', async () => {
+    const sandbox = path.dirname(path.dirname(await temporaryRoot()));
+    const appData = path.join(sandbox, 'Roaming');
+    const localAppData = path.join(sandbox, 'Local');
+    const root = gpuPackStorageRoot(appData, localAppData);
+    const env = { LOCALAPPDATA: localAppData, HF_HOME: path.join(sandbox, 'huggingface') };
+    await mkdir(appData);
+    const { manager } = managerFor(root);
+    expect((await manager.install()).status).toBe('ready');
+    const lease = await manager.acquireRuntime();
+    expect(lease).not.toBeNull();
+    const remove = async () => (await manager.remove()).status === 'missing';
+
+    expect(await clearGpuPackData(appData, env, remove)).toBeFalse();
+    expect((await manager.getState()).status).toBe('ready');
+    await lease!.release();
+    expect(await clearGpuPackData(appData, env, remove)).toBeTrue();
+    expect(await readdir(root)).toEqual([]);
+  });
+
   test('production descriptor selects the same pack for the current and newer app versions', async () => {
     const appPackage = JSON.parse(
       await readFile(new URL('../package.json', import.meta.url), 'utf8'),
