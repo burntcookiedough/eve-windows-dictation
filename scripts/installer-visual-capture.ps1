@@ -92,6 +92,7 @@ Copy-Item (Join-Path $release "Eve.Web.Setup.$version.exe") $stage
 $payload = Join-Path $release "murmur-$version-x64.nsis.7z"
 
 function Invoke-VisualInstall([switch]$CancelDownload) {
+    $prefix = if ($CancelDownload) { 'cancel-probe' } else { 'installer' }
     $installer = Start-Process (Join-Path $stage "Eve.Web.Setup.$version.exe") -ArgumentList "/D=$installDir" -PassThru
     $null = $installer.Handle # keeps ExitCode readable after exit
     $started = Get-Date
@@ -131,19 +132,23 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
                     }
                     $downloadPosition = $position
                 }
-            } elseif ($elapsed -ge $next -and [EveVisual.Win32]::IsWindowVisible($handle)) {
+            }
+            if ($elapsed -ge $next -and [EveVisual.Win32]::IsWindowVisible($handle)) {
                 try {
-                    Save-Window $handle (Join-Path $evidence ('installer-{0:D3}s.png' -f [int]$elapsed))
+                    Save-Window $handle (Join-Path $evidence ("$prefix-{0:D3}s.png" -f [int]$elapsed))
                     $shots++
                 } catch { Write-Host "Screenshot skipped: $($_.Exception.Message)" }
                 $next = $elapsed + $EverySeconds
             }
             [void]$installer.WaitForExit(250)
         }
-        if ($CancelDownload) { throw 'No frame captured an advancing download bar with an enabled Cancel.' }
+        if ($CancelDownload) { throw "Installer exited with code $($installer.ExitCode) before capturing an advancing download bar with an enabled Cancel." }
         if ($installer.ExitCode -ne 0) { throw "Installer exited with code $($installer.ExitCode)." }
         if ($shots -eq 0) { throw 'No screenshots were captured.' }
         Write-Host "Saved $shots install screenshots."
+    } catch {
+        $_.Exception.Message | Set-Content -LiteralPath (Join-Path $evidence "$prefix-error.txt")
+        throw
     } finally {
         if (-not $installer.HasExited) { Stop-Process -InputObject $installer -Force -ErrorAction SilentlyContinue }
     }
