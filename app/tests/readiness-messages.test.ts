@@ -431,8 +431,8 @@ describe('selectReadinessFailure priority and Settings status label', () => {
           const dispose = $effect.root(() => {
             const sharedServerState = serverState;
             const engineStatus = engineStatusOverride ?? null;
-            const hasSettingsEngineSnapshot = engineStatusOverride !== null;
-            const settingsEngineCapturedServerState = serverState;
+            const sharedServerRevision = 0;
+            const settingsEngineRevision = engineStatusOverride === null ? null : sharedServerRevision;
             const serverConnected = serverState?.status === 'running';
             const stagedPreset = null;
             const enginePreparationActive = false;

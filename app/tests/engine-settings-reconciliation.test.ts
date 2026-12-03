@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { compileModule } from 'svelte/compiler';
+import { compile } from 'svelte/compiler';
 import ts from 'typescript';
 
-// Run the production functions and their actual Svelte effect, with synthetic
+// Run the production functions and Svelte effects, with synthetic
 // IPC and state boundaries. This does not mount SettingsView or open a mic.
 interface ProbeState {
   serverSettings: Record<string, { value: unknown }> | null;
@@ -14,6 +14,8 @@ interface ProbeState {
   enginePreparationActive: boolean;
   enginePreparationRequested: boolean;
   engineApplyError: string;
+  engineFailureMessage: string;
+  serverStatusLabel: string;
   engineStatus: { status: string };
   refreshingCommittedSettings: boolean;
 }
@@ -23,6 +25,7 @@ interface Probe {
   revert(): void;
   confirm(): Promise<void>;
   status(value: object): void;
+  serverState(value: object): void;
   stage(value: object): void;
   snapshot(): ProbeState;
   dispose(): void;
@@ -47,18 +50,24 @@ beforeAll(async () => {
   const effect = source.statements.find(node => ts.isExpressionStatement(node)
     && node.expression.getText(source).startsWith('$effect(')
     && node.getText(source).includes('shouldRefreshCommittedSettings('));
-  if (!effect || functions.length < 5) throw new Error('Production confirmation flow not found');
+  const syncEffect = source.statements.find(node => ts.isExpressionStatement(node)
+    && node.expression.getText(source).startsWith('$effect(')
+    && node.getText(source).includes('shouldRetryServerSettings('));
+  if (!effect || !syncEffect || functions.length < 5) throw new Error('Production confirmation flow not found');
   const helper = new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url).href;
   const readinessHelper = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
   const serverStatusHelper = new URL('../src/renderer/app/server-status.ts', import.meta.url).href;
+  const recoveryHelper = new URL('../src/renderer/app/server-settings-recovery.ts', import.meta.url).href;
   const input = `
+    import {untrack} from '${import.meta.resolve('svelte/internal/client')}';
+    import {derived as derivedStore,writable} from '${import.meta.resolve('svelte/store')}';
     import {enginePreparationPhase,engineSettingsPatchMatches,clearAppliedEngineSettings,shouldRefreshCommittedSettings} from '${helper}';
     import {formatReadinessMessage,getReadinessMessage,resolveReadinessErrorCode,selectReadinessFailure} from '${readinessHelper}';
     import {getServerStatusPhase} from '${serverStatusHelper}';
-    export function createProbe(ipc, initial = {}) {
-      const window = {murmurMain: ipc};
-      let controls;
-      const dispose = $effect.root(() => {
+    import {recoverInterruptedManagedPreparation,serverSettingsStateKey,shouldClearServerSettings,shouldRetryServerSettings} from '${recoveryHelper}';
+        let {ipc, initial} = $props();
+        const window = {murmurMain: ipc};
+        const serverStatusState = writable({state: initial.serverState ?? null});
         let pendingEngine = $state(initial.pending ?? {whisper_model:'submitted'});
         let enginePreparationPatch = $state({whisper_model:'submitted'});
         let enginePreparationRequested = $state(initial.requested ?? true), enginePreparationActive = $state(initial.active ?? true);
@@ -67,10 +76,15 @@ beforeAll(async () => {
         let engineApplyError = $state(''), serverSettings = $state(null), modelCatalog = $state([]);
         let serverSettingsLoading = $state(false), serverConnected = $state(true);
         let serverSettingsRead = null;
+        ${decl('lastServerSettingsAttemptKey')}
         let engineStatus = $state({current:'whisper',status:'ready'});
-        let hasSettingsEngineSnapshot = $state(false);
-        let settingsEngineCapturedServerState = $state(undefined);
-        let sharedServerState = $state(initial.serverState ?? null);
+        ${decl('settingsEngineRevision')}
+        ${decl('lastSharedServerState')}
+        ${decl('sharedServerSequence')}
+        ${decl('sharedServerSnapshot')}
+        ${decl('sharedServerState')}
+        ${decl('sharedServerRevision')}
+        ${decl('lastSyncedServerRevision')}
         const stagedPreset = null;
         ${decl('settingsEngineIsNewer')}
         ${decl('sharedEngineStatus')}
@@ -80,28 +94,33 @@ beforeAll(async () => {
         ${decl('engineFailureMessage')}
         ${decl('serverStatusLabel')}
         ${functions.map(node => node.getText(source)).join('\n')}
+        ${syncEffect.getText(source)}
         ${effect.getText(source)}
-        controls = {
+        export const controls = {
           read: loadServerSettings,
           apply: applyEngineSettings, revert: revertEngineSettings,
           confirm: confirmEnginePreparationStatus,
-          status: value => {engineStatus = value;},
-          serverState: value => {sharedServerState = value;},
+          status: value => serverStatusState.set({state: {status: 'running', engineStatus: value}}),
+          serverState: value => serverStatusState.set({state: value}),
           stage: patch => {pendingEngine = {...pendingEngine,...patch};},
           snapshot: () => JSON.parse(JSON.stringify({pendingEngine,enginePreparationPatch,serverSettings,
             enginePreparationRequested,enginePreparationActive,enginePreparationObserved,
             engineApplyError,engineFailureMessage,serverStatusLabel,engineStatus,refreshingCommittedSettings})),
         };
-      });
-      return {...controls,dispose};
-    }
   `;
   const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(input);
-  const compiled = compileModule(js, { filename: 'confirmation.svelte.js', generate: 'client', dev: false }).js.code
-    .replaceAll('svelte/internal/client', import.meta.resolve('svelte/internal/client'));
+  const compiled = compile(`<script>${js}</script>`, { filename: 'ReconciliationProbe.svelte', generate: 'client', dev: false }).js.code
+    .replaceAll('svelte/internal/client', import.meta.resolve('svelte/internal/client'))
+    .replaceAll('svelte/internal/disclose-version', import.meta.resolve('svelte/internal/disclose-version'));
   const output = join(directory, 'confirmation.mjs');
   writeFileSync(output, compiled);
-  ({ createProbe } = await import(pathToFileURL(output).href));
+  const { default: ReconciliationProbe } = await import(pathToFileURL(output).href);
+  const { effect_root } = await import('svelte/internal/client');
+  createProbe = (ipc, initial = {}) => {
+    let controls!: Omit<Probe, 'dispose'>;
+    const dispose = effect_root(() => { ({ controls } = ReconciliationProbe(undefined, { ipc, initial })); });
+    return { ...controls, dispose };
+  };
 });
 afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true }); });
 
@@ -344,60 +363,90 @@ test('new 401 engine_status error_code overrides an older disk-space download sn
   );
   try {
     await probe.confirm();
-    expect((probe.snapshot() as ProbeState & { engineFailureMessage: string }).engineApplyError).toBe(
+    expect(probe.snapshot().engineApplyError).toBe(
       'Model access denied. Check your model access or choose another model in Settings.',
     );
-    (probe as Probe & { serverState(v: object): void }).serverState({
+    probe.serverState({
       ...staleDiskSpaceSnapshot,
       status: 'error',
       error: 'Server process exited unexpectedly',
     });
     await settle();
-    expect((probe.snapshot() as ProbeState & { engineFailureMessage: string }).engineFailureMessage).toBe(
+    expect(probe.snapshot().engineFailureMessage).toBe(
       'Speech setup stopped. Try again in Settings, or restart Eve.',
     );
   } finally { probe.dispose(); }
 });
 
-test('latest /settings failure and Ready status outrank an older /health download error while process failures stay first', async () => {
-  const olderHealthError = {
-    status: 'running',
-    managed: true,
-    engineStatus: { current: 'whisper', status: 'loading' },
-    modelDownload: {
-      model: 'large-v3',
-      size_gb: 2.9,
-      status: 'error',
-      detail: 'Not enough free space to prepare the selected model (needs about 3.1 GB free; 1.0 GB available).',
-    },
-  };
+const olderHealthError = {
+  status: 'running',
+  managed: true,
+  engineStatus: loading,
+  modelDownload: {
+    model: 'large-v3',
+    size_gb: 2.9,
+    status: 'error',
+    detail: 'Not enough free space to prepare the selected model (needs about 3.1 GB free; 1.0 GB available).',
+  },
+};
 
-  // 1a. apply() failure must not be overridden by older /health disk-space error.
+test('an Apply failure outranks the previous health download error', async () => {
   const applyFailProbe = createProbe(
     { updateServerSettings: async () => { throw new Error('offline'); } },
     { observed: false, active: false, requested: false, serverState: olderHealthError },
   );
   try {
+    await settle();
     await applyFailProbe.apply();
-    expect((applyFailProbe.snapshot() as ProbeState & { engineFailureMessage: string }).engineFailureMessage).toBe(
+    await settle();
+    expect(applyFailProbe.snapshot().engineFailureMessage).toBe(
       'Internet connection needed. Connect to the internet, then try again in Settings.',
     );
   } finally { applyFailProbe.dispose(); }
+});
 
-  // 1b. Confirmation read fails: "Could not confirm speech settings..." must not be overridden by older /health disk-space error.
+test('a failed Settings confirmation preserves Ready from health and reports the failed action', async () => {
   const confirmFailProbe = createProbe(
     { getServerSettings: async () => { throw new Error('IPC timeout'); } },
-    { observed: true, serverState: olderHealthError },
+    { requested: false, serverState: { status: 'running', managed: true, engineStatus: ready } },
   );
   try {
+    await settle();
     await confirmFailProbe.confirm();
-    expect((confirmFailProbe.snapshot() as ProbeState & { engineFailureMessage: string }).engineFailureMessage).toBe(
+    await settle();
+    expect(confirmFailProbe.snapshot().engineApplyError).toBe(
       'Could not confirm speech settings. Retry or revert your changes.',
     );
+    expect(confirmFailProbe.snapshot().serverStatusLabel).toBe('running · model ready');
   } finally { confirmFailProbe.dispose(); }
+});
 
-  // 2. /settings returns Ready while /health still has old loading + disk-space error: status must be ready with no stale error,
-  //    then a subsequent process error takes top priority.
+test('Ready disappears when health loses engine data after a failed Settings read', async () => {
+  let failReads = true;
+  const probe = createProbe(
+    {
+      getServerSettings: () => failReads
+        ? Promise.reject(new Error('IPC timeout'))
+        : new Promise(() => {}),
+    },
+    {
+      active: false, requested: false, observed: false, pending: {},
+      serverState: { status: 'running', managed: true, engineStatus: ready },
+    },
+  );
+  try {
+    await settle();
+    expect(await probe.read()).toBeFalse();
+    await settle();
+    expect(probe.snapshot().serverStatusLabel).toBe('running · model ready');
+    failReads = false;
+    probe.serverState({ status: 'running', managed: true });
+    await settle();
+    expect(probe.snapshot().serverStatusLabel).toBe('running');
+  } finally { probe.dispose(); }
+});
+
+test('Settings Ready survives sync reruns until a new health payload arrives', async () => {
   const readyFromSettingsProbe = createProbe(
     {
       getServerSettings: async () => ({
@@ -408,27 +457,49 @@ test('latest /settings failure and Ready status outrank an older /health downloa
     { observed: true, serverState: olderHealthError },
   );
   try {
+    await settle();
+    expect(readyFromSettingsProbe.snapshot().serverStatusLabel).toBe('running · needs attention');
     await readyFromSettingsProbe.confirm();
-    const readySnap = readyFromSettingsProbe.snapshot() as ProbeState & {
-      engineFailureMessage: string;
-      serverStatusLabel: string;
-    };
+    await settle();
+    readyFromSettingsProbe.serverState(olderHealthError);
+    await settle();
+    const readySnap = readyFromSettingsProbe.snapshot();
     expect(readySnap.serverStatusLabel).toBe('running · model ready');
     expect(readySnap.engineFailureMessage).toBe('');
 
-    (readyFromSettingsProbe as Probe & { serverState(v: object): void }).serverState({
+    readyFromSettingsProbe.serverState({ ...olderHealthError });
+    await settle();
+    expect(readyFromSettingsProbe.snapshot().serverStatusLabel).toBe('running · needs attention');
+
+    readyFromSettingsProbe.serverState({
       ...olderHealthError,
       status: 'error',
       error: 'Server process exited unexpectedly',
     });
     await settle();
-    const processCrashSnap = readyFromSettingsProbe.snapshot() as ProbeState & {
-      engineFailureMessage: string;
-      serverStatusLabel: string;
-    };
+    const processCrashSnap = readyFromSettingsProbe.snapshot();
     expect(processCrashSnap.serverStatusLabel).toBe('needs attention');
     expect(processCrashSnap.engineFailureMessage).toBe(
       'Speech setup stopped. Try again in Settings, or restart Eve.',
     );
   } finally { readyFromSettingsProbe.dispose(); }
+});
+
+test('health received before Settings resolves cannot overwrite it in a later sync effect', async () => {
+  let resolveRead!: (value: object) => void;
+  const probe = createProbe(
+    { getServerSettings: () => new Promise(resolve => { resolveRead = resolve; }) },
+    { active: false, requested: false, observed: false, pending: {} },
+  );
+  try {
+    await settle();
+    const read = probe.read();
+    await settle();
+    resolveRead(response());
+    probe.serverState(olderHealthError);
+    expect(await read).toBeTrue();
+    await settle();
+    expect(probe.snapshot().serverStatusLabel).toBe('running · model ready');
+    expect(probe.snapshot().engineFailureMessage).toBe('');
+  } finally { probe.dispose(); }
 });

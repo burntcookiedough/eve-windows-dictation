@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import { derived as derivedStore } from 'svelte/store';
   import Toggle from '../components/Toggle.svelte';
   import SettingsRow from '../components/SettingsRow.svelte';
   import SettingsGroup from '../components/SettingsGroup.svelte';
@@ -125,8 +126,7 @@
   let serverSettings = $state<Record<string, ServerSetting<unknown>> | null>(null);
   let modelCatalog = $state<ModelCatalogItem[]>([]);
   let engineStatus = $state<EngineStatus | null>(null);
-  let hasSettingsEngineSnapshot = $state(false);
-  let settingsEngineCapturedServerState = $state<ServerStatePayload | null | undefined>(undefined);
+  let settingsEngineRevision = $state<number | null>(null);
   let serverConnected = $state(false);
   let serverSettingsLoading = $state(false);
   let serverSettingsRead: Promise<boolean> | null = null;
@@ -141,9 +141,20 @@
 
   // Local engine settings (track pending changes before apply)
   let pendingEngine = $state<Record<string, unknown>>({});
-  let sharedServerState = $derived($serverStatusState.state);
+  // Advance synchronously with health updates so an IPC response can capture
+  // the current revision before the component's sync effect runs.
+  let lastSharedServerState: ServerStatePayload | null | undefined;
+  let sharedServerSequence = 0;
+  const sharedServerSnapshot = derivedStore(serverStatusState, ({ state }, set) => {
+    if (state === lastSharedServerState) return;
+    lastSharedServerState = state;
+    set({ state, revision: ++sharedServerSequence });
+  }, { state: null as ServerStatePayload | null, revision: 0 });
+  let sharedServerState = $derived($sharedServerSnapshot.state);
+  let sharedServerRevision = $derived($sharedServerSnapshot.revision);
+  let lastSyncedServerRevision = 0;
   let settingsEngineIsNewer = $derived(
-    hasSettingsEngineSnapshot && sharedServerState === settingsEngineCapturedServerState,
+    settingsEngineRevision === sharedServerRevision,
   );
   let sharedEngineStatus = $derived(
     settingsEngineIsNewer
@@ -589,8 +600,7 @@
         serverSettings = serverData.settings;
         modelCatalog = serverData.model_catalog ?? [];
         engineStatus = serverData.engine_status;
-        hasSettingsEngineSnapshot = true;
-        settingsEngineCapturedServerState = sharedServerState;
+        settingsEngineRevision = sharedServerRevision;
         serverConnected = true;
         return true;
       } catch {
@@ -598,8 +608,7 @@
         serverSettings = null;
         modelCatalog = [];
         engineStatus = null;
-        hasSettingsEngineSnapshot = true;
-        settingsEngineCapturedServerState = sharedServerState;
+        settingsEngineRevision = null;
         serverConnected = false;
         return false;
       } finally {
@@ -676,6 +685,9 @@
 
   $effect(() => {
     const state = sharedServerState;
+    const revision = sharedServerRevision;
+    const sharedStateChanged = revision !== lastSyncedServerRevision;
+    lastSyncedServerRevision = revision;
     if (shouldClearServerSettings(state)) {
       const recovery = recoverInterruptedManagedPreparation(state, {
         pending: pendingEngine,
@@ -687,7 +699,7 @@
       serverSettings = null;
       modelCatalog = [];
       engineStatus = null;
-      hasSettingsEngineSnapshot = false;
+      settingsEngineRevision = null;
       serverConnected = false;
       lastServerSettingsAttemptKey = null;
       if (recovery) {
@@ -702,9 +714,9 @@
       return;
     }
 
-    if (state?.engineStatus) {
+    if (sharedStateChanged && state?.engineStatus && !untrack(() => settingsEngineIsNewer)) {
       engineStatus = state.engineStatus;
-      hasSettingsEngineSnapshot = false;
+      settingsEngineRevision = null;
     }
 
     if (shouldRetryServerSettings(state, serverConnected, serverSettingsLoading, lastServerSettingsAttemptKey)) {
@@ -872,8 +884,7 @@
       serverSettings = response.settings;
       modelCatalog = response.model_catalog ?? [];
       engineStatus = response.engine_status;
-      hasSettingsEngineSnapshot = true;
-      settingsEngineCapturedServerState = sharedServerState;
+      settingsEngineRevision = sharedServerRevision;
       if (response.reload_started) {
         enginePreparationPatch = patch;
         enginePreparationRequested = true;
@@ -895,8 +906,7 @@
       if (engineStatus?.status === 'error') {
         engineStatus = null;
       }
-      hasSettingsEngineSnapshot = true;
-      settingsEngineCapturedServerState = sharedServerState;
+      settingsEngineRevision = sharedServerRevision;
       engineApplyError = formatReadinessMessage(getReadinessMessage(code));
     } finally {
       engineApplying = false;
@@ -908,10 +918,6 @@
     enginePreparationActive = false;
     enginePreparationObserved = false;
     enginePreparationPatch = {};
-    if (message) {
-      hasSettingsEngineSnapshot = true;
-      settingsEngineCapturedServerState = sharedServerState;
-    }
     engineApplyError = message;
   }
 
