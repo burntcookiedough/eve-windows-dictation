@@ -246,23 +246,26 @@ assert.equal(calls,1);console.log('UNSIGNED_PUBLISH_NEVER');
     assert "UNSIGNED_PUBLISH_NEVER" in result.stdout
 
 
-@pytest.mark.parametrize("expected,event_sha,ref,passes", [
-    (HEAD, HEAD, "refs/heads/trunk", True),
-    ("a" * 40, HEAD, "refs/heads/trunk", False),
-    (HEAD.upper(), HEAD, "refs/heads/trunk", False),
-    (HEAD, "a" * 40, "refs/heads/trunk", False),
-    (HEAD, HEAD, "refs/heads/unapproved", False),
-    ("", HEAD, "refs/heads/trunk", False),
+@pytest.mark.parametrize("expected,event_sha,ref,retain,passes", [
+    (HEAD, HEAD, "refs/heads/trunk", "true", True),
+    ("a" * 40, HEAD, "refs/heads/trunk", "false", False),
+    (HEAD.upper(), HEAD, "refs/heads/trunk", "false", False),
+    (HEAD, "a" * 40, "refs/heads/trunk", "false", False),
+    (HEAD, HEAD, "refs/heads/feature", "false", True),
+    (HEAD, HEAD, "refs/heads/feature", "true", False),
+    (HEAD, HEAD, "refs/tags/example", "false", False),
+    ("", HEAD, "refs/heads/trunk", "false", False),
 ])
-def test_real_workflow_preflight_before_build(expected, event_sha, ref, passes):
+def test_real_workflow_preflight_before_build(expected, event_sha, ref, retain, passes):
     workflow = (ROOT / ".github/workflows/installer-lifecycle-ci.yml").read_text()
-    block = workflow.split("- name: Require the dedicated candidate or trunk workflow context", 1)[1].split("- name: Set up uv", 1)[0]
+    block = workflow.split("- name: Require a branch dispatch pinned to the candidate commit", 1)[1].split("- name: Set up uv", 1)[0]
     command = block.split("run: |\n", 1)[1]
     command = "\n".join(line[10:] for line in command.splitlines())
     # Only the extracted preflight executes against synthetic event metadata, never
     # the hosted lifecycle entrypoint, package steps or upload.
     env = dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", OS="Windows_NT",
-               GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF=ref, GITHUB_SHA=event_sha, EXPECTED_COMMIT=expected)
+               GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF=ref, GITHUB_SHA=event_sha, EXPECTED_COMMIT=expected,
+               GITHUB_REF_TYPE="branch" if ref.startswith("refs/heads/") else "tag", RETAIN_CANDIDATE=retain)
     result = subprocess.run(["pwsh", "-NoProfile", "-Command", command], cwd=ROOT, env=env,
                             capture_output=True, text=True, timeout=15)
     assert (result.returncode == 0) == passes, result.stderr

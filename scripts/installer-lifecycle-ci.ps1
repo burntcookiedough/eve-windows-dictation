@@ -48,9 +48,11 @@ function Assert-CiHost {
     if (-not $root.Equals([System.IO.Path]::GetPathRoot($env:RUNNER_TEMP), [System.StringComparison]::OrdinalIgnoreCase)) {
         throw 'Runner temp and checkout must share a volume so build artifacts can be moved without duplicate payload copies.'
     }
+    # Manual QA can test a branch head. The workflow only retains candidates from trunk.
+    $isBranchQa = $Mode -eq 'Default' -and $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF_TYPE -eq 'branch'
     if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
         if ($env:GITHUB_HEAD_REF -ne 'codex/eve-alpha7-candidate') { throw 'Only the approved candidate PR may run this installer gate.' }
-    } elseif ($env:GITHUB_REF -notin @('refs/heads/codex/eve-alpha7-candidate', 'refs/heads/trunk')) {
+    } elseif (-not $isBranchQa -and $env:GITHUB_REF -notin @('refs/heads/codex/eve-alpha7-candidate', 'refs/heads/trunk')) {
         throw "Unexpected ref for installer execution: $env:GITHUB_REF"
     }
 }
