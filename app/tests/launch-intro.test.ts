@@ -69,6 +69,7 @@ interface AppProbe {
     introGeneration: number;
   };
   selectView(candidate: 'home' | 'insights' | 'history' | 'settings'): void;
+  handleGlobalShortcut(event: Pick<KeyboardEvent, 'key' | 'preventDefault'>): void;
   completeIntro(): void;
   replayIntro(): void;
   dispose(): void;
@@ -88,7 +89,11 @@ interface LaunchIntroProbe {
   dispose(): void;
 }
 
-let createAppProbe: (env: { localStorage: StorageLike; matchMedia: (query: string) => MediaQueryListLike }) => AppProbe;
+let createAppProbe: (env: {
+  localStorage: StorageLike;
+  matchMedia: (query: string) => MediaQueryListLike;
+  dev?: boolean;
+}) => AppProbe;
 let renderAppMarkup: (env: { localStorage: StorageLike; matchMedia: (query: string) => MediaQueryListLike }) => string;
 let createLaunchIntroProbe: (
   props: { phase: string; modelName?: string; progressPercent?: number; replay?: boolean; onComplete: () => void },
@@ -114,8 +119,12 @@ beforeAll(async () => {
 
   const wantedAppVars = new Set([
     'activeView', 'visited', 'introVisible', 'introReplayed', 'introGeneration', 'navElement', 'indicator',
+    'loadLab', 'testVisited', 'primaryTabs',
   ]);
-  const wantedAppFns = new Set(['updateIndicator', 'selectView', 'completeIntro', 'replayIntro']);
+  const wantedAppFns = new Set([
+    'updateIndicator', 'selectView', 'completeIntro', 'replayIntro',
+    'isEditableTarget', 'hasOpenMenuOrDialog', 'handleGlobalShortcut',
+  ]);
   const appDecls = appSource.statements.filter((stmt) => {
     if (ts.isVariableStatement(stmt)) {
       return stmt.declarationList.declarations.some(
@@ -127,9 +136,12 @@ beforeAll(async () => {
 
   const appProbeInput = `
     import { markLaunchIntroSeen, shouldShowLaunchIntro } from '${launchIntroHelperUrl}';
+    import { hasVisibleNavigationBlocker } from '${new URL('../src/renderer/app/navigation-shortcuts.ts', import.meta.url).href}';
     export function createAppProbe(env) {
       const prevWindow = globalThis.window;
       const requestAnimationFrame = () => 0;
+      const document = { querySelectorAll: () => [] };
+      const HTMLElement = class {};
       const window = {
         localStorage: env.localStorage,
         matchMedia: env.matchMedia,
@@ -139,7 +151,7 @@ beforeAll(async () => {
       try {
         let controls;
         const dispose = $effect.root(() => {
-          ${appDecls.map((stmt) => stmt.getText(appSource)).join('\n')}
+          ${appDecls.map((stmt) => stmt.getText(appSource)).join('\n').replaceAll('__EVE_DEV_LAB__', 'Boolean(env.dev)')}
           const runWithWindow = (fn) => (...args) => {
             const saved = globalThis.window;
             globalThis.window = window;
@@ -148,6 +160,7 @@ beforeAll(async () => {
           controls = {
             snapshot: () => ({ activeView, introVisible, introReplayed, introGeneration }),
             selectView: runWithWindow(selectView),
+            handleGlobalShortcut: runWithWindow(handleGlobalShortcut),
             completeIntro: runWithWindow(completeIntro),
             replayIntro: runWithWindow(replayIntro),
           };
@@ -253,7 +266,7 @@ beforeAll(async () => {
   const noopModuleUrl = pathToFileURL(noopModulePath).href;
   const svelteInternalServer = import.meta.resolve('svelte/internal/server');
 
-  const transpiledAppScript = new Bun.Transpiler({ loader: 'ts' }).transformSync(appScript);
+  const transpiledAppScript = new Bun.Transpiler({ loader: 'ts' }).transformSync(appScript).replaceAll('__EVE_DEV_LAB__', 'false');
   const appMarkup = appSvelte.replace(/<script lang="ts">[\s\S]*?<\/script>/, `<script>\n${transpiledAppScript}\n</script>`);
   const compiledAppSsr = compile(appMarkup, { filename: 'App.svelte', generate: 'server', dev: false }).js.code
     .replaceAll('svelte/internal/server', svelteInternalServer)
@@ -292,6 +305,22 @@ beforeAll(async () => {
 
 afterAll(() => {
   if (probeDir) rmSync(probeDir, { recursive: true, force: true });
+});
+
+test.each([
+  { dev: false, activeView: 'home' },
+  { dev: true, activeView: 'test' },
+])('the Lab shortcut selects a route only in development ($dev)', ({ dev, activeView }) => {
+  const probe = createAppProbe({ dev, localStorage: createMemoryStorage(), ...createMediaQueryController(false) });
+  try {
+    probe.completeIntro();
+    let handled = false;
+    probe.handleGlobalShortcut({ key: '0', preventDefault: () => { handled = true; } });
+    expect(probe.snapshot().activeView).toBe(activeView);
+    expect(handled).toBe(dev);
+  } finally {
+    probe.dispose();
+  }
 });
 
 describe('launch intro visibility and persistence', () => {

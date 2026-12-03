@@ -40,6 +40,7 @@ async function run() {
     ...process.env,
     NODE_ENV: 'development',
     MURMUR_DEV_PORT: String(selectedPort),
+    EVE_DEV_LAB: '1',
   };
 
   console.log(`Using Vite dev port ${selectedPort}`);

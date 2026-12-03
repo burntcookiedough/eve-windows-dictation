@@ -35,6 +35,7 @@ test('configured hook selects an NSIS compatible filter in the pinned archive im
 
 test('nsis-web computes the GitHub payload URL without writing latest.yml', async () => {
   const pkg = require('../package.json');
+  expect(pkg.build.win.target).toBe('nsis-web');
   await validateConfiguration(pkg.build, new DebugLogger(false));
 
   const appInfo = {

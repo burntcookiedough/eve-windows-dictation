@@ -5,7 +5,10 @@ import { resolve } from 'path';
 
 const devPort = Number.parseInt(process.env.MURMUR_DEV_PORT ?? '5173', 10);
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  define: {
+    __EVE_DEV_LAB__: JSON.stringify(command === 'serve' && process.env.EVE_DEV_LAB === '1'),
+  },
   plugins: [
     svelte({
       configFile: resolve(__dirname, 'svelte.config.js'),
@@ -34,4 +37,4 @@ export default defineConfig({
     port: Number.isFinite(devPort) ? devPort : 5173,
     strictPort: true,
   },
-});
+}));
