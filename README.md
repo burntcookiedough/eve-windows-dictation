@@ -46,11 +46,12 @@ Most dictation tools send your voice to a server. Eve runs
 bundled with the app, so audio never leaves your computer. There is no account and no
 telemetry. Your transcripts stay on your machine.
 
-It stays out of the way. A translucent dot appears at the bottom of the screen, opens
-into a small timer pill while you talk, and disappears when the text is pasted.
+It stays out of the way. A small dot appears at the bottom of the screen and grows into a timer
+pill while you talk. Once your words land, it shows **Paste sent** for a moment and fades.
 
 <p align="center">
-  <img src="site/assets/screens/eve-overlay.png" alt="Eve's compact dictation pill showing a check mark and the words Paste sent" width="254">
+  <img src="site/assets/screens/eve-overlay.png" alt="Eve's compact dictation pill showing a check mark and the words Paste sent" width="160"><br>
+  <sub>The pill after a dictation is pasted.</sub>
 </p>
 
 ## A quick tour
@@ -111,9 +112,11 @@ into a small timer pill while you talk, and disappears when the text is pasted.
 
 1. Download [`Eve.Web.Setup.0.9.0-beta.4.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe) from the
    [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4).
-2. Run it. This is a small `nsis-web` installer that downloads the app during setup, so you need
-   an internet connection. It is **unsigned**, so Windows SmartScreen may ask you to confirm.
-3. Open Eve. On first launch it downloads the speech model from Hugging Face. When it is ready,
+2. Run it. The beta is **unsigned**, so Windows SmartScreen may say it protected your PC. Click
+   **More info**, then **Run anyway**.
+3. Wait while setup downloads the app. It is a small `nsis-web` installer that fetches about
+   200 MB, which takes a few minutes on a typical connection, so you need to be online.
+4. Open Eve. On first launch it downloads the speech model from Hugging Face. When it is ready,
    hold <kbd>Ctrl</kbd>+<kbd>Win</kbd> and speak.
 
 Checksums (`SHA256SUMS.txt`) are published with each release.
