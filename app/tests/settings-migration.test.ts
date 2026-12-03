@@ -1,77 +1,59 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  applyLegacySettingsMigration,
-  LEGACY_SNAPSHOT_KEY,
-  type MigratableSettingsStore,
-} from '../src/main/services/settings-migration.js';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { migrateLegacySettings } from '../src/main/services/settings-migration.js';
 
-type MemoryStore = MigratableSettingsStore & { store: Record<string, unknown> };
+const appRoot = fileURLToPath(new URL('..', import.meta.url));
+const settingsModuleUrl = new URL('../src/main/services/settings.ts', import.meta.url).href;
 
-function memoryStore(initial: Record<string, unknown>): MemoryStore {
-  const store = { ...initial };
-  return { store, set: (key, value) => { store[key] = value; } };
-}
-
-// v0.9.0-beta.2 merges its defaults into the file whenever it opens the store.
-const BETA2_DEFAULTS = {
-  dictationMode: 'clean_prompt', appendPeriod: false, appendSpace: false,
-  autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true,
-  clipboardRestoreDelayMs: 250, pasteMethod: 'sendinput', serverAutoStart: true,
-};
-
-function launchBeta2(target: MemoryStore, changes: Record<string, unknown> = {}): void {
-  Object.assign(target.store, { ...BETA2_DEFAULTS, ...target.store }, changes);
-}
-
-function current(target: MemoryStore): Record<string, unknown> {
-  const { [LEGACY_SNAPSHOT_KEY]: _snapshot, ...settings } = target.store;
-  return settings;
+function runSettingsSession<T>(userDataDir: string, actionCode: string): T {
+  const script = `
+    import { mock } from 'bun:test';
+    const userDataDir = process.env.EVE_TEST_USER_DATA;
+    const electronMock = {
+      app: {
+        getPath: () => userDataDir,
+        getVersion: () => '0.9.0-beta.4',
+      },
+      ipcMain: {
+        on: () => {},
+      },
+    };
+    mock.module('electron', () => ({ ...electronMock, default: electronMock }));
+    const settingsService = await import(${JSON.stringify(settingsModuleUrl)});
+    const result = await (${actionCode})(settingsService);
+    if (result !== undefined) process.stdout.write(JSON.stringify(result));
+  `;
+  const proc = Bun.spawnSync([process.execPath, '-e', script], {
+    cwd: appRoot,
+    env: { ...process.env, EVE_TEST_USER_DATA: userDataDir },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (proc.exitCode !== 0) {
+    throw new Error(`Settings subprocess failed (${proc.exitCode}): ${proc.stderr.toString()}`);
+  }
+  const stdout = proc.stdout.toString().trim();
+  return (stdout ? JSON.parse(stdout) : undefined) as T;
 }
 
 describe('legacy text settings', () => {
   test.each([
-    ['raw', { appendPeriod: false, spokenLineBreaks: false }],
+    ['raw', { spokenLineBreaks: false }],
     ['clean_prompt', { appendPeriod: true, spokenLineBreaks: false }],
     ['codex_prompt', { appendPeriod: true, spokenLineBreaks: false }],
     ['message_rewrite', { appendPeriod: true, spokenLineBreaks: false }],
-    ['command', { appendPeriod: false, spokenLineBreaks: true }],
-    ['unknown_future_mode', { appendPeriod: false, spokenLineBreaks: false }],
-  ])('maps dictationMode %s to the text toggles and keeps the legacy key', (dictationMode, expected) => {
-    const target = memoryStore({ dictationMode, appendPeriod: false, hotwordsCsl: 'Eve' });
-
-    applyLegacySettingsMigration(target);
-
-    expect(current(target)).toMatchObject({ ...expected, dictationMode, hotwordsCsl: 'Eve' });
+    ['command', { spokenLineBreaks: true }],
+    ['unknown_future_mode', { spokenLineBreaks: false }],
+  ])('maps dictationMode %s to the text toggles', (dictationMode, expected) => {
+    expect(migrateLegacySettings({ dictationMode, appendPeriod: false, hotwordsCsl: 'Eve' })).toEqual(expected);
   });
 
-  test('keeps a final period the user already enabled, whatever the old mode', () => {
-    for (const dictationMode of ['raw', 'command']) {
-      const target = memoryStore({ dictationMode, appendPeriod: true });
-      applyLegacySettingsMigration(target);
-      expect(target.store.appendPeriod).toBe(true);
-    }
-  });
-
-  test('a rollback and re-upgrade keep a text choice made after the upgrade', () => {
-    const target = memoryStore({ ...BETA2_DEFAULTS });
-    applyLegacySettingsMigration(target);
-    expect(target.store.appendPeriod).toBe(true);
-
-    target.store.appendPeriod = false; // The user turns the final period off.
-    launchBeta2(target); // Rollback: beta.2 rewrites its legacy keys unchanged.
-    applyLegacySettingsMigration(target); // Re-upgrade.
-
-    expect(target.store.appendPeriod).toBe(false);
-  });
-
-  test('a mode changed in beta.2 after a rollback is migrated on re-upgrade', () => {
-    const target = memoryStore({ ...BETA2_DEFAULTS });
-    applyLegacySettingsMigration(target);
-
-    launchBeta2(target, { dictationMode: 'command' });
-    applyLegacySettingsMigration(target);
-
-    expect(target.store.spokenLineBreaks).toBe(true);
+  test('keeps a final period the user already enabled', () => {
+    const saved = { dictationMode: 'command', appendPeriod: true };
+    expect({ ...saved, ...migrateLegacySettings(saved) }).toEqual({ ...saved, spokenLineBreaks: true });
   });
 });
 
@@ -84,148 +66,109 @@ describe('legacy delivery settings', () => {
     [{ autoCopy: true, autoPaste: false, restoreClipboardAfterPaste: true }, 'copy_only'],
     [{ autoCopy: false, autoPaste: false, restoreClipboardAfterPaste: true }, 'history_only'],
     [{ autoPaste: true }, 'paste_keep_clipboard'],
-  ] as const)('maps saved delivery flags %j to %s and keeps them', (legacy, delivery) => {
-    const target = memoryStore({ ...legacy, appearance: 'light' });
-
-    applyLegacySettingsMigration(target);
-
-    expect(current(target)).toMatchObject({ ...legacy, delivery, appearance: 'light' });
-  });
-
-  test.each(['copy_only', 'paste_leave_text', 'history_only'] as const)(
-    'a rollback and re-upgrade keep %s chosen after the upgrade',
-    (choice) => {
-      const target = memoryStore({ ...BETA2_DEFAULTS });
-      applyLegacySettingsMigration(target);
-      expect(target.store.delivery).toBe('paste_keep_clipboard');
-
-      target.store.delivery = choice;
-      launchBeta2(target);
-      applyLegacySettingsMigration(target);
-
-      expect(target.store.delivery).toBe(choice);
-    },
-  );
-
-  test('a fresh profile keeps its delivery when a rollback writes beta.2 defaults', () => {
-    const target = memoryStore({});
-    applyLegacySettingsMigration(target);
-    target.store.delivery = 'copy_only';
-
-    launchBeta2(target);
-    applyLegacySettingsMigration(target);
-
-    expect(target.store.delivery).toBe('copy_only');
-  });
-
-  test('flags changed in beta.2 after a rollback are migrated on re-upgrade', () => {
-    const target = memoryStore({ ...BETA2_DEFAULTS });
-    applyLegacySettingsMigration(target);
-
-    launchBeta2(target, { autoPaste: false });
-    applyLegacySettingsMigration(target);
-
-    expect(target.store.delivery).toBe('copy_only');
+  ] as const)('maps saved delivery flags %j to %s', (legacy, delivery) => {
+    expect(migrateLegacySettings({ ...legacy, appearance: 'light' })).toEqual({ delivery });
   });
 });
 
-describe('migration bookkeeping', () => {
-  test('keeps every key a rollback needs, including unread ones', () => {
-    const target = memoryStore({ ...BETA2_DEFAULTS });
+test('upgrades a beta.2 profile once and keeps unrelated settings', () => {
+  const saved = {
+    dictationMode: 'clean_prompt', appendPeriod: false, appendSpace: false,
+    autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true,
+    holdToTalk: true, silenceTimeout: 15, appearance: 'light', hotwordsCsl: 'Eve',
+  };
+  const updates = migrateLegacySettings(saved);
+  expect(updates).toEqual({ appendPeriod: true, spokenLineBreaks: false, delivery: 'paste_keep_clipboard' });
+  expect(migrateLegacySettings({ ...saved, ...updates })).toEqual({});
+});
 
-    applyLegacySettingsMigration(target);
-
-    // appendPeriod and appendSpace are current settings too; every other key is legacy only.
-    const { appendPeriod: _period, appendSpace: _space, ...legacyOnly } = BETA2_DEFAULTS;
-    expect(current(target)).toMatchObject(legacyOnly);
-  });
-
-  test('runs once: a second launch changes nothing', () => {
-    const target = memoryStore({ dictationMode: 'command', autoPaste: false });
-    applyLegacySettingsMigration(target);
-    const afterFirst = structuredClone(target.store);
-
-    expect(applyLegacySettingsMigration(target).migratedGroups).toEqual([]);
-    expect(target.store).toEqual(afterFirst);
-  });
-
-  test('an interrupted run before the snapshot repeats with the same result', () => {
-    const target = memoryStore({ dictationMode: 'command', autoPaste: false, autoCopy: false });
-    const interrupted = memoryStore({ ...target.store, spokenLineBreaks: true, delivery: 'history_only' });
-
-    applyLegacySettingsMigration(target);
-    applyLegacySettingsMigration(interrupted);
-
-    expect(interrupted.store).toEqual(target.store);
-  });
-
-  test('migrates a complete settings file saved by v0.9.0-beta.2', () => {
-    const target = memoryStore({
-      ...BETA2_DEFAULTS, holdToTalk: true, silenceTimeout: 15, selectedDeviceId: 'default',
-      launchOnBoot: false, startMinimized: false, appearance: 'dark', hotwordsEnabled: true, hotwordsCsl: 'Eve',
-    });
-
-    applyLegacySettingsMigration(target);
-
-    expect(current(target)).toMatchObject({ appendPeriod: true, spokenLineBreaks: false, delivery: 'paste_keep_clipboard' });
-  });
-
-  test.each([
-    // The simulated acceptance seed: current keys only.
-    { appendPeriod: false, spokenLineBreaks: false, delivery: 'copy_only', holdToTalk: false },
-    { appendPeriod: false }, // No key the migration writes last.
-    { delivery: 'paste_leave_text' },
-  ])('keeps explicit values in a hand-written profile with no legacy keys: %j', (seed) => {
-    const target = memoryStore(seed);
-
-    applyLegacySettingsMigration(target);
-
-    expect(current(target)).toEqual(seed);
-    expect(target.store[LEGACY_SNAPSHOT_KEY]).toEqual({
-      dictationMode: { dictationMode: 'clean_prompt' },
+test('ignores a saved rollback snapshot even if the recorded legacy values differ', () => {
+  expect(migrateLegacySettings({
+    dictationMode: 'clean_prompt',
+    autoCopy: true, autoPaste: false, restoreClipboardAfterPaste: false,
+    spokenLineBreaks: true, appendPeriod: false, delivery: 'history_only',
+    legacySettingsSnapshot: {
+      dictationMode: { dictationMode: 'command' },
       delivery: { autoCopy: true, autoPaste: true, restoreClipboardAfterPaste: true },
+    },
+  })).toEqual({});
+});
+
+test('only migrates the group missing its current setting', () => {
+  expect(migrateLegacySettings({
+    dictationMode: 'command', spokenLineBreaks: false, autoPaste: false,
+  })).toEqual({ delivery: 'copy_only' });
+  expect(migrateLegacySettings({
+    dictationMode: 'command', autoPaste: false, delivery: 'paste_leave_text',
+  })).toEqual({ spokenLineBreaks: true });
+});
+
+test.each([
+  {},
+  { appendPeriod: false },
+  { spokenLineBreaks: false, appendPeriod: false, delivery: 'copy_only', holdToTalk: false },
+])('leaves profiles without legacy settings alone: %j', (saved) => {
+  expect(migrateLegacySettings(saved)).toEqual({});
+});
+
+test('migrates a synthetic settings file on startup and preserves values across reopen', () => {
+  const userDataDir = mkdtempSync(join(tmpdir(), 'eve-settings-startup-'));
+  const settingsPath = join(userDataDir, 'settings.json');
+  try {
+    writeFileSync(settingsPath, JSON.stringify({
+      dictationMode: 'command',
+      appendPeriod: false,
+      autoCopy: true,
+      autoPaste: false,
+      restoreClipboardAfterPaste: true,
+      appearance: 'light',
+      hotwordsCsl: 'Eve',
+    }));
+
+    const firstLaunch = runSettingsSession<{
+      settings: Record<string, unknown>;
+      deliveryMode: string;
+      autoPasteEnabled: boolean;
+    }>(userDataDir, '(svc) => ({ settings: svc.getSettings(), deliveryMode: svc.deliveryMode, autoPasteEnabled: svc.autoPasteEnabled })');
+
+    expect(firstLaunch.settings).toMatchObject({
+      spokenLineBreaks: true,
+      appendPeriod: false,
+      delivery: 'copy_only',
+      appearance: 'light',
+      hotwordsCsl: 'Eve',
     });
-  });
+    expect(firstLaunch.deliveryMode).toBe('copy_only');
+    expect(firstLaunch.autoPasteEnabled).toBeFalse();
 
-  test.each([
-    ['missing', undefined],
-    ['corrupted', 'not a snapshot'],
-    ['malformed group', { dictationMode: {} }],
-  ])('a %s snapshot does not clobber values already migrated', (_label, snapshot) => {
-    const migrated = {
-      ...BETA2_DEFAULTS, appendPeriod: false, spokenLineBreaks: true, delivery: 'copy_only',
-    };
-    const target = memoryStore(migrated);
-    if (snapshot !== undefined) target.store[LEGACY_SNAPSHOT_KEY] = snapshot;
+    const persistedAfterLaunch = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+    expect(persistedAfterLaunch).toMatchObject({
+      spokenLineBreaks: true,
+      appendPeriod: false,
+      delivery: 'copy_only',
+    });
 
-    applyLegacySettingsMigration(target);
-    const repaired = structuredClone(target.store);
-    applyLegacySettingsMigration(target);
+    const reopenBeforeEdits = runSettingsSession<Record<string, unknown>>(userDataDir, `(svc) => {
+      const current = svc.getSettings();
+      svc.updateSetting('spokenLineBreaks', false);
+      svc.updateSetting('delivery', 'history_only');
+      return current;
+    }`);
+    expect(reopenBeforeEdits).toMatchObject({
+      spokenLineBreaks: true,
+      appendPeriod: false,
+      delivery: 'copy_only',
+      appearance: 'light',
+      hotwordsCsl: 'Eve',
+    });
 
-    expect(current(target)).toEqual(migrated);
-    expect(target.store).toEqual(repaired);
-  });
-
-  test('migrates from the file as found, not from merged defaults', () => {
-    const found = { dictationMode: 'command', autoPaste: false, autoCopy: false };
-    const target = memoryStore({ ...found, spokenLineBreaks: false, delivery: 'paste_keep_clipboard' }); // Defaults merged in.
-
-    applyLegacySettingsMigration(target, found);
-
-    expect(target.store).toMatchObject({ spokenLineBreaks: true, delivery: 'history_only' });
-  });
-
-  test('keeps a harness seed that carries both settings shapes with the same meaning', () => {
-    // scripts/sim_acceptance/hosted.py seeds legacy and current keys for published and new builds.
-    const seed = {
-      delivery: 'paste_keep_clipboard', autoCopy: false, autoPaste: true, restoreClipboardAfterPaste: true,
-      dictationMode: 'raw', appendPeriod: false, spokenLineBreaks: false, serverAutoStart: true,
-    };
-    const target = memoryStore(seed);
-
-    applyLegacySettingsMigration(target);
-    applyLegacySettingsMigration(target);
-
-    expect(current(target)).toEqual(seed);
-  });
+    const reopenAfterEdits = runSettingsSession<Record<string, unknown>>(userDataDir, '(svc) => svc.getSettings()');
+    expect(reopenAfterEdits).toMatchObject({
+      spokenLineBreaks: false,
+      appendPeriod: false,
+      delivery: 'history_only',
+    });
+  } finally {
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
 });

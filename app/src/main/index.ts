@@ -574,6 +574,8 @@ function setupMainWindowHandlers() {
     return getRecordingDebugState();
   });
 
+  if (app.isPackaged) return;
+
   ipcMain.handle(IPC_CHANNELS.RECORDING_START, async (event) => {
     if (!isMainWindowSender(event.sender.id)) throw new Error('Unauthorized IPC sender');
     if (isRecording && recordingSource !== 'lab') {

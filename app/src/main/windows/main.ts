@@ -8,7 +8,7 @@ import { resumeClipboardPaste, suspendClipboardPaste } from '../services/clipboa
 import { fitMainWindowBounds } from './main-window-bounds.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const isDev = ['dev', 'development'].includes(process.env.NODE_ENV?.toLowerCase() ?? '');
+const isDev = !app.isPackaged && ['dev', 'development'].includes(process.env.NODE_ENV?.toLowerCase() ?? '');
 const devServerOrigin = `http://localhost:${process.env.MURMUR_DEV_PORT ?? '5173'}`;
 
 let isQuitting = false;

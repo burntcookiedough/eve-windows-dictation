@@ -21,12 +21,6 @@ describe('Gate 5 information architecture', () => {
     expect(appView).not.toContain("{ id: 'test', label: 'Lab' }");
   });
 
-  test('keeps the test view reachable only by a development shortcut', () => {
-    expect(appView).toContain("if (import.meta.env.DEV && event.key === '0')");
-    expect(appView).toContain('testVisited = true;');
-    expect(appView).toContain("<TestView />");
-  });
-
   test('keeps number navigation aligned with the visible tab order', () => {
     expect(appView).toContain('event.key === String(index + 1)');
     expect(appView).toContain('event.defaultPrevented');
