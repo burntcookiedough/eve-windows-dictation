@@ -8,20 +8,16 @@ Pick your role skill (copies are also installed in `~/.gemini/config/skills/`):
 
 ## Never
 
-- Launch Eve, Electron, Electron test fixtures or installers (do not set `EVE_ALLOW_LOCAL_ELECTRON=1` locally). Local full `bun test` is now safe: every Electron test and `bun run test:history` routes through `app/tests/support/launch-electron.mjs` and skips unless `CI=true` or `EVE_ALLOW_LOCAL_ELECTRON=1`. CI runs the full Electron suites.
 - Push to `trunk`, tag, create or edit releases, or change versions or locks.
 - Read or log private audio, transcripts, clipboard text, settings or History contents, tokens or user paths.
 - Put shell variables (`$x`, `$(...)`) in mutating `gh api` calls. A repo hook blocks them, so use literal values.
 
-## Checks: run tooling in PowerShell, as AGENTS.md requires
+## Checks
 
-- **App.**
-  - Run `Set-Location app; bun install --frozen-lockfile`, then focused tests (`bun test tests/<file>.test.ts`) or full `bun test` (Electron suites skip locally unless `EVE_ALLOW_LOCAL_ELECTRON=1`).
-  - If you touch `app/src/main/index.ts` or `App.svelte`, also run the tests that load them, and update their stubs:
-    `Get-ChildItem tests -File | Select-String -List -Pattern 'index\.ts|App\.svelte' | Where-Object Path -notmatch 'rendered'`
-  - Then run `bun run typecheck` and `bun run build`.
-- **Server.** Run `Set-Location server; uv sync --extra whisper --group dev --frozen; uv run pytest tests/<file>.py`, the full `uv run pytest` if you changed `server/src`, and update `docs/protocol.md` if you change the app↔server protocol.
-- **Always:** `python scripts/version.py check` and `git diff --check`.
+- Follow the root [Windows safety rules](AGENTS.md#windows-safety). Run focused local checks in PowerShell and use hosted Windows CI for desktop coverage.
+- Use the verification commands in the [app](app/AGENTS.md#how-to-verify), [server](server/AGENTS.md#how-to-verify), or [scripts](scripts/AGENTS.md#how-to-verify) guide.
+- When changing `app/src/main/index.ts` or `App.svelte`, update the importing tests' stubs and run the relevant local-safe tests. From `app/`, find candidates with `Get-ChildItem tests -File | Select-String -List -Pattern 'index\.ts|App\.svelte' | Where-Object Path -NotMatch 'rendered'`.
+- From the root, run `python scripts/version.py check` and `git diff --check`.
 
 ## Implementation tasks only
 
