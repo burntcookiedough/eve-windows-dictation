@@ -14,6 +14,7 @@ import {
   type GpuPackIdentity,
 } from '../src/main/services/gpu-pack-manager';
 import { GPU_PACK_CTRANSLATE2_BUILD_ID } from '../src/shared/constants';
+import { clearGpuPackData, gpuPackStorageRoot } from '../src/main/data-reset';
 
 const identity = {
   ctranslate2BuildId: 'ctranslate2-4.6.3-test-wheel-a1b2',
@@ -101,6 +102,26 @@ function managerFor(
 }
 
 describe('GPU pack manager', () => {
+  test('data reset clears the verified GPU pack after its runtime lease is released', async () => {
+    const sandbox = path.dirname(path.dirname(await temporaryRoot()));
+    const appData = path.join(sandbox, 'Roaming');
+    const localAppData = path.join(sandbox, 'Local');
+    const root = gpuPackStorageRoot(appData, localAppData);
+    const env = { LOCALAPPDATA: localAppData, HF_HOME: path.join(sandbox, 'huggingface') };
+    await mkdir(appData);
+    const { manager } = managerFor(root);
+    expect((await manager.install()).status).toBe('ready');
+    const lease = await manager.acquireRuntime();
+    expect(lease).not.toBeNull();
+    const remove = async () => (await manager.remove()).status === 'missing';
+
+    expect(await clearGpuPackData(appData, env, remove)).toBeFalse();
+    expect((await manager.getState()).status).toBe('ready');
+    await lease!.release();
+    expect(await clearGpuPackData(appData, env, remove)).toBeTrue();
+    expect(await readdir(root)).toEqual([]);
+  });
+
   test('production descriptor selects the same pack for the current and newer app versions', async () => {
     const appPackage = JSON.parse(
       await readFile(new URL('../package.json', import.meta.url), 'utf8'),

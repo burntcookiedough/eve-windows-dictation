@@ -2,7 +2,7 @@ import { isPerfTraceEnabled, perfTraceManager } from './services/perf-trace.js';
 import { app, BrowserWindow, dialog, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { createOverlayWindow, showOverlay, hideOverlay, positionOverlayOnActiveDisplay } from './windows/overlay.js';
-import { createMainWindow, showMainWindow } from './windows/main.js';
+import { createMainWindow, quitForDataReset, showMainWindow } from './windows/main.js';
 import { setupHotkeyService } from './services/hotkey.js';
 import { setupTray } from './services/tray.js';
 import { setupIpcHandlers } from './ipc/handlers.js';
@@ -36,6 +36,8 @@ import type {
 import { DEFAULT_SETTINGS, finalDelivery } from '../shared/types.js';
 import { createLogger } from './lib/logger.js';
 import { CaptureSession } from './services/capture-session.js';
+import { clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument } from './data-reset.js';
+import { applyLaunchOnBoot } from './login-item-policy.js';
 
 const log = createLogger('App');
 
@@ -52,6 +54,8 @@ let recordingSource: 'lab' | 'normal' | null = null;
 let recordingSessionMode: DictationSessionMode = 'quick';
 let isStopping = false;
 let quitCleanupStarted = false;
+let dataResetDialogOpen = false;
+let dataResetRequested = false;
 let startLongAfterStop: { hotkeyAt: number | undefined; pasteTarget: Promise<ForegroundSnapshot> | null } | null = null;
 // The window that was foreground when each session stopped. A late paste may
 // bring its keydown window back only while the user is still there.
@@ -78,10 +82,15 @@ const OVERLAY_NOTICE_DWELL_MS = 1500;
 const OVERLAY_ERROR_DWELL_MS = 2200;
 const OVERLAY_EXIT_ANIMATION_MS = 200;
 
-function resolveGpuPackStorageRoot(): string {
-  const localAppData = process.env.LOCALAPPDATA?.trim();
-  const basePath = localAppData || app.getPath('userData');
-  return path.join(basePath, ...(localAppData ? ['Eve', 'gpu-packs'] : ['gpu-packs']));
+function createAppGpuPackManager(root: string) {
+  return createGpuPackManager({
+    descriptor: PINNED_GPU_PACK_DESCRIPTOR,
+    root,
+    identity: {
+      ctranslate2BuildId: GPU_PACK_CTRANSLATE2_BUILD_ID,
+      platform: `${process.platform}-${process.arch}`,
+    },
+  });
 }
 
 function clearOverlayDismissTimers(): void {
@@ -574,6 +583,14 @@ function setupMainWindowHandlers() {
     return getRecordingDebugState();
   });
 
+  ipcMain.handle(IPC_CHANNELS.DELETE_ALL_EVE_DATA, (event) => {
+    const window = mainWindow;
+    if (!window || !isMainWindowSender(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Unauthorized IPC sender');
+    }
+    return requestDataReset(window);
+  });
+
   if (app.isPackaged) return;
 
   ipcMain.handle(IPC_CHANNELS.RECORDING_START, async (event) => {
@@ -593,6 +610,50 @@ function setupMainWindowHandlers() {
     await stopRecording();
     return getRecordingDebugState();
   });
+}
+
+async function requestDataReset(window: BrowserWindow): Promise<void> {
+  if (dataResetDialogOpen || dataResetRequested || quitCleanupStarted) return;
+  dataResetDialogOpen = true;
+  try {
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'warning',
+      title: 'Delete all Eve data',
+      message: 'Permanently delete all Eve data?',
+      detail: 'Any dictation in progress will be discarded. Eve will remove your settings, History, Insights, Eve profile and cache files, and the optional GPU pack. Open at login will be turned off.\n\nEve will restart with default settings. Shared Hugging Face speech models, the separate legacy profile, and exports saved outside Eve’s data folders will be kept.',
+      buttons: ['Cancel', 'Delete all Eve data'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (response !== 1 || quitCleanupStarted || window.isDestroyed()) return;
+    dataResetRequested = true;
+    quitForDataReset();
+  } finally {
+    dataResetDialogOpen = false;
+  }
+}
+
+async function relaunchForDataReset(): Promise<void> {
+  const appData = app.getPath('appData');
+  const activeGpuRoot = gpuPackStorageRoot(appData, process.env.LOCALAPPDATA);
+  const gpuCleared = await clearGpuPackData(appData, process.env, async (root) => {
+    // Use the manager's ownership records and runtime leases even during a reset.
+    const activeManager = path.relative(activeGpuRoot, root) ? null : gpuPackManager;
+    const manager = activeManager ?? createAppGpuPackManager(root);
+    return (await manager.remove()).status === 'missing';
+  }).catch(() => false);
+  let loginCleared = true;
+  if (app.isPackaged && process.platform === 'win32') {
+    try {
+      applyLaunchOnBoot(app, false);
+    } catch {
+      loginCleared = false;
+    }
+  }
+  const argument = createResetRelaunchArgument(appData, { gpu: !gpuCleared, login: !loginCleared });
+  const args = process.argv.slice(1).filter(arg => arg !== '--show-window' && !isResetRelaunchArgument(arg));
+  app.relaunch({ args: [...args, '--show-window', argument] });
 }
 
 // Handle display configuration changes (monitors added/removed/changed)
@@ -643,14 +704,7 @@ async function startApplication(): Promise<void> {
   );
 
   // GPU-pack identity and storage are machine-local; installation requires an explicit user action.
-  gpuPackManager = createGpuPackManager({
-    descriptor: PINNED_GPU_PACK_DESCRIPTOR,
-    root: resolveGpuPackStorageRoot(),
-    identity: {
-      ctranslate2BuildId: GPU_PACK_CTRANSLATE2_BUILD_ID,
-      platform: `${process.platform}-${process.arch}`,
-    },
-  });
+  gpuPackManager = createAppGpuPackManager(gpuPackStorageRoot(app.getPath('appData'), process.env.LOCALAPPDATA));
 
   // Initialize server manager
   const server = new ServerManager(gpuPackManager);
@@ -792,9 +846,20 @@ app.on('will-quit', async (event) => {
     captureSession = null;
     step('abort transcription', () => service?.abort('Application is quitting.'));
     step('close history', () => historyService?.close());
-    await serverManager?.cleanup();
+    const serverStopped = await serverManager?.cleanup();
+    if (dataResetRequested) {
+      if (serverStopped === false) {
+        dialog.showErrorBox('Eve data reset did not start', 'The speech service could not be stopped. Reopen Eve and try again once the speech service has stopped.');
+      } else {
+        await relaunchForDataReset();
+      }
+    }
   } catch (error) {
-    log.error('Application shutdown step failed', { step: 'stop server', error: error as Error });
+    if (dataResetRequested) {
+      dialog.showErrorBox('Eve data reset incomplete', 'Eve could not finish the reset. Some data may remain. Reopen Eve and try again.');
+    } else {
+      log.error('Application shutdown step failed', { step: 'stop server', error: error as Error });
+    }
   } finally {
     app.exit(0);
   }

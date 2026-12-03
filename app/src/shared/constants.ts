@@ -27,6 +27,7 @@ export const IPC_CHANNELS = {
 
   // Request/Response
   GET_APP_VERSION: 'get:app-version',
+  DELETE_ALL_EVE_DATA: 'reset:all-eve-data',
   GET_SETTINGS: 'get:settings',
   UPDATE_SETTING: 'update:setting',
   HOTWORDS_IMPORT: 'hotwords:import',

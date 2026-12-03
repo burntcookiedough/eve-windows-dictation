@@ -6,6 +6,7 @@ import { createLogger } from './lib/logger.js';
 import { resolveQaProfileIsolation } from './qa-profile-isolation.js';
 import { seedFreshCpuProfile } from './fresh-profile-model.js';
 import { prepareUserDataRootSync } from './user-data-root.js';
+import { applyDataReset, isResetRelaunchArgument } from './data-reset.js';
 
 const log = createLogger('Bootstrap');
 
@@ -28,6 +29,24 @@ try {
     return import('./index.js');
   }, {
     userDataDirectoryName: EVE_USER_DATA_DIRECTORY_NAME,
+    beforeLoad: (appDataPath) => {
+      const failures = applyDataReset(appDataPath, process.argv);
+      if (!failures) return;
+      freshProfile = !failures.includes('profile') && !failures.includes('authorization');
+      if (failures.length === 0) return;
+      const details = {
+        authorization: 'Eve could not verify the reset request. Reopen Settings to try again.',
+        profile: 'Some Eve profile files could not be safely removed. Check for locked files, redirected folders, or a custom Hugging Face cache location.',
+        gpu: 'Some GPU pack files were kept because they are in use, could not be removed, or could not be verified as Eve-owned.',
+        login: 'Eve could not turn off Open at login.',
+      };
+      void app.whenReady().then(() => dialog.showMessageBox({
+        type: 'warning',
+        title: 'Eve data reset incomplete',
+        message: 'Eve could not finish deleting all data.',
+        detail: failures.map(failure => details[failure]).join('\n\n'),
+      })).catch(() => log.warn('Could not display the data reset result'));
+    },
     prepareUserDataRoot: (appDataPath, directoryName) => {
       const userDataPath = prepareUserDataRootSync(appDataPath, directoryName);
       // Electron can create cache files as soon as userData is assigned.
@@ -38,8 +57,9 @@ try {
 } catch (error: unknown) {
   const cause = error instanceof Error ? error : new Error(String(error));
   log.error('Application data bootstrap failed', { error: cause });
+  const isReset = process.argv.some(isResetRelaunchArgument);
   dialog.showErrorBox(
-    'Eve could not start',
+    isReset ? 'Eve data reset incomplete' : 'Eve could not start',
     'Eve could not initialize its application data folder. Verify that the folder is a regular directory and that your account can write to it, then try again.'
   );
   app.quit();

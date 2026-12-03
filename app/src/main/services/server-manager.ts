@@ -1569,7 +1569,7 @@ export class ServerManager {
   /**
    * Cleanup on app quit.
    */
-  async cleanup(): Promise<void> {
+  async cleanup(): Promise<boolean> {
     this.cleaningUp = true;
     this.stopHealthPolling();
 
@@ -1579,5 +1579,7 @@ export class ServerManager {
     }
 
     this.clearPendingLogDelivery();
+    return !this.childProcess && !(this.managed && this.pidFile) &&
+      !this.activeRuntimeLease && this.retainedRuntimeLeases.size === 0;
   }
 }

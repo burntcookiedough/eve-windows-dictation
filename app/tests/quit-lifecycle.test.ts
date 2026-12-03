@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { recordingDelivery } from '../src/main/services/delivery-status.js';
+import { IPC_CHANNELS } from '../src/shared/constants.js';
 
 function probe() {
   // Exercise the actual listener, with only Electron and the clock controlled.
@@ -119,13 +120,16 @@ function probeMainShutdown(cleanup: () => Promise<unknown>, overrides: Record<st
     app: { on: (_: string, handler: typeof quit) => { quit = handler; }, exit: () => events.push('exit') },
     suspendClipboardPaste: () => events.push('helper'),
     quitCleanupStarted: false,
+    dataResetRequested: false,
+    dialog: { showErrorBox: () => events.push('reset error') },
+    relaunchForDataReset: async () => { events.push('reset and relaunch'); },
     captureSession: { close: () => events.push('capture') },
     transcriptionService: {
       stop: () => events.push('stop'),
       abort: () => { events.push(context.transcriptionService === null ? 'abort detached' : 'abort attached'); },
     },
     historyService: { close: () => events.push('history') },
-    serverManager: { cleanup: async () => { events.push('server'); await cleanup(); } },
+    serverManager: { cleanup: async () => { events.push('server'); return await cleanup(); } },
     log: { error: () => events.push('error') },
     ...overrides,
   };
@@ -148,6 +152,69 @@ test('main exits if server cleanup rejects', async () => {
   const p = probeMainShutdown(() => Promise.reject(new Error('synthetic cleanup failure')));
   await p.fire();
   expect(p.events.slice(-3)).toEqual(['server', 'error', 'exit']);
+});
+
+test('the reset relaunch is scheduled only after successful managed server cleanup', async () => {
+  const cleanup = Promise.withResolvers<boolean>();
+  const p = probeMainShutdown(() => cleanup.promise, { dataResetRequested: true });
+  const quitting = p.fire();
+  expect(p.events).toEqual(['preventDefault', 'helper', 'capture', 'abort detached', 'history', 'server']);
+  cleanup.resolve(true);
+  await quitting;
+  expect(p.events.slice(-3)).toEqual(['server', 'reset and relaunch', 'exit']);
+
+  const failed = probeMainShutdown(async () => false, { dataResetRequested: true });
+  await failed.fire();
+  expect(failed.events.slice(-3)).toEqual(['server', 'reset error', 'exit']);
+});
+
+test('reset IPC ignores supplied confirmation and requires the main window and native confirmation', async () => {
+  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) &&
+    ['setupMainWindowHandlers', 'requestDataReset'].includes(node.name?.text ?? ''));
+  const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mainFrame = {};
+  const sender = { id: 42, mainFrame };
+  const mainWindow = { isDestroyed: () => false, webContents: sender };
+  type Invoke = (event: { sender: typeof sender; senderFrame: object }, confirmed: boolean) => Promise<void>;
+  const handlers = new Map<string, Invoke>();
+  const confirmations: { defaultId: number; cancelId: number; buttons: string[] }[] = [];
+  let response = Promise.withResolvers<{ response: number }>();
+  let quits = 0;
+  runInNewContext(script + '\nsetupMainWindowHandlers();', {
+    IPC_CHANNELS,
+    app: { isPackaged: true },
+    ipcMain: { handle: (channel: string, fn: Invoke) => handlers.set(channel, fn) },
+    mainWindow,
+    dataResetDialogOpen: false,
+    dataResetRequested: false,
+    quitCleanupStarted: false,
+    dialog: { showMessageBox: (parent: unknown, options: typeof confirmations[number]) => {
+      expect(parent).toBe(mainWindow);
+      confirmations.push(options);
+      return response.promise;
+    } },
+    quitForDataReset: () => { quits += 1; },
+  });
+  const invoke = handlers.get(IPC_CHANNELS.DELETE_ALL_EVE_DATA)!;
+  expect(() => invoke({ sender, senderFrame: {} }, true)).toThrow('Unauthorized IPC sender');
+  expect(confirmations).toHaveLength(0);
+  const event = { sender, senderFrame: mainFrame };
+  const canceled = invoke(event, true);
+  await invoke(event, true);
+  expect(confirmations).toHaveLength(1);
+  expect(confirmations[0]?.buttons[confirmations[0].defaultId]).toBe('Cancel');
+  expect(confirmations[0]?.cancelId).toBe(confirmations[0]?.defaultId);
+  response.resolve({ response: 0 });
+  await canceled;
+  expect(quits).toBe(0);
+  response = Promise.withResolvers();
+  const accepted = invoke(event, false);
+  response.resolve({ response: 1 });
+  await accepted;
+  expect(quits).toBe(1);
 });
 
 test('a failing early quit step still closes History and stops the server', async () => {

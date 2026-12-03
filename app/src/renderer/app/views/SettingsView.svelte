@@ -99,6 +99,7 @@
   let audioDeviceError = $state('');
   let settingsLoaded = $state(false);
   let appVersion = $state('unknown');
+  let dataResetPending = $state(false);
   let hotwordsFileMessage = $state('');
   let gpuPackState = $state<GpuPackState | null>(null);
   let gpuPackOperating = $state(false);
@@ -656,6 +657,18 @@
     } catch {
       settings.launchOnBoot = previous;
       toast('Eve could not update launch on boot', 'error');
+    }
+  }
+
+  async function deleteAllEveData() {
+    if (dataResetPending) return;
+    dataResetPending = true;
+    try {
+      await window.murmurMain.deleteAllEveData();
+    } catch {
+      toast('Eve could not start the data reset', 'error');
+    } finally {
+      dataResetPending = false;
     }
   }
 
@@ -1246,6 +1259,14 @@
             />
           </SettingsRow>
         </SettingsGroup>
+        <SettingsRow
+          label="Delete all Eve data"
+          description="Erase your Eve profile and remove optional GPU support, then restart Eve."
+        >
+          <button type="button" class="settings-link" onclick={deleteAllEveData} disabled={dataResetPending}>
+            Delete all Eve data
+          </button>
+        </SettingsRow>
       </SettingsSection>
 
       <footer data-settings-about class="settings-footer" data-r style="--r: 5">

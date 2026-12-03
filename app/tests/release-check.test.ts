@@ -708,8 +708,7 @@ describe('main wiring and Svelte rollback behavior', () => {
       pasteHelper: { setAutoPaste: () => {}, readiness: () => 'off', onReadinessChange: () => {} },
       historyService: null, gpuPackManager: null, serverManager: null, mainWindow: null, overlayWindow: null,
       HistoryService: class { initialize() {} },
-      createGpuPackManager: () => ({}), resolveGpuPackStorageRoot: () => '',
-      PINNED_GPU_PACK_DESCRIPTOR: null, GPU_PACK_CTRANSLATE2_BUILD_ID: null,
+      createAppGpuPackManager: () => ({}), gpuPackStorageRoot: () => '',
       createReleaseUpdateChecker: (deps: typeof capturedDeps) => {
         capturedDeps = deps;
         return {
@@ -731,7 +730,7 @@ describe('main wiring and Svelte rollback behavior', () => {
       setupDisplayChangeHandlers: () => {}, setupTray: () => {}, secondInstanceShowRequested: false,
       createMainWindow: async () => ({}), createOverlayWindow: async () => ({}),
       setupHotkeyService: () => {},
-      app: { isPackaged: false, getVersion: () => '0.9.0-beta.4', on: () => {} },
+      app: { isPackaged: false, getPath: () => '', getVersion: () => '0.9.0-beta.4', on: () => {} },
       process: { platform: 'win32', arch: 'x64', argv: [], env: {} },
     };
 

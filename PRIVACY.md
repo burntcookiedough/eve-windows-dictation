@@ -24,7 +24,9 @@ The historical Murmur v0.6.3 release uses its own profile, normally `%APPDATA%\m
 
 Developer data-reset tools have narrower scopes than the whole profile. See [local data and reset scope](docs/development/building.md#local-data-and-reset-scope) before resetting settings or History. The [historical Murmur setup guide](docs/windows-local-cuda-dictation.md) retains its original paths as release evidence.
 
-## Uninstall and manual data removal
+## Reset, uninstall, and manual data removal
+
+**Settings → App → Delete all Eve data** asks for confirmation before deleting Eve settings, History and Insights, and local profile and cache files. It also removes the optional GPU pack and turns off **Open at login**. Eve stops active dictation and restarts with default settings. It keeps the shared Hugging Face cache, the separate legacy Murmur profile, and exports saved outside Eve's data folders. Eve reports an incomplete reset if files are locked or cannot be safely removed.
 
 Normal Windows uninstall removes the Eve program files (normally `%LOCALAPPDATA%\Programs\Eve`), the Start Menu shortcut, and the per-user uninstall registry entry.
 

@@ -19,6 +19,7 @@ export interface BootstrapOptions {
   readonly platform?: NodeJS.Platform;
   readonly userDataDirectoryName: string;
   readonly prepareUserDataRoot?: UserDataRootPreparer;
+  readonly beforeLoad?: (appDataPath: string) => void;
 }
 
 /**
@@ -50,6 +51,7 @@ export async function bootstrapApplication(
     electronApp.setAppUserModelId(EVE_IDENTITY.appId);
   }
 
+  options.beforeLoad?.(appDataPath);
   await loadApplication();
   return true;
 }

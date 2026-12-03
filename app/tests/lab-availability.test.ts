@@ -169,7 +169,7 @@ test.each([{ isPackaged: true }, { isPackaged: false }])(
       ipcMain: { handle: (channel: string) => handlers.push(channel) },
     });
     expect(handlers).toEqual(isPackaged
-      ? [IPC_CHANNELS.RECORDING_GET_STATE]
-      : [IPC_CHANNELS.RECORDING_GET_STATE, IPC_CHANNELS.RECORDING_START, IPC_CHANNELS.RECORDING_STOP]);
+      ? [IPC_CHANNELS.RECORDING_GET_STATE, IPC_CHANNELS.DELETE_ALL_EVE_DATA]
+      : [IPC_CHANNELS.RECORDING_GET_STATE, IPC_CHANNELS.DELETE_ALL_EVE_DATA, IPC_CHANNELS.RECORDING_START, IPC_CHANNELS.RECORDING_STOP]);
   },
 );
