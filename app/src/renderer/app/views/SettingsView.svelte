@@ -1258,15 +1258,15 @@
               label="Check for updates"
             />
           </SettingsRow>
+          <SettingsRow
+            label="Delete all Eve data"
+            description="Erase your Eve profile and remove optional GPU support, then restart Eve."
+          >
+            <button type="button" class="settings-link" onclick={deleteAllEveData} disabled={dataResetPending}>
+              Delete all Eve data
+            </button>
+          </SettingsRow>
         </SettingsGroup>
-        <SettingsRow
-          label="Delete all Eve data"
-          description="Erase your Eve profile and remove optional GPU support, then restart Eve."
-        >
-          <button type="button" class="settings-link" onclick={deleteAllEveData} disabled={dataResetPending}>
-            Delete all Eve data
-          </button>
-        </SettingsRow>
       </SettingsSection>
 
       <footer data-settings-about class="settings-footer" data-r style="--r: 5">

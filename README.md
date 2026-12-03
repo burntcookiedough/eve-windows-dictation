@@ -124,7 +124,7 @@ Built-in models download anonymously over HTTPS from public Hugging Face reposit
 
 ## Uninstall
 
-To reset Eve, open **Settings → App → Delete all Eve data** and confirm. Eve removes its profile data and optional GPU pack, turns off **Open at login**, and restarts with default settings. The shared Hugging Face model cache and separate legacy Murmur profile are kept. Eve creates a fresh profile when it restarts. To remove that profile when uninstalling, follow the manual steps below.
+To reset Eve, open **Settings → App → Advanced → Delete all Eve data** and confirm. Eve removes its profile data and optional GPU pack, turns off **Open at login**, and restarts with default settings. The shared Hugging Face model cache and separate legacy Murmur profile are kept. Eve creates a fresh profile when it restarts. To remove that profile when uninstalling, follow the manual steps below.
 
 Uninstalling Eve from Windows **Installed apps** removes the app files (normally `%LOCALAPPDATA%\Programs\Eve`), Start Menu shortcut, and uninstall entry. It keeps your data and downloads so upgrades and reinstalls do not wipe them:
 

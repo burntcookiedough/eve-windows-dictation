@@ -100,6 +100,28 @@ test('a shared cache reached through a profile junction retains the junction and
   expect(fs.existsSync(model)).toBeTrue();
 });
 
+test.skipIf(process.platform !== 'win32')('a Windows junction to a shared cache survives alternate path spelling', () => {
+  const externalHome = path.join(sandbox, 'other-hf');
+  const model = put(path.join(externalHome, 'hub', 'model.bin'));
+  const link = path.join(profile, 'Long name for shared cache junction');
+  fs.symlinkSync(externalHome, link, 'junction');
+  const shortPath = Bun.spawnSync([
+    'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+    '[Console]::WriteLine((New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:EVE_FIXTURE_CACHE_LINK).ShortPath)',
+  ], { env: { ...process.env, EVE_FIXTURE_CACHE_LINK: link } });
+  expect(shortPath.exitCode).toBe(0);
+  const alias = shortPath.stdout.toString().trim();
+  expect(fs.realpathSync.native(alias)).toBe(fs.realpathSync.native(link));
+  // On volumes with 8.3 names disabled, exercise the canonical target spelling instead.
+  const cachePath = path.basename(alias) === path.basename(link) ? path.dirname(model) : path.join(alias, 'hub');
+  const eveCache = put(path.join(profile, 'Cache', 'eve-cache'));
+
+  expect(applyDataReset(appData, [authorize()], { ...env, HF_HUB_CACHE: cachePath })).toEqual([]);
+  expect(fs.lstatSync(link).isSymbolicLink()).toBeTrue();
+  expect(fs.readFileSync(path.join(link, 'hub', 'model.bin'), 'utf8')).toBe('synthetic');
+  expect(fs.existsSync(eveCache)).toBeFalse();
+});
+
 test('an unresolved relative Hugging Face override fails safely', () => {
   const settings = put(path.join(profile, 'settings.json'));
   expect(applyDataReset(appData, [authorize()], { ...env, HF_HUB_CACHE: 'shared-hub' })).toEqual(['profile']);

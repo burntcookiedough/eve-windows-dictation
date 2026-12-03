@@ -19,6 +19,14 @@ function contains(root: string, target: string): boolean {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
+function realpathIfPresent(target: string): string | undefined {
+  try {
+    return fs.realpathSync.native(target);
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+}
+
 function assertRegularDirectory(directory: string): void {
   if (!fs.lstatSync(directory).isDirectory() || path.relative(directory, fs.realpathSync.native(directory))) {
     throw new Error('Unsafe Eve data directory');
@@ -50,12 +58,8 @@ function sharedHuggingFacePaths(env: NodeJS.ProcessEnv): string[] {
     // A relative override can resolve differently in the app and speech service.
     if (!path.isAbsolute(expanded)) throw new Error('Cannot locate the shared Hugging Face cache');
     const absolute = path.resolve(expanded);
-    try {
-      return [absolute, fs.realpathSync.native(absolute)];
-    } catch (error) {
-      if (isMissing(error)) return [absolute];
-      throw error;
-    }
+    const resolved = realpathIfPresent(absolute);
+    return resolved ? [absolute, resolved] : [absolute];
   });
 }
 
@@ -153,14 +157,18 @@ function clearProfile(
           if (removeContents(target)) fs.rmdirSync(target);
           else empty = false;
         } else {
-          if (entry.isSymbolicLink() && sharedPaths.some((shared) => contains(target, shared))) {
-            empty = false;
-            continue;
-          }
-          // unlink removes the junction or symlink itself, without opening its target.
-          if (!entry.isSymbolicLink() && path.relative(target, fs.realpathSync.native(target))) {
+          if (entry.isSymbolicLink()) {
+            // A configured cache can reach this link through a Windows 8.3 alias.
+            const destination = realpathIfPresent(target);
+            if (sharedPaths.some((shared) => contains(target, shared) ||
+                (destination && (contains(destination, shared) || contains(shared, destination))))) {
+              empty = false;
+              continue;
+            }
+          } else if (path.relative(target, fs.realpathSync.native(target))) {
             throw new Error('Unsafe Eve data entry');
           }
+          // Unlink the entry itself. A resolved link destination is used only for classification.
           fs.unlinkSync(target);
         }
       } catch (error) {
