@@ -195,13 +195,13 @@ export class ServerManager {
   }
 
   private releaseRuntimeLease(lease: RuntimeLease): Promise<void> {
-    const pending = this.runtimeLeaseReleases.get(lease);
-    if (pending) return pending;
+    const existingRelease = this.runtimeLeaseReleases.get(lease);
+    if (existingRelease) return existingRelease;
 
-    const release = Promise.resolve().then(() => lease.release()).finally(() => {
-      if (this.runtimeLeaseReleases.get(lease) === release) {
-        this.runtimeLeaseReleases.delete(lease);
-      }
+    // Keep completed releases shared with an exit event that arrives after stop.
+    const release = Promise.resolve().then(() => lease.release()).catch((error) => {
+      this.runtimeLeaseReleases.delete(lease);
+      throw error;
     });
     this.runtimeLeaseReleases.set(lease, release);
     return release;
@@ -284,9 +284,9 @@ export class ServerManager {
       if (pollInFlight || generation !== this.healthPollGeneration) return;
       pollInFlight = true;
       try {
-        const requestTimeout = gpuDeadline === undefined ? HEALTH_REQUEST_TIMEOUT_MS
-          : Math.max(1, Math.min(HEALTH_REQUEST_TIMEOUT_MS, gpuDeadline - this.monotonicNow()));
-        const health = await this.getHealthState(port, requestTimeout);
+        // Give the final probe its normal response window so we can distinguish
+        // a completed load or a reported error from a server that is still stuck.
+        const health = await this.getHealthState(port);
         if (generation !== this.healthPollGeneration) return;
         if (serverPid && !this.isProcessAlive(serverPid) && (!childPid || !this.isProcessAlive(childPid))) {
           this.stopHealthPolling();
@@ -1146,15 +1146,14 @@ export class ServerManager {
       childPid = child.pid;
       this.activeRuntimeConsumers = { pids: childPid ? [childPid] : [], identified: directRuntimeProcess && childPid !== undefined };
 
-      let leaseReleased = false;
       let leaseOpQueue: Promise<void> = Promise.resolve();
 
       const safeBindServerPid = async (pid: number, role: 'wrapper' | 'server' = 'server') => {
         const op = leaseOpQueue.then(async () => {
-          if (leaseReleased) {
+          if (!processLease) return;
+          if (this.runtimeLeaseReleases.has(processLease)) {
             throw new Error('Runtime lease already released');
           }
-          if (!processLease) return;
           boundServerPid = pid;
           await processLease.bindServerPid(pid, role);
         });
@@ -1164,7 +1163,7 @@ export class ServerManager {
 
       const releaseProcessLease = async (force = false) => {
         const op = leaseOpQueue.then(async () => {
-          if (leaseReleased || !processLease) return;
+          if (!processLease) return;
           // A launcher can exit before its daemon writes the PID file.
           // Until discovery completes, its exit cannot prove all consumers died.
           if (childPid && !verifiedServerKnown && !directRuntimeProcess) return;
@@ -1182,7 +1181,6 @@ export class ServerManager {
               return;
             }
           }
-          leaseReleased = true;
           if (this.activeRuntimeLease === processLease) {
             this.activeRuntimeLease = null;
           }

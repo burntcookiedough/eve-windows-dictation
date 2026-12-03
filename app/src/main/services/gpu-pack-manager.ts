@@ -286,6 +286,7 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
 async function readBoundedUtf8File(
   filePath: string,
   maxBytes = MAX_METADATA_BYTES,
+  throwOnIoFailure = false,
 ): Promise<string | null> {
   try {
     const stats = await fs.promises.lstat(filePath);
@@ -293,7 +294,8 @@ async function readBoundedUtf8File(
       return null;
     }
     return await fs.promises.readFile(filePath, 'utf8');
-  } catch {
+  } catch (error) {
+    if (throwOnIoFailure && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return null;
   }
 }
@@ -2221,13 +2223,16 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
             await leaseWrites;
             try {
               await ensureRoot();
-              const raw = await readBoundedUtf8File(leasePath);
+              const raw = await readBoundedUtf8File(leasePath, MAX_METADATA_BYTES, true);
               if (!raw) return;
               const record = JSON.parse(raw);
               if (!isRecord(record) || record.packId !== leaseData.packId ||
                   record.leaseId !== leaseData.leaseId || record.pid !== leaseData.pid) return;
               await fs.promises.unlink(leasePath);
-            } catch {}
+            } catch (error) {
+              // An absent or replaced record cannot be released by this owner.
+              if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            }
           },
         };
       } catch {

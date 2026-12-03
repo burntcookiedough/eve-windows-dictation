@@ -1848,6 +1848,25 @@ function createFixtureHttpServer(
     expect((await manager.remove()).status).toBe('missing');
   });
 
+  test('reports a failed lease unlink and allows release to be retried', async () => {
+    const root = await temporaryRoot();
+    const { manager } = managerFor(root);
+    await manager.install();
+    const lease = await manager.acquireRuntime();
+    if (!lease) throw new Error('Lease missing');
+    const unlink = spyOn(fs.promises, 'unlink').mockRejectedValueOnce(
+      Object.assign(new Error('Synthetic access denied'), { code: 'EACCES' }),
+    );
+    try {
+      await expect(lease.release()).rejects.toMatchObject({ code: 'EACCES' });
+    } finally {
+      unlink.mockRestore();
+    }
+    expect((await manager.remove()).status).toBe('failed');
+    await lease.release();
+    expect((await manager.remove()).status).toBe('missing');
+  });
+
   test('disk exhaustion from a real file-handle write returns a retryable storage failure', async () => {
     const root = await temporaryRoot();
     const { manager } = managerFor(root);

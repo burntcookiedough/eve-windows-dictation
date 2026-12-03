@@ -124,6 +124,7 @@ describe('ServerManager GPU startup deadline (#308)', () => {
     const version = '0.9.0-beta.4';
     let now = 0;
     let polls = 0;
+    let healthResponseMs = 0;
     let pidWaitMs: number | undefined;
     let healthWaitMs: number | undefined;
     const spawnEnvs: NodeJS.ProcessEnv[] = [];
@@ -183,17 +184,19 @@ describe('ServerManager GPU startup deadline (#308)', () => {
         now += timeoutMs;
         return null;
       },
-      getHealthState: async (port) => {
+      getHealthState: async (port, timeoutMs = Infinity) => {
         polls += 1;
+        if (port === gpuPid && healthResponseMs > timeoutMs) return { healthy: false };
         return port === gpuPid ? gpuHealth : cpuHealth;
       },
     });
     return {
       manager, events, spawnEnvs, gpuLoading,
       budgets: () => ({ pidWaitMs, healthWaitMs }),
-      pollAt: async (time: number, health: HealthState) => {
+      pollAt: async (time: number, health: HealthState, responseMs = 0) => {
         now = time;
         gpuHealth = health;
+        healthResponseMs = responseMs;
         const before = polls;
         await waitFor(() => polls > before);
       },
@@ -255,6 +258,21 @@ describe('ServerManager GPU startup deadline (#308)', () => {
       });
       await startup.pollAt(GPU_STARTUP_TIMEOUT_MS + 5_000, { healthy: false });
       expect(startup.spawnEnvs).toHaveLength(1);
+    } finally {
+      stopPolling(startup.manager);
+    }
+  });
+
+  test('keeps the GPU when the final health probe confirms the model is ready', async () => {
+    const startup = simulateStartup();
+    try {
+      await startup.manager.start();
+      await startup.pollAt(GPU_STARTUP_TIMEOUT_MS + 1, {
+        ...startup.gpuLoading,
+        engineStatus: { current: 'whisper', status: 'ready' },
+      }, 20);
+      expect(startup.spawnEnvs).toHaveLength(1);
+      expect(startup.manager.getState().engineStatus?.status).toBe('ready');
     } finally {
       stopPolling(startup.manager);
     }
@@ -437,8 +455,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     expect(gpuChild.signals).toContain('SIGTERM');
     expect(gpuPack.stats().acquireCount).toBe(1);
-    // Exit handler + stopOnce share an in-flight release and may retry after settlement.
-    expect(gpuPack.stats().releaseCount).toBeGreaterThanOrEqual(1);
+    expect(gpuPack.stats().releaseCount).toBe(1);
 
     expect(readFileSync(savedSettingsPath, 'utf-8')).toBe(savedSettingsContent);
 
@@ -862,7 +879,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     }
   });
 
-  test('retries a settled lease release when exit resolves after a swallowed failure before stop completes', async () => {
+  test('retries a failed lease release when exit settles before stop completes', async () => {
     const runtime: ValidatedGpuRuntime = {
       packId: 'pack-lease-retry',
       directory: 'C:/mock-gpu-pack',
@@ -884,9 +901,9 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         bindServerPid: async () => {},
         release: async () => {
           releaseCalls += 1;
-          // Simulates RuntimeLease.release() swallowing an unlink error on the first call and resolving.
           if (releaseCalls === 1) {
             firstReleaseSettled();
+            throw Object.assign(new Error('Synthetic lease unlink failure'), { code: 'EACCES' });
           }
         },
       }),
@@ -1063,7 +1080,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     const startPromise = manager.start();
     await releaseStarted;
-    // Allow stopOnce to reach releaseRuntimeLease while the exit-triggered release is still pending.
+    // Allow shutdown to reach its release while the exit-triggered release is still pending.
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(releaseCalls).toBe(1);
     resolveFirstRelease();
