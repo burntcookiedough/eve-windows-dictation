@@ -1,15 +1,17 @@
 # Eve v0.9.0-beta.4 release plan
 
-Candidate plan for `v0.9.0-beta.4`, awaiting acceptance and publication.
-It uses the unsigned Windows `nsis-web` installer, the 3-asset release set
-(`Eve.Web.Setup.0.9.0-beta.4.exe`, `murmur-0.9.0-beta.4-x64.nsis.7z`, and
-`SHA256SUMS.txt`), and the `expected_sha256sums_sha256` promotion check in
+Published 2026-12-02, release `467023568` ([v0.9.0-beta.4](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4))
+from commit `d5f2f33477f3d2fb53dfebdfada1a1188cb8076e`. See the
+[published release notes](../releases/eve-v0.9.0-beta.4-release-notes.md) for
+the verification completed and the known limitations.
+
+The original plan below was written before publication, so its statuses are
+not updated. It uses the unsigned Windows `nsis-web` installer, the 3-asset
+release set (`Eve.Web.Setup.0.9.0-beta.4.exe`, `murmur-0.9.0-beta.4-x64.nsis.7z`,
+and `SHA256SUMS.txt`), and the `expected_sha256sums_sha256` promotion check in
 [`release.yml`](../../.github/workflows/release.yml). The beta reuses the
 optional NVIDIA GPU pack. The exact-tag version check also verifies the
 CTranslate2 wheel pin.
-
-See the [beta.4 candidate notes](../releases/eve-v0.9.0-beta.4-release-notes.md)
-for the draft changelog, acceptance placeholders, and known limitations.
 
 ## Pre-gate checks
 
