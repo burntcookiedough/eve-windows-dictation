@@ -76,7 +76,6 @@ let sampleModifiers: () => Promise<ModifierSample> = async () => ({
 });
 mock.module('../../src/main/services/paste-helper.js', () => ({
   MODIFIER_MASK,
-  MODIFIER_RESAMPLE_TIMEOUT_MS: 1500,
   pasteHelper: {
     modifierState: () => sampleModifiers(),
   },
@@ -566,37 +565,7 @@ test.each(['unlock-screen', 'resume'])('%s keeps fresh Ctrl+Win on the recovery 
   }
 });
 
-test('a hung resample falls back after the timeout and flushes buffered recovery-tick Ctrl+Win as Quick', async () => {
-  const p = recordDispatches(1000);
-  try {
-    let resolveLate!: (value: ModifierSample) => void;
-    sampleModifiers = () => new Promise<ModifierSample>(resolve => { resolveLate = resolve; });
-    powerMonitor.emit('resume');
-    p.down(29, 1000);
-    p.down(3675, 1000);
-    p.advance(1500);
-    p.advance(14);
-    p.up(3675, 2514);
-    p.up(29, 2514);
-    expect(p.events).toEqual([['quick', 2514, 1000], ['release', 2514]]);
-
-    // A late resample reply after timeout must not re-seed stale modifiers.
-    resolveLate({ mask: MODIFIER_MASK.Shift, tick: 2600 });
-    await flushMicrotasks();
-    p.advance(86);
-    p.events.length = 0;
-    p.down(29, 2600);
-    p.down(3675, 2600);
-    p.advance(14);
-    p.up(3675, 2614);
-    p.up(29, 2614);
-    expect(p.events).toEqual([['quick', 2614, 2600], ['release', 2614]]);
-  } finally {
-    p.close();
-  }
-});
-
-test('holding Shift through resume and pressing Ctrl+Win while sampling dispatches Long instead of Quick', async () => {
+test('a slow t+32 ms sample does not discard fresh Ctrl+Win at t+16 ms while Shift stays held', async () => {
   const p = recordDispatches(1000);
   try {
     let resolveSample!: (value: ModifierSample) => void;
@@ -604,41 +573,124 @@ test('holding Shift through resume and pressing Ctrl+Win while sampling dispatch
     p.down(42);
     p.setHookModifiers({ shiftKey: true });
     powerMonitor.emit('resume');
-    p.advance(1);
-    // User presses Ctrl+Win while Shift is still held and resample is in flight.
-    p.down(29, 1001);
-    p.down(3675, 1001);
-    expect(p.events).toEqual([]);
-    resolveSample({ mask: MODIFIER_MASK.Shift, tick: 1001 });
+    p.advance(16);
+    // Fresh Ctrl+Win at t+16 ms dispatches immediately as Long while Shift is held.
+    p.down(29, 1016);
+    p.down(3675, 1016);
+    expect(p.events).toEqual([['long', 1016, 1016]]);
+    p.advance(4);
+    p.up(3675, 1020);
+    p.up(29, 1020);
+    p.advance(12);
+    // Late sample at t+32 ms sees Shift still held, but must not re-stick already-released Ctrl/Win.
+    resolveSample({ mask: MODIFIER_MASK.Shift | MODIFIER_MASK.Ctrl | MODIFIER_MASK.Meta, tick: 1032 });
     await flushMicrotasks();
-    p.advance(20);
-    p.up(3675);
-    p.up(29);
-    p.up(42);
-    expect(p.events).toEqual([['long', 1001, 1001]]);
+    // Releasing Shift clears it; already-released Ctrl must not be re-stuck by the late sample.
+    p.up(42, 1032);
+    p.advance(1);
+    p.events.length = 0;
+    p.down(3675, 1033);
+    p.advance(14);
+    p.up(3675, 1047);
+    expect(p.events).toEqual([]);
+    p.down(29, 1047);
+    p.down(3675, 1047);
+    p.advance(14);
+    p.up(3675, 1061);
+    p.up(29, 1061);
+    expect(p.events).toEqual([['quick', 1061, 1047], ['release', 1061]]);
   } finally {
     p.close();
   }
 });
 
-test('pressing Ctrl+Win while sampling dispatches Quick when Shift was released on another desktop', async () => {
+test('Ctrl+F17 with Ctrl released mid-sample dispatches Ctrl+F17 Long and never bare-F17 Quick', async () => {
   const p = recordDispatches(1000);
   try {
+    hotkeys = {
+      hotkey: { keycode: 100, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false },
+      longHotkey: { keycode: 100, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false },
+    };
     let resolveSample!: (value: ModifierSample) => void;
     sampleModifiers = () => new Promise<ModifierSample>(resolve => { resolveSample = resolve; });
-    p.down(42);
-    p.setHookModifiers({ shiftKey: true }); // libuiohook cache stays poisoned.
+    p.down(29);
+    p.setHookModifiers({ ctrlKey: true });
     powerMonitor.emit('resume');
-    p.advance(1);
-    p.down(29, 1001);
-    p.down(3675, 1001);
-    expect(p.events).toEqual([]);
-    resolveSample({ mask: 0, tick: 1001 });
+    p.advance(16);
+    p.down(100, 1016);
+    p.advance(4);
+    p.setHookModifiers({ ctrlKey: false });
+    p.up(29, 1020);
+    p.up(100, 1020);
+    p.advance(12);
+    resolveSample({ mask: 0, tick: 1032 });
     await flushMicrotasks();
+    expect(p.events).toEqual([['long', 1016, 1016]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('a null resample after a prior successful recovery keeps hook flags authoritative for Ctrl+F17', async () => {
+  const p = recordDispatches(1000);
+  try {
+    hotkeys.hotkey = { keycode: 100, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+    // First recovery succeeds and disables stale hook flags.
+    sampleModifiers = async () => ({ mask: 0, tick: 1001 });
+    powerMonitor.emit('unlock-screen');
+    await flushMicrotasks();
+
+    // Second recovery returns null while Ctrl is physically held across resume.
+    sampleModifiers = async () => null;
+    p.advance(10);
+    p.setHookModifiers({ ctrlKey: true });
+    powerMonitor.emit('resume');
+    await flushMicrotasks();
+    p.down(100, 1010);
+    p.advance(10);
+    p.up(100, 1020);
+    expect(p.events).toEqual([['quick', 1010, 1010], ['release', 1020]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('unlock during resume sampling preserves an F17 tap and reuses the in-flight sample', async () => {
+  const p = recordDispatches(1000);
+  try {
+    hotkeys.hotkey = { keycode: 100, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+    let sampleCalls = 0;
+    let resolveSample!: (value: ModifierSample) => void;
+    sampleModifiers = () => {
+      sampleCalls += 1;
+      return new Promise<ModifierSample>(resolve => { resolveSample = resolve; });
+    };
+    powerMonitor.emit('resume');
+    p.advance(5);
+    p.down(100, 1005);
+    p.up(100, 1005);
+    p.advance(5);
+    powerMonitor.emit('unlock-screen');
+    expect(sampleCalls).toBe(1);
+    resolveSample({ mask: 0, tick: 1016 });
+    await flushMicrotasks();
+    expect(p.events).toEqual([['quick', 1005, 1005], ['release', 1005]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('a hung resample never blocks or buffers immediate hotkey dispatch', () => {
+  const p = recordDispatches(1000);
+  try {
+    sampleModifiers = () => new Promise<ModifierSample>(() => {});
+    powerMonitor.emit('resume');
+    p.down(29, 1000);
+    p.down(3675, 1000);
     p.advance(14);
-    p.up(3675);
-    p.up(29);
-    expect(p.events).toEqual([['quick', 1015, 1001], ['release', 1015]]);
+    p.up(3675, 1014);
+    p.up(29, 1014);
+    expect(p.events).toEqual([['quick', 1014, 1000], ['release', 1014]]);
   } finally {
     p.close();
   }

@@ -43,7 +43,6 @@ const FOREGROUND_TIMEOUT_MS = 1500;
 // Warm reads take about 1.3 ms and cold ones 14 ms at p99 under full CPU load.
 // Oversubscribed CPUs delayed single replies by up to 1.5 s.
 const SEQUENCE_TIMEOUT_MS = 1500;
-export const MODIFIER_RESAMPLE_TIMEOUT_MS = SEQUENCE_TIMEOUT_MS;
 // A read-only request still unanswered this long after it expired means a hung helper.
 const STALE_REPLY_LIMIT_MS = 5000;
 // Leave time for the capture RPC inside the native tracker's 2-second keydown window.

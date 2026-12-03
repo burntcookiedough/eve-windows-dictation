@@ -17,7 +17,7 @@ import {
 } from './hotkey-gesture.js';
 import type { KeyEventSnapshot, ModifierState } from './hotkey-gesture.js';
 import { createLogger } from '../lib/logger.js';
-import { MODIFIER_MASK, MODIFIER_RESAMPLE_TIMEOUT_MS, pasteHelper, type PhysicalModifierState } from './paste-helper.js';
+import { MODIFIER_MASK, pasteHelper, type PhysicalModifierState } from './paste-helper.js';
 import { isPerfTraceEnabled } from './perf-trace.js';
 
 const log = createLogger('Hotkey');
@@ -46,11 +46,6 @@ const MODIFIER_KEY_MASKS: ReadonlyArray<readonly [keycode: number, bit: number]>
   [UiohookKey.MetaRight, MODIFIER_MASK.MetaRight],
 ];
 
-type PendingRecoveryEvent =
-  | { kind: 'keydown'; event: UiohookKeyboardEvent; eventTick: number | null; hotkeyAt: number | undefined; nowMs: number }
-  | { kind: 'keyup'; event: UiohookKeyboardEvent; eventTick: number | null; nowMs: number }
-  | { kind: 'capture'; capture: HotkeyCapture; event: UiohookKeyboardEvent; eventTick: number | null; nowMs: number };
-
 let callbacks: HotkeyCallbacks | null = null;
 let isStarted = false;
 let trustHookModifierFlags = true;
@@ -58,9 +53,8 @@ const heldModifierKeys = new Set<number>();
 let recoveryGeneration = 0;
 let recoveryPending = false;
 let recoveryTick: number | null = null;
-let resampleTick: number | null = null;
-let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingRecoveryEvents: PendingRecoveryEvent[] = [];
+let staleModifierBeforeTick: number | null = null;
+const seenModifiersSinceRecovery = new Set<number>();
 const quickRecognizer = new HotkeyGestureRecognizer();
 const longRecognizer = new HotkeyGestureRecognizer();
 let pendingQuick: { timer: ReturnType<typeof setTimeout>; dispatch: () => void } | null = null;
@@ -91,9 +85,10 @@ function updateHeldModifiers(e: UiohookKeyboardEvent, isDown: boolean): void {
   else heldModifierKeys.delete(e.keycode);
 }
 
-// Before the first resampled recovery, libuiohook's initial e.*Key flags reflect
-// modifiers held at startup. After a resampled recovery, ignore e.*Key because
-// libuiohook can retain stale flags when a modifier releases on another desktop.
+// libuiohook's e.*Key flags stay authoritative at startup and whenever a
+// recovery resample fails or is still in flight. Once a physical resample
+// succeeds, ignore e.*Key because libuiohook can retain stale flags after a
+// modifier releases on another desktop.
 function heldModifiers(): ModifierState {
   return {
     ctrl: heldModifierKeys.has(UiohookKey.Ctrl) || heldModifierKeys.has(UiohookKey.CtrlRight),
@@ -114,19 +109,19 @@ function currentModifiers(e: UiohookKeyboardEvent): ModifierState {
   };
 }
 
-function eventSnapshot(e: UiohookKeyboardEvent, nowMs = Date.now()): KeyEventSnapshot {
+function eventSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
   return {
     keycode: e.keycode,
     modifiers: currentModifiers(e),
-    nowMs,
+    nowMs: Date.now(),
   };
 }
 
-function keyUpSnapshot(e: UiohookKeyboardEvent, nowMs = Date.now()): KeyEventSnapshot {
+function keyUpSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
   return {
     keycode: e.keycode,
     modifiers: heldModifiers(),
-    nowMs,
+    nowMs: Date.now(),
   };
 }
 
@@ -143,113 +138,45 @@ function recoverEventTick(eventTick: number | undefined, now = currentTick()): n
 }
 
 function isStaleRecoveryEvent(e: UiohookKeyboardEvent, eventTick = recoverEventTick(e.time)): boolean {
-  if (recoveryTick === null || resampleTick === null || eventTick === null) return false;
+  if (recoveryTick === null || staleModifierBeforeTick === null || eventTick === null) return false;
   if (eventTick < recoveryTick) return true;
-  return isModifierKey(e.keycode) && eventTick < resampleTick;
+  return isModifierKey(e.keycode) && eventTick < staleModifierBeforeTick;
+}
+
+function markModifierSeenDuringRecovery(keycode: number, eventTick: number | null): void {
+  if (!recoveryPending || !isModifierKey(keycode)) return;
+  // Only post-recovery hook events beat the pending physical sample; an event
+  // stamped at or before recoveryTick may be stale from before lock/suspend.
+  if (eventTick === null || recoveryTick === null || eventTick > recoveryTick) {
+    seenModifiersSinceRecovery.add(keycode);
+  }
 }
 
 function clearRecoveryState(): void {
   recoveryGeneration += 1;
   recoveryPending = false;
   recoveryTick = null;
-  resampleTick = null;
-  if (recoveryTimer) {
-    clearTimeout(recoveryTimer);
-    recoveryTimer = null;
-  }
-  pendingRecoveryEvents = [];
+  staleModifierBeforeTick = null;
+  seenModifiersSinceRecovery.clear();
 }
 
-function finishRecovery(generation: number, sample: PhysicalModifierState | null): void {
+function applyResampledModifiers(generation: number, sample: PhysicalModifierState | null): void {
   if (!isStarted || !recoveryPending || generation !== recoveryGeneration) return;
   recoveryPending = false;
-  if (recoveryTimer) {
-    clearTimeout(recoveryTimer);
-    recoveryTimer = null;
-  }
-  const queued = pendingRecoveryEvents;
-  pendingRecoveryEvents = [];
   if (sample) {
     trustHookModifierFlags = false;
-    resampleTick = recoveryTick === null ? sample.tick : Math.max(sample.tick, recoveryTick + 1);
+    staleModifierBeforeTick = recoveryTick === null ? sample.tick : recoveryTick + 1;
     for (const [keycode, bit] of MODIFIER_KEY_MASKS) {
+      if (seenModifiersSinceRecovery.has(keycode)) continue;
       if ((sample.mask & bit) !== 0) heldModifierKeys.add(keycode);
       else heldModifierKeys.delete(keycode);
     }
   } else {
-    // No physical sample available: fail safe toward PR-base behavior with no tick drops.
-    recoveryGeneration += 1;
+    // No physical sample available: keep hook flags authoritative with no tick drops.
     recoveryTick = null;
-    resampleTick = null;
+    staleModifierBeforeTick = null;
   }
-  for (const item of queued) {
-    if (!isStarted || recoveryPending) break;
-    if (item.kind === 'keydown') handleKeyDown(item.event, item.eventTick, item.hotkeyAt, item.nowMs);
-    else if (item.kind === 'keyup') handleKeyUp(item.event, item.eventTick, item.nowMs);
-    else handleCaptureKeyDown(item.capture, item.event, item.eventTick, item.nowMs);
-  }
-}
-
-function handleKeyDown(
-  e: UiohookKeyboardEvent,
-  eventTick: number | null,
-  hotkeyAt: number | undefined,
-  nowMs: number,
-): void {
-  if (isStaleRecoveryEvent(e, eventTick)) return;
-  const keydownTick = e.time;
-  updateHeldModifiers(e, true);
-  const snapshot = eventSnapshot(e, nowMs);
-  const longHotkey = getCurrentLongHotkey();
-  const longAction = longRecognizer.keyDown(snapshot, longHotkey);
-  if (longAction === 'hold-start' || longAction === 'double-tap') {
-    if (pendingQuick) {
-      cancelPendingQuick();
-      quickRecognizer.rejectActivePress();
-    } else {
-      quickRecognizer.reset();
-    }
-    log.debug('Long hotkey', { keycode: e.keycode });
-    if (callbacks?.onLongShortcut(hotkeyAt, keydownTick) === false) longRecognizer.rejectActivePress();
-    return;
-  }
-
-  if (pendingQuick) {
-    if (!isModifierKey(e.keycode) || !includesModifiers(getRequiredModifiers(longHotkey), snapshot.modifiers)) {
-      dispatchPendingQuick();
-    }
-    return;
-  }
-
-  const quickHotkey = getCurrentHotkey();
-  const action = quickRecognizer.keyDown(snapshot, quickHotkey);
-  if (action !== 'hold-start' && action !== 'double-tap') return;
-
-  // Keep the original input time for tap detection, tracing and foreground verification.
-  const dispatch = () => {
-    const isHold = action === 'hold-start';
-    log.debug(isHold ? 'Hotkey hold start' : 'Hotkey double tap', { keycode: snapshot.keycode });
-    const accepted = isHold ? callbacks?.onHoldStart(hotkeyAt, keydownTick) : callbacks?.onDoubleTap(hotkeyAt, keydownTick);
-    if (accepted === false) quickRecognizer.rejectActivePress();
-  };
-  if (isHotkeyPrefix(quickHotkey, longHotkey)) {
-    pendingQuick = { timer: setTimeout(dispatchPendingQuick, CHORD_GRACE_MS), dispatch };
-  } else {
-    dispatch();
-  }
-}
-
-function handleKeyUp(e: UiohookKeyboardEvent, eventTick: number | null, nowMs: number): void {
-  if (isStaleRecoveryEvent(e, eventTick)) return;
-  updateHeldModifiers(e, false);
-  const snapshot = keyUpSnapshot(e, nowMs);
-  dispatchPendingQuick();
-  longRecognizer.keyUp(snapshot);
-  const action = quickRecognizer.keyUp(snapshot);
-  if (action === 'hold-end') {
-    log.debug('Hotkey hold end', { keycode: e.keycode });
-    callbacks?.onHoldEnd();
-  }
+  seenModifiersSinceRecovery.clear();
 }
 
 export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
@@ -260,24 +187,65 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   uIOhook.on('keydown', (e) => {
     if (!isStarted) return;
     const eventTick = recoverEventTick(e.time);
+    if (isStaleRecoveryEvent(e, eventTick)) return;
+    markModifierSeenDuringRecovery(e.keycode, eventTick);
     const hotkeyAt = isPerfTraceEnabled() ? performance.now() : undefined;
-    const nowMs = Date.now();
-    if (recoveryPending) {
-      pendingRecoveryEvents.push({ kind: 'keydown', event: e, eventTick, hotkeyAt, nowMs });
+    const keydownTick = e.time;
+    updateHeldModifiers(e, true);
+    const snapshot = eventSnapshot(e);
+    const longHotkey = getCurrentLongHotkey();
+    const longAction = longRecognizer.keyDown(snapshot, longHotkey);
+    if (longAction === 'hold-start' || longAction === 'double-tap') {
+      if (pendingQuick) {
+        cancelPendingQuick();
+        quickRecognizer.rejectActivePress();
+      } else {
+        quickRecognizer.reset();
+      }
+      log.debug('Long hotkey', { keycode: e.keycode });
+      if (callbacks?.onLongShortcut(hotkeyAt, keydownTick) === false) longRecognizer.rejectActivePress();
       return;
     }
-    handleKeyDown(e, eventTick, hotkeyAt, nowMs);
+
+    if (pendingQuick) {
+      if (!isModifierKey(e.keycode) || !includesModifiers(getRequiredModifiers(longHotkey), snapshot.modifiers)) {
+        dispatchPendingQuick();
+      }
+      return;
+    }
+
+    const quickHotkey = getCurrentHotkey();
+    const action = quickRecognizer.keyDown(snapshot, quickHotkey);
+    if (action !== 'hold-start' && action !== 'double-tap') return;
+
+    // Keep the original input time for tap detection, tracing and foreground verification.
+    const dispatch = () => {
+      const isHold = action === 'hold-start';
+      log.debug(isHold ? 'Hotkey hold start' : 'Hotkey double tap', { keycode: snapshot.keycode });
+      const accepted = isHold ? callbacks?.onHoldStart(hotkeyAt, keydownTick) : callbacks?.onDoubleTap(hotkeyAt, keydownTick);
+      if (accepted === false) quickRecognizer.rejectActivePress();
+    };
+    if (isHotkeyPrefix(quickHotkey, longHotkey)) {
+      pendingQuick = { timer: setTimeout(dispatchPendingQuick, CHORD_GRACE_MS), dispatch };
+    } else {
+      dispatch();
+    }
   });
 
   uIOhook.on('keyup', (e) => {
     if (!isStarted) return;
     const eventTick = recoverEventTick(e.time);
-    const nowMs = Date.now();
-    if (recoveryPending) {
-      pendingRecoveryEvents.push({ kind: 'keyup', event: e, eventTick, nowMs });
-      return;
+    if (isStaleRecoveryEvent(e, eventTick)) return;
+    markModifierSeenDuringRecovery(e.keycode, eventTick);
+    updateHeldModifiers(e, false);
+    const snapshot = keyUpSnapshot(e);
+    dispatchPendingQuick();
+    longRecognizer.keyUp(snapshot);
+    const action = quickRecognizer.keyUp(snapshot);
+    if (action === 'hold-end') {
+      log.debug('Hotkey hold end', { keycode: e.keycode });
+      callbacks?.onHoldEnd();
     }
-    handleKeyUp(e, eventTick, nowMs);
   });
 
   // Start the hook
@@ -297,28 +265,35 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   });
 }
 
-function resetSessionKeyState(): void {
-  clearRecoveryState();
+function resetSessionKeysOnly(): void {
   const endHold = !pendingQuick && quickRecognizer.isHolding;
   resetKeyState({ keepRejectedPresses: true });
   if (endHold) callbacks?.onHoldEnd();
 }
 
+function resetSessionKeyState(): void {
+  trustHookModifierFlags = true;
+  clearRecoveryState();
+  resetSessionKeysOnly();
+}
+
 function recoverSessionKeyState(): void {
+  if (recoveryPending) {
+    // Reuse the in-flight sample when unlock arrives during resume sampling.
+    seenModifiersSinceRecovery.clear();
+    resetSessionKeysOnly();
+    return;
+  }
   resetSessionKeyState();
   const generation = recoveryGeneration;
   recoveryPending = true;
   recoveryTick = currentTick();
-  recoveryTimer = setTimeout(() => {
-    finishRecovery(generation, null);
-  }, MODIFIER_RESAMPLE_TIMEOUT_MS);
-  recoveryTimer.unref?.();
-  // Resample physical modifier state without restarting the hook, holding key
-  // events until the physical state is seeded so gesture selection sees it.
+  // Resample physical modifier state without restarting the hook or buffering
+  // key events; any newer hook event for a modifier overrides the sample.
   void pasteHelper.modifierState().then(sample => {
-    finishRecovery(generation, sample);
+    applyResampledModifiers(generation, sample);
   }).catch(() => {
-    finishRecovery(generation, null);
+    applyResampledModifiers(generation, null);
   });
 }
 
@@ -364,41 +339,6 @@ interface HotkeyCapture {
 
 let activeCapture: HotkeyCapture | null = null;
 
-function handleCaptureKeyDown(
-  capture: HotkeyCapture,
-  e: UiohookKeyboardEvent,
-  eventTick: number | null,
-  nowMs: number,
-): void {
-  // A key event already queued for an older request or before recovery must not resolve this one.
-  if (activeCapture !== capture || isStaleRecoveryEvent(e, eventTick)) {
-    return;
-  }
-
-  if (isModifierKey(e.keycode)) {
-    const modifierHotkey = captureModifierChord(eventSnapshot(e, nowMs));
-    if (!modifierHotkey) {
-      return;
-    }
-
-    resolveCapturedHotkey(capture, modifierHotkey);
-    return;
-  }
-
-  const modifiers = isStarted
-    ? currentModifiers(e)
-    : { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
-  const hotkey: Hotkey = {
-    keycode: e.keycode,
-    ctrlKey: modifiers.ctrl,
-    altKey: modifiers.alt,
-    shiftKey: modifiers.shift,
-    metaKey: modifiers.meta,
-  };
-
-  resolveCapturedHotkey(capture, hotkey);
-}
-
 /**
  * Start capturing a hotkey. The next non-modifier key press will be captured.
  * Returns a promise that resolves with the captured hotkey and its display name.
@@ -416,13 +356,33 @@ export function startHotkeyCapture(): Promise<HotkeyCaptureResult> {
     };
 
     capture.listener = (e: UiohookKeyboardEvent) => {
-      const eventTick = recoverEventTick(e.time);
-      const nowMs = Date.now();
-      if (isStarted && recoveryPending) {
-        pendingRecoveryEvents.push({ kind: 'capture', capture, event: e, eventTick, nowMs });
+      // A key event already queued for an older request or before recovery must not resolve this one.
+      if (activeCapture !== capture || isStaleRecoveryEvent(e)) {
         return;
       }
-      handleCaptureKeyDown(capture, e, eventTick, nowMs);
+
+      if (isModifierKey(e.keycode)) {
+        const modifierHotkey = captureModifierChord(eventSnapshot(e));
+        if (!modifierHotkey) {
+          return;
+        }
+
+        resolveCapturedHotkey(capture, modifierHotkey);
+        return;
+      }
+
+      const modifiers = isStarted
+        ? currentModifiers(e)
+        : { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
+      const hotkey: Hotkey = {
+        keycode: e.keycode,
+        ctrlKey: modifiers.ctrl,
+        altKey: modifiers.alt,
+        shiftKey: modifiers.shift,
+        metaKey: modifiers.meta,
+      };
+
+      resolveCapturedHotkey(capture, hotkey);
     };
 
     activeCapture = capture;
