@@ -189,6 +189,47 @@ describe('Recording start silence timeout', () => {
     expect(warnings).toEqual([{ code: expectedCode, message: expectedMessage }]);
   });
 
+  test('packaged startRecording keeps a ready engine usable after a failed model switch', async () => {
+    const warnings: Array<{ code: string; message: string }> = [];
+    let overlaySessionStarted = false;
+    const noop = () => {};
+    await runInNewContext(`${script}
+startRecording('normal', 'quick');`, {
+      IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
+      app: { isPackaged: true },
+      serverManager: {
+        getState: () => ({
+          wsUrl: 'ws://127.0.0.1:4321',
+          status: 'running',
+          managed: true,
+          engineStatus: { current: 'whisper', status: 'ready' },
+          modelDownload: { status: 'error', model: 'medium', detail: 'No space left on device' },
+        }),
+      },
+      overlayWindow: { isDestroyed: () => false, webContents: { send: noop } },
+      isRecording: false, isStopping: false, startLongAfterStop: null,
+      recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+      currentRecordingState: { state: 'idle' }, recordingPerfTraceId: undefined,
+      transcriptionService: null, captureSession: null, latestTranscription: null,
+      LOCAL_SERVER_URL: 'ws://127.0.0.1:1234',
+      autoPasteEnabled: false, deliveryMode: 'copy_only',
+      getReadinessMessage, formatReadinessMessage, selectReadinessFailure,
+      showTransientOverlayError: (code: string, message: string) => warnings.push({ code, message }),
+      beginOverlaySession: () => { overlaySessionStarted = true; throw new Error('gate passed'); },
+      isPerfTraceEnabled: () => false,
+      perfTraceManager: { startTrace: () => null, mark: noop, completeTrace: noop },
+      getSettings: () => DEFAULT_SETTINGS,
+      getSetting: (key: keyof typeof DEFAULT_SETTINGS) => DEFAULT_SETTINGS[key],
+      updateConnectionState: noop, sendOverlayRecordingState: noop,
+      updateRecordingState: noop, updateTranscription: noop,
+      positionOverlayOnActiveDisplay: noop, showOverlay: noop, scheduleOverlayDismiss: noop,
+      TranscriptionService, TranscriptionConnectionCancelledError, CaptureSession,
+      log: { info: noop, warn: noop, error: noop, debug: noop },
+    }).catch(() => {});
+    expect(warnings).toEqual([]);
+    expect(overlaySessionStarted).toBeTrue();
+  });
+
   test('packaged startRecording without wsUrl preserves the resolved server error code', async () => {
     const warnings: Array<{ code: string; message: string }> = [];
     const noop = () => {};

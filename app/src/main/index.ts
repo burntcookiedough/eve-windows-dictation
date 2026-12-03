@@ -215,7 +215,14 @@ async function startRecording(
   // Packaged builds only trust the URL discovered from the managed server.
   const serverState = serverManager?.getState();
   const discoveredServerUrl = serverState?.wsUrl;
-  const readinessFailure = app.isPackaged ? selectReadinessFailure(serverState) : null;
+  // A failed switch to another model leaves the current engine ready; only a
+  // failed process or an engine that is not ready blocks recording.
+  const processFailed =
+    serverState?.status === 'error' || Boolean(serverState?.error?.trim());
+  const readinessFailure =
+    app.isPackaged && (processFailed || serverState?.engineStatus?.status !== 'ready')
+      ? selectReadinessFailure(serverState)
+      : null;
   if (app.isPackaged && readinessFailure) {
     log.warn('Cannot start recording: speech setup needs attention', {
       serverStatus: serverState?.status,
