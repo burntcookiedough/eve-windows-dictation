@@ -247,8 +247,9 @@ Function eveInstFilesShow
   System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0585)'
 FunctionEnd
 
-; inetc pumps messages on the install thread while the transfer is active.
-; The bundled StdUtils timer styles its child controls on that same thread.
+; Expand from customHeader so electron-builder has registered its plugin directory.
+!macro EVE_DOWNLOAD_UI
+; Inetc pumps messages on the install thread, where the StdUtils timer runs.
 Function eveStyleDownload
   Push $0
   Push $1
@@ -287,6 +288,7 @@ Function eveEndDownload
   ShowWindow $0 ${SW_SHOWNA}
   Pop $0
 FunctionEnd
+!macroend
 
 ; Runs right after SpiderBanner::Show on the install thread. Hides SpiderBanner's
 ; banner dialog and puts the branded page back.
@@ -321,6 +323,7 @@ FunctionEnd
 !macro customHeader
   !include "getProcessInfo.nsh"
   Var pid
+  !insertmacro EVE_DOWNLOAD_UI
 !macroend
 
 !macro customCheckAppRunning

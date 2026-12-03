@@ -226,7 +226,8 @@ def test_named_failure_can_record_first_detailed_overall(staged):
     assert data["phases"]["overall"]["error"] == "Owned cleanup exception"
 
 
-def test_workflow_builder_uses_typed_unsigned_and_publish_never():
+@pytest.mark.parametrize("builder_fails", [False, True])
+def test_workflow_builder_uses_typed_unsigned_and_publish_never(builder_fails):
     workflow = (ROOT / ".github/workflows/installer-lifecycle-ci.yml").read_text()
     build = workflow.split("- name: Build candidate Windows web installer", 1)[1].split("- name: Run isolated", 1)[0]
     code = re.search(r'node -e "(.+)"', build).group(1)
@@ -235,15 +236,20 @@ def test_workflow_builder_uses_typed_unsigned_and_publish_never():
 const vm=require('node:vm'),assert=require('node:assert/strict');let calls=0;
 vm.runInNewContext(process.env.QA_BUILD_CODE,{require:name=>{assert.equal(name,'electron-builder');return {build:o=>{
 assert.equal(o.publish,'never');assert.equal(o.config.win.signExecutable,false);
-assert.equal(o.win.length,1);assert.equal(o.win[0],'nsis-web');calls++;return Promise.resolve();}}},console,process});
+assert.equal(o.win.length,1);assert.equal(o.win[0],'nsis-web');calls++;
+return process.env.QA_BUILD_FAILS === 'true' ? Promise.reject(new Error('fixture packaging failure')) : Promise.resolve();}}},console,process});
 assert.equal(calls,1);console.log('UNSIGNED_PUBLISH_NEVER');
 """
     # This Node probe has intermittently exceeded 15 seconds on hosted Windows.
     # Keep a bounded timeout while allowing for runner startup and scheduling delays.
-    result = subprocess.run(["node", "-e", driver], env=dict(os.environ, QA_BUILD_CODE=code),
+    env = dict(os.environ, QA_BUILD_CODE=code, QA_BUILD_FAILS=str(builder_fails).lower())
+    result = subprocess.run(["node", "-e", driver], env=env,
                             capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stderr
-    assert "UNSIGNED_PUBLISH_NEVER" in result.stdout
+    if builder_fails:
+        assert result.returncode == 1 and "fixture packaging failure" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "UNSIGNED_PUBLISH_NEVER" in result.stdout
 
 
 @pytest.mark.parametrize("expected,event_sha,ref,retain,passes", [

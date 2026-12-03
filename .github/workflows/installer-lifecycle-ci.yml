@@ -97,7 +97,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Notice generation failed.' }
           bun run build
           if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
-          node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false } } }).catch(e => { console.error(e); process.exitCode=1; })"
+          node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false } } }).catch(e => { console.error(e); process.exit(1); })"
           if ($LASTEXITCODE -ne 0) { throw 'Unsigned QA packaging failed.' }
 
       - name: Run isolated baseline-to-candidate lifecycle
