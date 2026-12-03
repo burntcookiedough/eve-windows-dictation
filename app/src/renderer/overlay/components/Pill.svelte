@@ -89,6 +89,13 @@
     padding: 0 13px 0 11px;
   }
 
+  .eve-pill[data-open='true'][data-alert='true'] {
+    height: auto;
+    min-height: 30px;
+    padding: 5px 13px 5px 11px;
+    border-radius: 16px;
+  }
+
   .eve-pill[data-alert='true'] {
     border-color: rgb(248 113 113 / 0.55);
   }
@@ -226,6 +233,12 @@
   .eve-pill[data-open='true'] .label {
     padding-left: 8px;
     opacity: 1;
+  }
+
+  .eve-pill[data-open='true'][data-alert='true'] .label {
+    max-width: 270px;
+    white-space: normal;
+    line-height: 15px;
   }
 
   .tag {

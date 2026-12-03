@@ -93,6 +93,7 @@ function makeInsights(options: {
 beforeAll(async () => {
   workDir = mkdtempSync(join(tmpdir(), 'eve-day-pluralization-'));
   const sharedInsightsUrl = new URL('../src/shared/insights.ts', import.meta.url).href;
+  const sharedReadinessUrl = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
   const latestRequestUrl = new URL('../src/renderer/app/latest-request.ts', import.meta.url).href;
   const insightsChartUrl = new URL('../src/renderer/app/insights-chart.ts', import.meta.url).href;
   const localeFormatUrl = new URL('../src/renderer/app/locale-format.ts', import.meta.url).href;
@@ -131,6 +132,7 @@ beforeAll(async () => {
         [/from ['"]\.\.\/components\/Cactus\.svelte['"]/g, `from ${JSON.stringify(cactusUrl)}`],
         [/from ['"]\.\.\/(?:server-status|recording-renderer-state)['"]/g, `from ${JSON.stringify(statusStubUrl)}`],
         [/from ['"]\$shared\/insights['"]/g, `from ${JSON.stringify(sharedInsightsUrl)}`],
+        [/from ['"]\$shared\/readiness-messages['"]/g, `from ${JSON.stringify(sharedReadinessUrl)}`],
       ],
       (source) => {
         const needle = 'let insights = $state<InsightsResponse | null>(null);';
@@ -157,6 +159,7 @@ beforeAll(async () => {
         [/from ['"]\.\.\/latest-request['"]/g, `from ${JSON.stringify(latestRequestUrl)}`],
         [/from ['"]\.\.\/insights-chart['"]/g, `from ${JSON.stringify(insightsChartUrl)}`],
         [/from ['"]\$shared\/insights['"]/g, `from ${JSON.stringify(sharedInsightsUrl)}`],
+        [/from ['"]\$shared\/readiness-messages['"]/g, `from ${JSON.stringify(sharedReadinessUrl)}`],
       ],
       (source) => {
         const rangeNeedle = "let range = $state<InsightsRange>('30d');";

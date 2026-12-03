@@ -1,5 +1,10 @@
 <script lang="ts">
   import { shouldShowModelProgress } from '$shared/model-progress';
+  import {
+    formatReadinessMessage,
+    getReadinessMessage,
+    selectReadinessFailure,
+  } from '$shared/readiness-messages';
   import { retryManagedServer, serverStatusState } from '../server-status';
 
   interface Props {
@@ -21,18 +26,17 @@
 
   let message = $derived.by(() => {
     const model = modelDownload?.model;
-    switch (snapshot.phase) {
-      case 'connecting': return 'Connecting to speech services';
-      case 'stale': return 'Refreshing speech readiness';
-      case 'unavailable': return 'Speech service unavailable';
-      case 'missing': return model ? `${model} is not prepared` : 'Speech model is not prepared';
-      case 'partial': return model ? `${model} needs more files` : 'Speech model needs more files';
-      case 'checking': return 'Checking speech model files';
-      case 'downloading': return 'Downloading speech model';
-      case 'loading': return 'Loading speech model';
-      case 'ready': return 'Ready for dictation';
-      case 'error': return 'Speech setup needs attention';
+    if (snapshot.phase === 'error') {
+      return (
+        selectReadinessFailure(snapshot.state)?.formatted ??
+        formatReadinessMessage(getReadinessMessage('engine_failed', { model }))
+      );
     }
+    if (snapshot.phase === 'unavailable' || snapshot.phase === 'missing' || snapshot.phase === 'partial') {
+      return formatReadinessMessage(getReadinessMessage(snapshot.phase, { model }));
+    }
+    // Percentage is rendered in its own mono span next to the downloading label.
+    return getReadinessMessage(snapshot.phase, { model, percent: null }).title;
   });
 
   async function retry(): Promise<void> {
