@@ -252,7 +252,7 @@ async def test_plain_uvicorn_serves_fastapi_websocket_loopback() -> None:
                     serve_task.result()
                     raise AssertionError("uvicorn exited before startup")
                 await asyncio.sleep(0.01)
-            async with ws_connect(f"ws://127.0.0.1:{port}/ws/ping") as client:
+            async with ws_connect(f"ws://127.0.0.1:{port}/ws/ping", proxy=None) as client:
                 await client.send("hello")
                 assert await client.recv() == "echo:hello"
     finally:
