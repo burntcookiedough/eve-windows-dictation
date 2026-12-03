@@ -11,8 +11,8 @@ Eve is a Windows dictation app. Read the area guide before changing its code.
 - Run `bun`, `uv`, Python tests, dependency changes, builds, and packaging only
   from Windows PowerShell. Never create Linux/WSL `.venv` or `node_modules`.
 - Use the current clone path; do not copy environments or depend on user paths.
-- Run focused local test files. Check script and fixture entry points before running them.
-- Never launch Eve, Electron (including test fixtures), or installers locally, and never send real keystrokes. Keep full app suites, `bun run test:history`, and rendered fixtures on hosted Windows CI. Leave `CI=true` and `EVE_ALLOW_LOCAL_ELECTRON=1` off for local runs.
+- Run focused test files while you work, then the full area suite before you push (`Set-Location app; bun test` is safe locally: Electron-backed tests skip themselves; `Set-Location server; uv run pytest`). Check script and fixture entry points before running them.
+- Never launch Eve, Electron (including test fixtures), or installers locally, and never send real keystrokes. Keep `bun run test:history`, Electron-backed tests and rendered fixtures on hosted Windows CI. Leave `CI=true` and `EVE_ALLOW_LOCAL_ELECTRON=1` off for local runs.
 - Use mocked desktop APIs in local tests. A development server on localhost with public-corpus or synthetic audio is permitted.
 - Use `uv sync --python 3.11 --no-dev --extra release --frozen` for release-runtime
   preparation. The release extra is the only shipped model-runtime closure; future
@@ -45,7 +45,7 @@ Eve is a Windows dictation app. Read the area guide before changing its code.
 ## Workflow
 
 - Keep changes focused; preserve existing user changes and do not rewrite history.
-- Run the relevant area checks and review `git diff --check`. Hosted CI runs the full suites.
+- Run the full area suite and review `git diff --check` before pushing. Hosted CI also runs the Electron-backed and installer checks.
 - Set up [local hooks](.github/CONTRIBUTING.md#local-hooks) in a new clone.
 - Gemini/Antigravity agents: also read [GEMINI.md](GEMINI.md) and its role skills in `.agent/skills/`.
 - Follow the [parallel agent workflow](docs/development/agent-workflow.md#parallel-agents) when working alongside other agents.

@@ -88,7 +88,7 @@ integration merge. Confirm the `Trunk Integration Target` check passes on the
 final pull request before merging, and keep that check required in `trunk`
 branch protection.
 
-Before handoff, inspect the complete diff, run `git diff --check`, and run focused
+Before handoff, inspect the complete diff, run `git diff --check`, and run the full area suite plus focused
 local checks in Windows PowerShell under the root [Windows safety rules](../../AGENTS.md#windows-safety).
 Hosted Windows CI owns desktop coverage. Release-critical work also requires the
 applicable Gate plan/runbook and independent artifact/lifecycle verification.

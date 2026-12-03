@@ -10,7 +10,7 @@
 
 ## How to verify
 
-From `app/` in Windows PowerShell, run `bun install --frozen-lockfile` on a fresh checkout. Run the relevant focused test file, such as `bun test tests/clipboard.test.ts`. For app source changes, run `bun run typecheck` and `bun run build`.
+From `app/` in Windows PowerShell, run `bun install --frozen-lockfile` on a fresh checkout. Run the relevant focused test file, such as `bun test tests/clipboard.test.ts`. For app source changes, run `bun run typecheck`, `bun run build`, and the full `bun test` before pushing (Electron-backed tests skip locally).
 
 Use hosted Windows CI for rendered fixtures and desktop input coverage.
 
