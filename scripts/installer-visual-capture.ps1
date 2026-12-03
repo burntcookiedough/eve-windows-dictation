@@ -12,10 +12,27 @@ Add-Type -Namespace EveVisual -Name Win32 -MemberDefinition @'
 public struct RECT { public int Left, Top, Right, Bottom; }
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+[DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hWnd);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+[DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+[DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hWnd);
+[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
 '@
 [void][EveVisual.Win32]::SetProcessDPIAware()
+
+function Get-VisibleProgressBars([IntPtr]$Parent) {
+    $child = [IntPtr]::Zero
+    while (($child = [EveVisual.Win32]::FindWindowEx($Parent, $child, 'msctls_progress32', [NullString]::Value)) -ne [IntPtr]::Zero) {
+        if ([EveVisual.Win32]::IsWindowVisible($child)) { $child }
+    }
+    $child = [IntPtr]::Zero
+    while (($child = [EveVisual.Win32]::FindWindowEx($Parent, $child, '#32770', [NullString]::Value)) -ne [IntPtr]::Zero) {
+        Get-VisibleProgressBars $child
+    }
+}
 
 function Save-Window([IntPtr]$Handle, [string]$Path) {
     $rect = [EveVisual.Win32+RECT]::new()
@@ -70,11 +87,30 @@ try {
     $started = Get-Date
     $next = 0
     $shots = 0
+    $downloadPosition = 0
+    $downloadFrame = $false
     while (-not $installer.HasExited) {
         $elapsed = ((Get-Date) - $started).TotalSeconds
         if ($elapsed -gt 1200) { throw 'Installer ran for more than 20 minutes.' }
         $installer.Refresh()
         $handle = $installer.MainWindowHandle
+        if (-not $downloadFrame -and $handle -ne [IntPtr]::Zero) {
+            $bars = @(Get-VisibleProgressBars $handle)
+            foreach ($bar in $bars) {
+                $dialog = [EveVisual.Win32]::GetParent($bar)
+                $cancel = [EveVisual.Win32]::GetDlgItem($dialog, 2)
+                if (-not [EveVisual.Win32]::IsWindowVisible($cancel) -or -not [EveVisual.Win32]::IsWindowEnabled($cancel)) { continue }
+                # The embedded inetc bar counts transferred bytes on a 0–400 scale.
+                $position = [EveVisual.Win32]::SendMessage($bar, 0x0408, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() # PBM_GETPOS
+                if ($downloadPosition -gt 0 -and $position -gt $downloadPosition -and $position -lt 400) {
+                    Save-Window $handle (Join-Path $evidence 'installer-download.png')
+                    if ($bars.Count -ne 1) { throw "Download showed $($bars.Count) progress bars; expected one." }
+                    $downloadFrame = $true
+                    break
+                }
+                $downloadPosition = $position
+            }
+        }
         if ($elapsed -ge $next -and $handle -ne [IntPtr]::Zero -and [EveVisual.Win32]::IsWindowVisible($handle)) {
             try {
                 Save-Window $handle (Join-Path $evidence ('installer-{0:D3}s.png' -f [int]$elapsed))
@@ -86,6 +122,7 @@ try {
     }
     if ($installer.ExitCode -ne 0) { throw "Installer exited with code $($installer.ExitCode)." }
     if ($shots -eq 0) { throw 'No screenshots were captured.' }
+    if (-not $downloadFrame) { throw 'No frame captured an advancing download bar with an enabled Cancel.' }
 } finally {
     Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
 }
