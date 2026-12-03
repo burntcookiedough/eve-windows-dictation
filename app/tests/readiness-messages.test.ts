@@ -11,7 +11,6 @@ import {
   formatReadinessMessage,
   getReadinessMessage,
   resolveReadinessErrorCode,
-  resolveServerReadinessErrorCode,
   selectReadinessFailure,
 } from '../src/shared/readiness-messages';
 import { getServerStatusPhase } from '../src/renderer/app/server-status';
@@ -84,7 +83,7 @@ describe('shared readiness message mapping', () => {
   });
 
   test('consumes existing engine error_code over generic download detail on 401 failure', () => {
-    const code = resolveServerReadinessErrorCode({
+    const authFailure = selectReadinessFailure({
       engineStatus: {
         current: 'whisper',
         status: 'error',
@@ -98,25 +97,27 @@ describe('shared readiness message mapping', () => {
         detail: 'download failed',
       },
     });
-    expect(code).toBe('authentication_failed');
-    expect(formatReadinessMessage(getReadinessMessage(code))).toBe(
+    expect(authFailure?.code).toBe('authentication_failed');
+    expect(authFailure?.formatted).toBe(
       'Model access denied. Check your model access or choose another model in Settings.',
     );
 
-    const cudaCode = resolveServerReadinessErrorCode({
+    const cudaFailure = selectReadinessFailure({
       engineStatus: {
         current: 'whisper',
         status: 'error',
+        error_code: 'cuda_dll_missing',
+        message: 'Native CUDA detail',
         pending: {
           engine: 'whisper',
           status: 'error',
-          error_code: 'cuda_dll_missing',
-          message: 'Native CUDA detail',
+          error_code: 'cuda_unavailable',
+          message: 'Ignored pending failure detail',
         },
       },
     });
-    expect(cudaCode).toBe('cuda_dll_missing');
-    expect(formatReadinessMessage(getReadinessMessage(cudaCode))).toBe(
+    expect(cudaFailure?.code).toBe('cuda_dll_missing');
+    expect(cudaFailure?.formatted).toBe(
       'GPU support unavailable. Update your NVIDIA driver or switch to CPU in Settings.',
     );
   });
@@ -195,11 +196,11 @@ describe('shared readiness message mapping', () => {
       serverError: 'Server process exited unexpectedly',
     })).toBe('server_unresponsive');
 
-    expect(resolveServerReadinessErrorCode({
+    expect(selectReadinessFailure({
       error: undefined,
       engineStatus: { current: 'whisper', status: 'error', message: 'Unknown native error' },
       modelDownload: undefined,
-    })).toBe('engine_failed');
+    })?.code).toBe('engine_failed');
   });
 });
 
@@ -429,12 +430,18 @@ describe('selectReadinessFailure priority and Settings status label', () => {
           let result;
           const dispose = $effect.root(() => {
             const sharedServerState = serverState;
-            const sharedEngineStatus = engineStatusOverride ?? serverState?.engineStatus ?? null;
+            const engineStatus = engineStatusOverride ?? null;
+            const hasSettingsEngineSnapshot = engineStatusOverride !== null;
+            const settingsEngineCapturedServerState = serverState;
+            const serverConnected = serverState?.status === 'running';
             const stagedPreset = null;
             const enginePreparationActive = false;
             const engineApplying = false;
             const engineApplyError = '';
-            const preparationFailed = enginePreparationPhase(sharedEngineStatus) === 'failed';
+            ${decl('settingsEngineIsNewer')}
+            ${decl('sharedEngineStatus')}
+            ${decl('currentServerSnapshot')}
+            ${decl('preparationFailed')}
             ${decl('engineFailure')}
             ${decl('engineFailureMessage')}
             ${decl('enginePendingMessage')}
@@ -476,6 +483,23 @@ describe('selectReadinessFailure priority and Settings status label', () => {
       expect(terminal401.engineFailureMessage).toBe(
         'Model access denied. Check your model access or choose another model in Settings.',
       );
+
+      const readyFromSettings = evaluateSettingsStatus(
+        {
+          status: 'running',
+          managed: true,
+          engineStatus: { current: 'whisper', status: 'loading' },
+          modelDownload: {
+            model: 'large-v3',
+            size_gb: 2.9,
+            status: 'error',
+            detail: 'Not enough free space to prepare the selected model (needs about 3.1 GB free; 1.0 GB available).',
+          },
+        },
+        { current: 'whisper', status: 'ready' },
+      );
+      expect(readyFromSettings.serverStatusLabel).toBe('running · model ready');
+      expect(readyFromSettings.engineFailureMessage).toBe('');
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

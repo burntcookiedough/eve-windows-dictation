@@ -351,17 +351,6 @@ export function resolveReadinessErrorCode(input: ReadinessErrorInput): string {
   return explicitCode.length > 0 && findReadinessMessage(explicitCode) ? explicitCode : 'engine_failed';
 }
 
-export function resolveServerReadinessErrorCode(
-  state: Pick<ServerStatePayload, 'error' | 'engineStatus' | 'modelDownload'> | null | undefined,
-): string {
-  return resolveReadinessErrorCode({
-    errorCode: state?.engineStatus?.pending?.error_code ?? state?.engineStatus?.error_code,
-    engineMessage: state?.engineStatus?.pending?.message ?? state?.engineStatus?.message,
-    downloadDetail: state?.modelDownload?.detail,
-    serverError: state?.error,
-  });
-}
-
 function selectFailureCode(snapshot: ReadinessFailureSnapshot): string | null {
   const hasProcessError = typeof snapshot.error === 'string' && snapshot.error.trim().length > 0;
   if (snapshot.status === 'error' || hasProcessError) {

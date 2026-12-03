@@ -37,6 +37,13 @@ beforeAll(async () => {
   const names = new Set(['loadServerSettings', 'applyEngineSettings', 'revertEngineSettings',
     'finishEnginePreparation', 'confirmEnginePreparationStatus', 'refreshCommittedSettings']);
   const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? ''));
+  const decl = (name: string) => {
+    const stmt = source.statements.find(
+      node => ts.isVariableStatement(node) && node.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === name),
+    );
+    if (!stmt) throw new Error(`Production declaration ${name} not found`);
+    return stmt.getText(source);
+  };
   const effect = source.statements.find(node => ts.isExpressionStatement(node)
     && node.expression.getText(source).startsWith('$effect(')
     && node.getText(source).includes('shouldRefreshCommittedSettings('));
@@ -46,7 +53,7 @@ beforeAll(async () => {
   const serverStatusHelper = new URL('../src/renderer/app/server-status.ts', import.meta.url).href;
   const input = `
     import {enginePreparationPhase,engineSettingsPatchMatches,clearAppliedEngineSettings,shouldRefreshCommittedSettings} from '${helper}';
-    import {formatReadinessMessage,getReadinessMessage,selectReadinessFailure} from '${readinessHelper}';
+    import {formatReadinessMessage,getReadinessMessage,resolveReadinessErrorCode,selectReadinessFailure} from '${readinessHelper}';
     import {getServerStatusPhase} from '${serverStatusHelper}';
     export function createProbe(ipc, initial = {}) {
       const window = {murmurMain: ipc};
@@ -61,20 +68,17 @@ beforeAll(async () => {
         let serverSettingsLoading = $state(false), serverConnected = $state(true);
         let serverSettingsRead = null;
         let engineStatus = $state({current:'whisper',status:'ready'});
+        let hasSettingsEngineSnapshot = $state(false);
+        let settingsEngineCapturedServerState = $state(undefined);
         let sharedServerState = $state(initial.serverState ?? null);
-        const sharedEngineStatus = $derived(engineStatus);
-        const preparationFailed = $derived(enginePreparationPhase(sharedEngineStatus) === 'failed');
-        const engineFailure = $derived(selectReadinessFailure({
-          status: sharedServerState?.status,
-          error: sharedServerState?.error,
-          engineStatus: sharedEngineStatus,
-          modelDownload: sharedServerState?.modelDownload,
-        }));
-        const engineFailureMessage = $derived(
-          engineFailure?.formatted ??
-          (engineApplyError ||
-            (preparationFailed ? formatReadinessMessage(getReadinessMessage('preparation_failed')) : ''))
-        );
+        const stagedPreset = null;
+        ${decl('settingsEngineIsNewer')}
+        ${decl('sharedEngineStatus')}
+        ${decl('currentServerSnapshot')}
+        ${decl('preparationFailed')}
+        ${decl('engineFailure')}
+        ${decl('engineFailureMessage')}
+        ${decl('serverStatusLabel')}
         ${functions.map(node => node.getText(source)).join('\n')}
         ${effect.getText(source)}
         controls = {
@@ -86,7 +90,7 @@ beforeAll(async () => {
           stage: patch => {pendingEngine = {...pendingEngine,...patch};},
           snapshot: () => JSON.parse(JSON.stringify({pendingEngine,enginePreparationPatch,serverSettings,
             enginePreparationRequested,enginePreparationActive,enginePreparationObserved,
-            engineApplyError,engineFailureMessage,engineStatus,refreshingCommittedSettings})),
+            engineApplyError,engineFailureMessage,serverStatusLabel,engineStatus,refreshingCommittedSettings})),
         };
       });
       return {...controls,dispose};
@@ -353,4 +357,78 @@ test('new 401 engine_status error_code overrides an older disk-space download sn
       'Speech setup stopped. Try again in Settings, or restart Eve.',
     );
   } finally { probe.dispose(); }
+});
+
+test('latest /settings failure and Ready status outrank an older /health download error while process failures stay first', async () => {
+  const olderHealthError = {
+    status: 'running',
+    managed: true,
+    engineStatus: { current: 'whisper', status: 'loading' },
+    modelDownload: {
+      model: 'large-v3',
+      size_gb: 2.9,
+      status: 'error',
+      detail: 'Not enough free space to prepare the selected model (needs about 3.1 GB free; 1.0 GB available).',
+    },
+  };
+
+  // 1a. apply() failure must not be overridden by older /health disk-space error.
+  const applyFailProbe = createProbe(
+    { updateServerSettings: async () => { throw new Error('offline'); } },
+    { observed: false, active: false, requested: false, serverState: olderHealthError },
+  );
+  try {
+    await applyFailProbe.apply();
+    expect((applyFailProbe.snapshot() as ProbeState & { engineFailureMessage: string }).engineFailureMessage).toBe(
+      'Internet connection needed. Connect to the internet, then try again in Settings.',
+    );
+  } finally { applyFailProbe.dispose(); }
+
+  // 1b. Confirmation read fails: "Could not confirm speech settings..." must not be overridden by older /health disk-space error.
+  const confirmFailProbe = createProbe(
+    { getServerSettings: async () => { throw new Error('IPC timeout'); } },
+    { observed: true, serverState: olderHealthError },
+  );
+  try {
+    await confirmFailProbe.confirm();
+    expect((confirmFailProbe.snapshot() as ProbeState & { engineFailureMessage: string }).engineFailureMessage).toBe(
+      'Could not confirm speech settings. Retry or revert your changes.',
+    );
+  } finally { confirmFailProbe.dispose(); }
+
+  // 2. /settings returns Ready while /health still has old loading + disk-space error: status must be ready with no stale error,
+  //    then a subsequent process error takes top priority.
+  const readyFromSettingsProbe = createProbe(
+    {
+      getServerSettings: async () => ({
+        settings: { whisper_model: { value: 'submitted' } },
+        engine_status: { current: 'whisper', status: 'ready' },
+      }),
+    },
+    { observed: true, serverState: olderHealthError },
+  );
+  try {
+    await readyFromSettingsProbe.confirm();
+    const readySnap = readyFromSettingsProbe.snapshot() as ProbeState & {
+      engineFailureMessage: string;
+      serverStatusLabel: string;
+    };
+    expect(readySnap.serverStatusLabel).toBe('running · model ready');
+    expect(readySnap.engineFailureMessage).toBe('');
+
+    (readyFromSettingsProbe as Probe & { serverState(v: object): void }).serverState({
+      ...olderHealthError,
+      status: 'error',
+      error: 'Server process exited unexpectedly',
+    });
+    await settle();
+    const processCrashSnap = readyFromSettingsProbe.snapshot() as ProbeState & {
+      engineFailureMessage: string;
+      serverStatusLabel: string;
+    };
+    expect(processCrashSnap.serverStatusLabel).toBe('needs attention');
+    expect(processCrashSnap.engineFailureMessage).toBe(
+      'Speech setup stopped. Try again in Settings, or restart Eve.',
+    );
+  } finally { readyFromSettingsProbe.dispose(); }
 });

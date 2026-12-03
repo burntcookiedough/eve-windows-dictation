@@ -145,8 +145,21 @@ describe('Recording start silence timeout', () => {
       'cuda_unavailable',
       'GPU setup failed. Switch to CPU in Settings, or restart Eve.',
     ],
+    [
+      'process error with cached ready engine and WebSocket URL',
+      {
+        wsUrl: 'ws://127.0.0.1:4321',
+        status: 'error',
+        managed: true,
+        error: 'Server runtime identity changed',
+        engineStatus: { current: 'whisper', status: 'ready' },
+      },
+      'server_identity_mismatch',
+      'Speech setup needs restart. Restart Eve to finish updating.',
+    ],
   ])('packaged startRecording emits plain-language overlay error for %s', async (_label, serverState, expectedCode, expectedMessage) => {
     const warnings: Array<{ code: string; message: string }> = [];
+    let overlaySessionStarted = false;
     const noop = () => {};
     await runInNewContext(`${script}\nstartRecording('normal', 'quick');`, {
       IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
@@ -161,7 +174,8 @@ describe('Recording start silence timeout', () => {
       autoPasteEnabled: false, deliveryMode: 'copy_only',
       getReadinessMessage, formatReadinessMessage, selectReadinessFailure,
       showTransientOverlayError: (code: string, message: string) => warnings.push({ code, message }),
-      beginOverlaySession: () => 1, isPerfTraceEnabled: () => false,
+      beginOverlaySession: () => { overlaySessionStarted = true; return 1; },
+      isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: noop, completeTrace: noop },
       getSettings: () => DEFAULT_SETTINGS,
       getSetting: (key: keyof typeof DEFAULT_SETTINGS) => DEFAULT_SETTINGS[key],
@@ -171,6 +185,7 @@ describe('Recording start silence timeout', () => {
       TranscriptionService, TranscriptionConnectionCancelledError, CaptureSession,
       log: { info: noop, warn: noop, error: noop, debug: noop },
     });
+    expect(overlaySessionStarted).toBeFalse();
     expect(warnings).toEqual([{ code: expectedCode, message: expectedMessage }]);
   });
 

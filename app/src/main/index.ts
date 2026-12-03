@@ -215,15 +215,24 @@ async function startRecording(
   // Packaged builds only trust the URL discovered from the managed server.
   const serverState = serverManager?.getState();
   const discoveredServerUrl = serverState?.wsUrl;
+  const readinessFailure = app.isPackaged ? selectReadinessFailure(serverState) : null;
+  if (app.isPackaged && readinessFailure) {
+    log.warn('Cannot start recording: speech setup needs attention', {
+      serverStatus: serverState?.status,
+      engineStatus: serverState?.engineStatus?.status ?? 'unknown',
+      code: readinessFailure.code,
+    });
+    showTransientOverlayError(readinessFailure.code, readinessFailure.formatted, sessionMode);
+    return;
+  }
+
   if (app.isPackaged && !discoveredServerUrl) {
     log.error('Cannot start recording: managed server URL unavailable', {
       serverStatus: serverState?.status,
       managed: serverState?.managed,
     });
-    const failure = selectReadinessFailure(serverState);
-    const code = failure ? failure.code : 'connecting';
-    const message = failure ? failure.formatted : formatReadinessMessage(getReadinessMessage('connecting'));
-    showTransientOverlayError(code, message, sessionMode);
+    const message = formatReadinessMessage(getReadinessMessage('connecting'));
+    showTransientOverlayError('connecting', message, sessionMode);
     return;
   }
 
@@ -233,25 +242,20 @@ async function startRecording(
   ) {
     const engineStatus = serverState?.engineStatus;
     const modelDownload = serverState?.modelDownload;
-    const failure = selectReadinessFailure(serverState);
     const isDownloading =
       modelDownload?.phase === 'downloading' ||
       modelDownload?.status === 'downloading';
-    const code = failure
-      ? failure.code
-      : isDownloading
-        ? 'downloading'
-        : modelDownload?.phase === 'checking'
-          ? 'checking'
-          : 'engine_not_ready';
-    const message = failure
-      ? failure.formatted
-      : formatReadinessMessage(
-          getReadinessMessage(code, {
-            percent: isDownloading ? modelDownload?.progress_percent : undefined,
-            model: modelDownload?.model,
-          }),
-        );
+    const code = isDownloading
+      ? 'downloading'
+      : modelDownload?.phase === 'checking'
+        ? 'checking'
+        : 'engine_not_ready';
+    const message = formatReadinessMessage(
+      getReadinessMessage(code, {
+        percent: isDownloading ? modelDownload?.progress_percent : undefined,
+        model: modelDownload?.model,
+      }),
+    );
     log.warn('Cannot start recording: speech model is not ready', {
       engine: engineStatus?.current,
       engineStatus: engineStatus?.status ?? 'unknown',

@@ -29,7 +29,7 @@
     shouldRefreshCommittedSettings,
   } from '../engine-settings-transaction';
   import { toast } from '$lib/toast.svelte';
-  import { DEFAULT_SETTINGS, type DeliveryMode, type Settings, type Hotkey, type EngineStatus, type GpuPackState, type ModelCatalogItem, type ServerSetting, type ServerSettingOption } from '$shared/types';
+  import { DEFAULT_SETTINGS, type DeliveryMode, type Settings, type Hotkey, type EngineStatus, type GpuPackState, type ModelCatalogItem, type ServerSetting, type ServerSettingOption, type ServerStatePayload } from '$shared/types';
   import { HOTWORDS_WARNING_THRESHOLD, formatHotwordsCsl, parseHotwordsCsl } from '$shared/hotwords';
   import {
     formatReadinessMessage,
@@ -125,6 +125,8 @@
   let serverSettings = $state<Record<string, ServerSetting<unknown>> | null>(null);
   let modelCatalog = $state<ModelCatalogItem[]>([]);
   let engineStatus = $state<EngineStatus | null>(null);
+  let hasSettingsEngineSnapshot = $state(false);
+  let settingsEngineCapturedServerState = $state<ServerStatePayload | null | undefined>(undefined);
   let serverConnected = $state(false);
   let serverSettingsLoading = $state(false);
   let serverSettingsRead: Promise<boolean> | null = null;
@@ -140,7 +142,42 @@
   // Local engine settings (track pending changes before apply)
   let pendingEngine = $state<Record<string, unknown>>({});
   let sharedServerState = $derived($serverStatusState.state);
-  let sharedEngineStatus = $derived(engineStatus ?? sharedServerState?.engineStatus ?? null);
+  let settingsEngineIsNewer = $derived(
+    hasSettingsEngineSnapshot && sharedServerState === settingsEngineCapturedServerState,
+  );
+  let sharedEngineStatus = $derived(
+    settingsEngineIsNewer
+      ? engineStatus
+      : (sharedServerState?.engineStatus ?? engineStatus ?? null),
+  );
+  let currentServerSnapshot = $derived.by((): ServerStatePayload | null => {
+    const baseState = sharedServerState;
+    const processFailed =
+      baseState?.status === 'error' ||
+      (typeof baseState?.error === 'string' && baseState.error.trim().length > 0);
+    if (processFailed && baseState) {
+      return {
+        ...baseState,
+        engineStatus: sharedEngineStatus ?? undefined,
+      };
+    }
+    if (settingsEngineIsNewer) {
+      if (!baseState && !engineStatus) return null;
+      const includeHealthDownload =
+        engineStatus?.status === 'error' &&
+        baseState?.modelDownload?.status === 'error';
+      return {
+        ...(baseState ?? { status: serverConnected ? ('running' as const) : ('stopped' as const), managed: false }),
+        engineStatus: engineStatus ?? undefined,
+        modelDownload: includeHealthDownload ? baseState?.modelDownload : undefined,
+      };
+    }
+    if (!baseState && !sharedEngineStatus) return null;
+    return {
+      ...(baseState ?? { status: serverConnected ? ('running' as const) : ('stopped' as const), managed: false }),
+      engineStatus: sharedEngineStatus ?? undefined,
+    };
+  });
   let currentRuntimeSummary = $derived(
     sharedServerState?.status === 'running' && sharedServerState.runtime
       ? sharedServerState.runtime.effective_device === 'cuda'
@@ -175,24 +212,17 @@
   let stagedPreset = $derived(stagedPresetFromPending(pendingEngine, speechModelPresets));
   let preparationFailed = $derived(
     enginePreparationPhase(sharedEngineStatus) === 'failed' ||
-    (!enginePreparationActive && stagedPreset !== null && sharedServerState?.modelDownload?.model === stagedPreset.model && sharedServerState.modelDownload.status === 'error')
+    (!enginePreparationActive && stagedPreset !== null && currentServerSnapshot?.modelDownload?.model === stagedPreset.model && currentServerSnapshot.modelDownload.status === 'error')
   );
   let engineRevertDisabled = $derived(shouldDisableEngineRevert(enginePreparationActive || refreshingCommittedSettings));
-  let engineFailure = $derived(
-    selectReadinessFailure({
-      status: sharedServerState?.status,
-      error: sharedServerState?.error,
-      engineStatus: sharedEngineStatus ?? undefined,
-      modelDownload: sharedServerState?.modelDownload,
-    }),
-  );
+  let engineFailure = $derived(selectReadinessFailure(currentServerSnapshot));
   let engineFailureMessage = $derived(
     engineFailure?.formatted ??
       (engineApplyError ||
         (preparationFailed ? formatReadinessMessage(getReadinessMessage('preparation_failed')) : '')),
   );
   let enginePendingMessage = $derived.by(() => {
-    const download = sharedServerState?.modelDownload;
+    const download = currentServerSnapshot?.modelDownload;
     const isDownloading = download?.phase === 'downloading' || download?.status === 'downloading';
     const isChecking = download?.phase === 'checking';
     if (stagedPreset) {
@@ -243,8 +273,8 @@
     !serverRestarting && sharedServerState?.managed === true && sharedServerState.status === 'running'
   );
   let serverStatusLabel = $derived.by(() => {
-    const phase = getServerStatusPhase(sharedServerState);
-    if (sharedServerState?.status === 'running') {
+    const phase = getServerStatusPhase(currentServerSnapshot);
+    if (currentServerSnapshot?.status === 'running') {
       if (phase === 'error' || sharedEngineStatus?.status === 'error') {
         return 'running · needs attention';
       }
@@ -261,9 +291,9 @@
       }
       return 'running';
     }
-    if (sharedServerState?.status === 'starting') return 'starting';
-    if (sharedServerState?.status === 'stopping') return 'stopping';
-    if (sharedServerState?.status === 'error') return 'needs attention';
+    if (currentServerSnapshot?.status === 'starting') return 'starting';
+    if (currentServerSnapshot?.status === 'stopping') return 'stopping';
+    if (currentServerSnapshot?.status === 'error') return 'needs attention';
     return 'not connected';
   });
   let inputDeviceSummary = $derived(
@@ -322,17 +352,17 @@
                         : 'GPU setup failed'
   );
   let serverDiagnosticsSummary = $derived(
-    sharedServerState?.status === 'running'
+    currentServerSnapshot?.status === 'running'
       ? sharedEngineStatus?.status === 'ready'
         ? 'Running · speech ready'
         : sharedEngineStatus?.status === 'loading'
           ? 'Running · preparing speech'
           : 'Running'
-      : sharedServerState?.status === 'starting'
+      : currentServerSnapshot?.status === 'starting'
         ? 'Starting'
-        : sharedServerState?.status === 'stopping'
+        : currentServerSnapshot?.status === 'stopping'
           ? 'Stopping'
-          : sharedServerState?.status === 'error'
+          : currentServerSnapshot?.status === 'error'
             ? 'Needs attention'
             : 'Not connected'
   );
@@ -559,6 +589,8 @@
         serverSettings = serverData.settings;
         modelCatalog = serverData.model_catalog ?? [];
         engineStatus = serverData.engine_status;
+        hasSettingsEngineSnapshot = true;
+        settingsEngineCapturedServerState = sharedServerState;
         serverConnected = true;
         return true;
       } catch {
@@ -566,6 +598,8 @@
         serverSettings = null;
         modelCatalog = [];
         engineStatus = null;
+        hasSettingsEngineSnapshot = true;
+        settingsEngineCapturedServerState = sharedServerState;
         serverConnected = false;
         return false;
       } finally {
@@ -653,6 +687,7 @@
       serverSettings = null;
       modelCatalog = [];
       engineStatus = null;
+      hasSettingsEngineSnapshot = false;
       serverConnected = false;
       lastServerSettingsAttemptKey = null;
       if (recovery) {
@@ -669,6 +704,7 @@
 
     if (state?.engineStatus) {
       engineStatus = state.engineStatus;
+      hasSettingsEngineSnapshot = false;
     }
 
     if (shouldRetryServerSettings(state, serverConnected, serverSettingsLoading, lastServerSettingsAttemptKey)) {
@@ -836,6 +872,8 @@
       serverSettings = response.settings;
       modelCatalog = response.model_catalog ?? [];
       engineStatus = response.engine_status;
+      hasSettingsEngineSnapshot = true;
+      settingsEngineCapturedServerState = sharedServerState;
       if (response.reload_started) {
         enginePreparationPatch = patch;
         enginePreparationRequested = true;
@@ -854,6 +892,11 @@
       const code = error instanceof Error
         ? resolveReadinessErrorCode({ engineMessage: error.message })
         : 'preparation_failed';
+      if (engineStatus?.status === 'error') {
+        engineStatus = null;
+      }
+      hasSettingsEngineSnapshot = true;
+      settingsEngineCapturedServerState = sharedServerState;
       engineApplyError = formatReadinessMessage(getReadinessMessage(code));
     } finally {
       engineApplying = false;
@@ -865,6 +908,10 @@
     enginePreparationActive = false;
     enginePreparationObserved = false;
     enginePreparationPatch = {};
+    if (message) {
+      hasSettingsEngineSnapshot = true;
+      settingsEngineCapturedServerState = sharedServerState;
+    }
     engineApplyError = message;
   }
 
@@ -890,12 +937,7 @@
         return;
       }
       if (phase === 'failed') {
-        const failure = selectReadinessFailure({
-          status: sharedServerState?.status,
-          error: sharedServerState?.error,
-          engineStatus,
-          modelDownload: sharedServerState?.modelDownload,
-        });
+        const failure = selectReadinessFailure(currentServerSnapshot);
         finishEnginePreparation(
           failure?.formatted ?? formatReadinessMessage(getReadinessMessage('preparation_failed')),
         );
@@ -919,12 +961,7 @@
     if (Object.keys(pendingEngine).length === 0) return;
     if (preparationFailed) {
       if (enginePreparationActive && !enginePreparationObserved) return;
-      const failure = selectReadinessFailure({
-        status: sharedServerState?.status,
-        error: sharedServerState?.error,
-        engineStatus: sharedEngineStatus ?? undefined,
-        modelDownload: sharedServerState?.modelDownload,
-      });
+      const failure = selectReadinessFailure(currentServerSnapshot);
       finishEnginePreparation(
         failure?.formatted ?? formatReadinessMessage(getReadinessMessage('preparation_failed')),
       );
@@ -1234,7 +1271,7 @@
               {#if sharedEngineStatus}
                 <div data-engine-status class="settings-engine-details">
                   <div class="settings-engine-summary">
-                    <span>Speech model: {getServerStatusPhase(sharedServerState) === 'error' || sharedEngineStatus.status === 'error' ? 'needs attention' : sharedEngineStatus.status === 'ready' && (!sharedEngineStatus.pending || sharedEngineStatus.pending.status === 'error') ? 'ready' : 'preparing'}</span>
+                    <span>Speech model: {getServerStatusPhase(currentServerSnapshot) === 'error' || sharedEngineStatus.status === 'error' ? 'needs attention' : sharedEngineStatus.status === 'ready' && (!sharedEngineStatus.pending || sharedEngineStatus.pending.status === 'error') ? 'ready' : 'preparing'}</span>
                     {#if sharedEngineStatus.info}
                       <span>~{sharedEngineStatus.info.model_size_gb} GB model</span>
                     {/if}
@@ -1242,7 +1279,7 @@
                   {#if engineFailure}
                     <span>{engineFailure.formatted}</span>
                   {:else if sharedEngineStatus.pending && sharedEngineStatus.pending.status !== 'error'}
-                    <span>{formatReadinessMessage(getReadinessMessage(sharedServerState?.modelDownload?.phase === 'downloading' ? 'downloading' : 'loading', { percent: sharedServerState?.modelDownload?.progress_percent }))}</span>
+                    <span>{formatReadinessMessage(getReadinessMessage(currentServerSnapshot?.modelDownload?.phase === 'downloading' ? 'downloading' : 'loading', { percent: currentServerSnapshot?.modelDownload?.progress_percent }))}</span>
                   {/if}
                   {#if sharedEngineStatus.info}
                     {#if sharedEngineStatus.info.gpu_vram_gb != null}
@@ -1331,7 +1368,7 @@
   selected={selectedPreset}
   selectedNeedsApply={stagedPreset !== null && !presetMatchesReadyEngine(stagedPreset, sharedEngineStatus)}
   engineStatus={sharedEngineStatus}
-  modelDownload={sharedServerState?.modelDownload}
+  modelDownload={currentServerSnapshot?.modelDownload}
   {preparationFailed}
   preparationActive={enginePreparationActive}
   applying={engineApplying || refreshingCommittedSettings}
