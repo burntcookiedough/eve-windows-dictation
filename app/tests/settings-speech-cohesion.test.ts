@@ -53,7 +53,7 @@ describe('Settings engine and speech controls', () => {
     expect(chooser).toContain('presetMatchesPreparationTarget');
     expect(chooser).toContain('presetIsPreparing');
     expect(settings).toContain('{preparationFailed}');
-    expect(settings).toContain('modelDownload={sharedServerState?.modelDownload}');
+    expect(settings).toContain('modelDownload={currentServerSnapshot?.modelDownload}');
   });
 
   test('stages model choices and retains explicit apply, retry, and revert behavior', () => {

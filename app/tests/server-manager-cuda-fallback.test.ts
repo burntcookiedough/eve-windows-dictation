@@ -10,6 +10,11 @@ import type { HealthState } from '../src/main/services/server-health.js';
 import type { ServerManagerDeps } from '../src/main/services/server-manager.js';
 import { GPU_FALLBACK_WARNING_PREFIX, IPC_CHANNELS } from '../src/shared/constants.js';
 import { selectGpuFallbackWarning } from '../src/renderer/app/server-status';
+import {
+  formatReadinessMessage,
+  getReadinessMessage,
+  selectReadinessFailure,
+} from '../src/shared/readiness-messages.js';
 
 const userDataDir = mkdtempSync(join(tmpdir(), 'eve-server-manager-cuda-fallback-'));
 afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
@@ -849,9 +854,9 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     }).outputText;
 
     for (const [serverState, expectedCode] of [
-      [{ status: 'stopping', managed: true }, 'engine_not_ready'],
-      [{ status: 'starting', managed: true }, 'engine_not_ready'],
-      [{ status: 'error', managed: true, error: 'Failed to start server' }, 'engine_failed'],
+      [{ status: 'stopping', managed: true }, 'connecting'],
+      [{ status: 'starting', managed: true }, 'connecting'],
+      [{ status: 'error', managed: true, error: 'Failed to start server' }, 'server_unresponsive'],
     ] as const) {
       const overlayErrors: Array<{ code: string; message: string; mode: string }> = [];
       const context = {
@@ -866,6 +871,9 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         serverManager: { getState: () => serverState },
         log: { error: () => {}, warn: () => {}, info: () => {} },
         IPC_CHANNELS,
+        formatReadinessMessage,
+        getReadinessMessage,
+        selectReadinessFailure,
         showTransientOverlayError: (code: string, message: string, mode: string) => {
           overlayErrors.push({ code, message, mode });
         },

@@ -24,7 +24,11 @@ import type { TextFrameFinal } from '../shared/protocol.js';
 import { GPU_PACK_CTRANSLATE2_BUILD_ID, IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../shared/constants.js';
 import { buildHotwordsPrompt } from '../shared/hotwords.js';
 import { getAudioFrameLevel } from '../shared/audio-level.js';
-import { getModelProgressShortSummary } from '../shared/model-progress.js';
+import {
+  formatReadinessMessage,
+  getReadinessMessage,
+  selectReadinessFailure,
+} from '../shared/readiness-messages.js';
 import type {
   RecordingStatePayload,
   ConnectionStatePayload,
@@ -143,7 +147,7 @@ function showRecordingBusy(): void {
 }
 
 function showTransientOverlayError(
-  code: 'engine_not_ready' | 'engine_failed',
+  code: string,
   message: string,
   mode: DictationSessionMode
 ): void {
@@ -211,19 +215,31 @@ async function startRecording(
   // Packaged builds only trust the URL discovered from the managed server.
   const serverState = serverManager?.getState();
   const discoveredServerUrl = serverState?.wsUrl;
+  // A failed switch to another model leaves the current engine ready; only a
+  // failed process or an engine that is not ready blocks recording.
+  const processFailed =
+    serverState?.status === 'error' || Boolean(serverState?.error?.trim());
+  const readinessFailure =
+    app.isPackaged && (processFailed || serverState?.engineStatus?.status !== 'ready')
+      ? selectReadinessFailure(serverState)
+      : null;
+  if (app.isPackaged && readinessFailure) {
+    log.warn('Cannot start recording: speech setup needs attention', {
+      serverStatus: serverState?.status,
+      engineStatus: serverState?.engineStatus?.status ?? 'unknown',
+      code: readinessFailure.code,
+    });
+    showTransientOverlayError(readinessFailure.code, readinessFailure.formatted, sessionMode);
+    return;
+  }
+
   if (app.isPackaged && !discoveredServerUrl) {
     log.error('Cannot start recording: managed server URL unavailable', {
       serverStatus: serverState?.status,
       managed: serverState?.managed,
     });
-    const isError = serverState?.status === 'error';
-    showTransientOverlayError(
-      isError ? 'engine_failed' : 'engine_not_ready',
-      isError
-        ? (serverState.error ?? 'The speech service is unavailable. Open Server settings for details.')
-        : 'The speech service is starting. Try again in a moment.',
-      sessionMode,
-    );
+    const message = formatReadinessMessage(getReadinessMessage('connecting'));
+    showTransientOverlayError('connecting', message, sessionMode);
     return;
   }
 
@@ -232,20 +248,28 @@ async function startRecording(
     serverState?.engineStatus?.status !== 'ready'
   ) {
     const engineStatus = serverState?.engineStatus;
-    const progressSummary = getModelProgressShortSummary(serverState?.modelDownload);
-    const message = engineStatus?.status === 'error'
-      ? (engineStatus.message ?? 'The transcription engine failed to load. Open Server settings for details.')
-      : progressSummary ?? 'The speech model is still loading. Keep Eve open and try again when the Server status is ready.';
-    log.warn('Cannot start recording: transcription engine is not ready', {
+    const modelDownload = serverState?.modelDownload;
+    const isDownloading =
+      modelDownload?.phase === 'downloading' ||
+      modelDownload?.status === 'downloading';
+    const code = isDownloading
+      ? 'downloading'
+      : modelDownload?.phase === 'checking'
+        ? 'checking'
+        : 'engine_not_ready';
+    const message = formatReadinessMessage(
+      getReadinessMessage(code, {
+        percent: isDownloading ? modelDownload?.progress_percent : undefined,
+        model: modelDownload?.model,
+      }),
+    );
+    log.warn('Cannot start recording: speech model is not ready', {
       engine: engineStatus?.current,
       engineStatus: engineStatus?.status ?? 'unknown',
+      code,
       message: engineStatus?.message,
     });
-    showTransientOverlayError(
-      engineStatus?.status === 'error' ? 'engine_failed' : 'engine_not_ready',
-      message,
-      sessionMode
-    );
+    showTransientOverlayError(code, message, sessionMode);
     return;
   }
 

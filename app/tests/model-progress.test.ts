@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import {
   formatProgressBytes,
   formatProgressDuration,
-  getModelProgressShortSummary,
   getModelProgressView,
   shouldShowModelProgress,
 } from '../src/shared/model-progress';
@@ -23,17 +22,10 @@ describe('model progress presentation', () => {
     });
 
     expect(view?.stepLabel).toBe('Step 2 of 3');
-    expect(view?.summary).toContain('model weights');
+    expect(view?.title).toBe('Downloading model (74%)');
+    expect(view?.summary).toBe('Fetching model weights. Keep Eve open until the download finishes.');
     expect(view?.metrics).toContain('74%');
     expect(view?.metrics).toContain('About 6 min remaining');
-    expect(getModelProgressShortSummary({
-      model: 'large-v3-turbo',
-      size_gb: 1.5,
-      status: 'downloading',
-      phase: 'downloading',
-      progress_percent: 74.4,
-      eta_seconds: 338,
-    })).toBe('Downloading speech model — 74%, about 6 min remaining.');
   });
 
   test('uses an indeterminate summary until throughput is known', () => {
@@ -46,10 +38,8 @@ describe('model progress presentation', () => {
     const view = getModelProgressView(state);
 
     expect(view?.progressPercent).toBeNull();
+    expect(view?.title).toBe('Downloading model');
     expect(view?.metrics).toBe('Estimating time remaining…');
-    expect(getModelProgressShortSummary(state)).toBe(
-      'Downloading speech model — estimating time remaining.'
-    );
   });
 
   test('renders the cache-checking stage distinctly', () => {
@@ -62,8 +52,9 @@ describe('model progress presentation', () => {
 
     const view = getModelProgressView(state);
     expect(view?.stepLabel).toBe('Step 1 of 3');
+    expect(view?.title).toBe('Checking large-v3-turbo');
+    expect(view?.summary).toBe('Keep Eve open until the check finishes.');
     expect(view?.metrics).toBeNull();
-    expect(getModelProgressShortSummary(state)).toBe('Checking speech model files.');
     expect(shouldShowModelProgress(state)).toBeTrue();
   });
 
@@ -77,7 +68,8 @@ describe('model progress presentation', () => {
     });
 
     expect(view?.stepLabel).toBe('Step 3 of 3');
-    expect(view?.summary).toContain('Loading the speech model into memory');
+    expect(view?.title).toBe('Preparing large-v3-turbo');
+    expect(view?.summary).toBe('Keep Eve open and try again in a moment.');
     expect(view?.metrics).not.toContain('remaining');
   });
 

@@ -3,6 +3,10 @@
   import ModelProgressCard from '../components/ModelProgressCard.svelte';
   import type { ServerStatePayload, ServerLogEntry } from '$shared/types';
   import { shouldShowModelProgress } from '$shared/model-progress';
+  import {
+    formatDiagnosticWarning,
+    selectReadinessFailure,
+  } from '$shared/readiness-messages';
   import { serverStatusState } from '../server-status';
   import {
     getServerLogBodySize,
@@ -58,16 +62,25 @@
 
   let statusDisplay = $derived(
     serverState.status === 'running' && serverState.engineStatus?.status === 'loading'
-      ? { color: 'text-amber-400', bgColor: 'bg-amber-400', label: 'Loading engine' }
+      ? { color: 'text-amber-400', bgColor: 'bg-amber-400', label: 'Preparing model' }
       : serverState.status === 'running' && serverState.engineStatus?.status === 'error'
-        ? { color: 'text-red-400', bgColor: 'bg-red-400', label: 'Engine error' }
+        ? { color: 'text-red-400', bgColor: 'bg-red-400', label: 'Needs attention' }
         : statusConfig[serverState.status]
   );
   let engineReady = $derived(serverState.engineStatus?.status === 'ready');
-  let diagnosticWarnings = $derived(serverState.diagnostics?.warnings ?? []);
+  let diagnosticWarnings = $derived(
+    (serverState.diagnostics?.warnings ?? []).map(formatDiagnosticWarning),
+  );
   let modelDownload = $derived(serverState.modelDownload);
   let showModelProgress = $derived(shouldShowModelProgress(modelDownload));
-  let modelDownloadError = $derived(modelDownload?.status === 'error');
+  let failure = $derived(selectReadinessFailure(serverState));
+  let showFailedModelName = $derived(
+    !!failure &&
+      serverState.status !== 'error' &&
+      serverState.engineStatus?.status !== 'error' &&
+      modelDownload?.status === 'error' &&
+      !!modelDownload?.model
+  );
   let logBodySize = $derived(getServerLogBodySize(logsLoadState, logs.length));
   let logCountLabel = $derived(getServerLogCountLabel(logsLoadState, logs.length));
 
@@ -353,38 +366,25 @@
         </div>
       </div>
 
-      {#if serverState.error}
+      {#if failure}
         <div class="mt-4 rounded-lg border border-red-900/60 bg-red-950/30 p-3">
-          <p class="text-sm text-red-300 [overflow-wrap:anywhere]">{serverState.error}</p>
-        </div>
-      {/if}
-
-      {#if serverState.engineStatus?.status === 'error'}
-        <div class="mt-4 rounded-lg border border-red-900/60 bg-red-950/30 p-3">
-          <p class="text-sm text-red-300">Transcription engine failed to load</p>
-          <p class="mt-1 text-xs leading-5 text-red-300/80 [overflow-wrap:anywhere]">
-            {serverState.engineStatus.message ?? 'Restart the server or select a CPU-compatible engine configuration.'}
+          <p class="text-sm text-red-300">
+            {failure.message.title}
+            {#if showFailedModelName}
+              <span class="text-red-300/80 [overflow-wrap:anywhere]">({modelDownload?.model})</span>
+            {/if}
           </p>
+          {#if failure.message.nextStep}
+            <p class="mt-1 text-xs leading-5 text-red-300/80 [overflow-wrap:anywhere]">
+              {failure.message.nextStep}
+            </p>
+          {/if}
         </div>
       {/if}
 
       {#if modelDownload && showModelProgress}
         <div class="mx-auto mt-4 max-w-2xl">
           <ModelProgressCard state={modelDownload} announce={false} />
-        </div>
-      {/if}
-
-      {#if modelDownloadError}
-        <div class="mt-4 rounded-lg border border-red-900/60 bg-red-950/30 p-3">
-          <p class="text-sm text-red-300">
-            Model download failed
-            {#if modelDownload?.model}
-              <span class="text-red-300/80 [overflow-wrap:anywhere]">({modelDownload.model})</span>
-            {/if}
-          </p>
-          <p class="mt-1 text-xs leading-5 text-red-300/80 [overflow-wrap:anywhere]">
-            {modelDownload?.detail ?? 'Check your connection and restart the server to retry.'}
-          </p>
         </div>
       {/if}
 
