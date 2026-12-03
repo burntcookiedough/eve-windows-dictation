@@ -69,18 +69,28 @@
       },
       {
         "@type": "Question",
+        "name": "What does uninstall remove, and how do I remove all Eve data?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Uninstalling Eve removes the app files (normally %LOCALAPPDATA%\\Programs\\Eve), the Start Menu shortcut, and the per-user uninstall entry. It keeps user data and downloads so upgrades and reinstalls do not wipe them: Eve's profile (%APPDATA%\\Eve, holding settings, History, Insights, and Electron session/cache files; Eve does not write log files to disk), the optional GPU pack (%LOCALAPPDATA%\\Eve\\gpu-packs), any separate legacy Murmur profile (%APPDATA%\\murmur), and the shared Hugging Face cache (%USERPROFILE%\\.cache\\huggingface\\hub, or your HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or %HF_HOME%\\hub override). To remove Eve completely: turn off Open at login under Settings → App (if enabled), uninstall Eve, and delete %APPDATA%\\Eve and %LOCALAPPDATA%\\Eve\\gpu-packs. To remove downloaded speech models without touching other Hugging Face tools, delete only the models--Systran--faster-whisper-* and models--mobiuslabsgmbh--faster-whisper-large-v3-turbo folders inside that cache if no other app uses them." }
+      },
+      {
+        "@type": "Question",
+        "name": "Where do speech models come from, and what does Eve check?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Built-in Faster-Whisper models are downloaded over HTTPS from public Hugging Face repositories via huggingface_hub: Systran/faster-whisper-small (default on a new install), tiny, medium, large-v3, and mobiuslabsgmbh/faster-whisper-large-v3-turbo. Built-in downloads run anonymously without sending saved Hugging Face tokens, and only fetch model weight, config, tokenizer, and vocabulary files. Eve checks free disk space before downloading and checks that required files exist in a snapshot with no zero-byte or temporary/incomplete files. Eve does not pin Hugging Face commit revisions or check speech models against a hardcoded SHA-256 allowlist, unlike the optional NVIDIA GPU pack, which is pinned by exact byte size and SHA-256 hash." }
+      },
+      {
+        "@type": "Question",
         "name": "Do I need an NVIDIA GPU?",
         "acceptedAnswer": { "@type": "Answer", "text": "No. Eve runs on the CPU, and a new install starts with the small model there. The optional NVIDIA CUDA pack is a separate download of about 495 MB (about 771 MB installed), verified by hash, that you install from Settings. After installing it, restart the speech server; to use large-v3-turbo, select it. Only NVIDIA GPUs are accelerated, not AMD or Intel GPUs. The pack needs a supported driver (Eve flags versions older than 525.0) and enough GPU memory. It has not been shown to work on every NVIDIA machine." }
       },
       {
         "@type": "Question",
         "name": "Why does Windows SmartScreen warn about the installer?",
-        "acceptedAnswer": { "@type": "Answer", "text": "The Eve installer is unsigned, so Windows SmartScreen may ask you to confirm before it runs. Download it only from the project's GitHub Releases page. Each release publishes SHA256SUMS.txt and SHA512SUMS.txt so you can check the files." }
+        "acceptedAnswer": { "@type": "Answer", "text": "The Eve installer is unsigned, so Windows SmartScreen may ask you to confirm before it runs. Download it only from the project's GitHub Releases page. Each release publishes SHA256SUMS.txt so you can check the files." }
       },
       {
         "@type": "Question",
         "name": "What are the system requirements?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Windows 10 or 11 on x86-64, at least 4 GB of RAM (8 GB or more recommended), and an internet connection for the web installer and the first model download. For v0.9.0-beta.3, the app download is 212 MB and unpacks to 762 MB, plus a 0.65 MB web installer. Allow more space for speech models and the optional GPU pack. The Microsoft Visual C++ Redistributable is required, and Eve links to the official installer when it is missing." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Windows 10 or 11 on x86-64, at least 4 GB of RAM (8 GB or more recommended), and an internet connection for the web installer and the first model download. For v0.9.0-beta.4, the app download is 212 MB and unpacks to 762 MB, plus a 0.68 MB web installer. Allow more space for speech models and the optional GPU pack. The Microsoft Visual C++ Redistributable is required, and Eve links to the official installer when it is missing." }
       },
       {
         "@type": "Question",
@@ -90,7 +100,7 @@
       {
         "@type": "Question",
         "name": "How is Eve different from Windows voice typing (Win+H)?",
-        "acceptedAnswer": { "@type": "Answer", "text": "We have not tested the two side by side, so this answer describes Eve only. In the packaged app, Eve recognizes speech on your PC. Long dictation: Eve has a hotkey just for it and delivers the whole text once, after you stop. By default, it also stops after 15 seconds without speech. History: Eve saves your dictations on your PC, where you can search and export them. Vocabulary: you can give the speech model names and terms as hints, but hints do not guarantee spelling. Accuracy: we do not claim that Eve is more accurate than Win+H. In simulated tests of the v0.9.0-beta.3 installer, using the small model on the CPU and recorded public speech instead of a live microphone, 73.79–75.73% of names, numbers, and terms matched exactly across four simulated setups. The target was 85%; the release notes explain the misses. This is not a measure of everyday accuracy, so try Eve with your own words." }
+        "acceptedAnswer": { "@type": "Answer", "text": "We have not tested the two side by side, so this answer describes Eve only. In the packaged app, Eve recognizes speech on your PC. Long dictation: Eve has a hotkey just for it and delivers the whole text once, after you stop. By default, it also stops after 15 seconds without speech. History: Eve saves your dictations on your PC, where you can search and export them. Vocabulary: you can give the speech model names and terms as hints, but hints do not guarantee spelling. Accuracy: we do not claim that Eve is more accurate than Win+H. In simulated tests of the v0.9.0-beta.4 installer, using the small model on the CPU and recorded public speech instead of a live microphone, 88.4–92.6% of names, numbers, and terms matched after Whisper text normalization (78.9–82.1% literal) across four simulated setups; the target was 85%. This is not a measure of everyday accuracy, so try Eve with your own words." }
       },
       {
         "@type": "Question",
@@ -173,7 +183,7 @@
               <a class="button primary" data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">download for windows</a>
               <a class="button" href="https://github.com/burntcookiedough/eve-windows-dictation">view source</a>
             </div>
-            <p class="release-note mono"><span data-version>v0.9.0-beta.3</span><span data-channel> · beta pre-release</span> · <a data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">what’s new</a></p>
+            <p class="release-note mono"><span data-version>v0.9.0-beta.4</span><span data-channel> · beta pre-release</span> · <a data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">what’s new</a></p>
           </div>
           <dl class="hero-meta">
             <div><dt>license</dt><dd>MIT</dd></div>
@@ -418,7 +428,7 @@
         </li>
         <li class="reveal">
           <span class="step-n" aria-hidden="true">3</span>
-          <div><h3>hold &amp; speak</h3><p>Open Eve. On first launch it downloads the speech model (<code>small</code> on a new install) from Hugging Face. When it is ready, hold <kbd>ctrl</kbd><kbd>win</kbd>.</p></div>
+          <div><h3>hold &amp; speak</h3><p>Open Eve. On first launch it downloads the speech model (<code>small</code> on a new install) anonymously from Hugging Face into your shared Hugging Face cache. When it is ready, hold <kbd>ctrl</kbd><kbd>win</kbd>.</p></div>
         </li>
       </ol>
 
@@ -426,13 +436,13 @@
       <dl class="rows rows-tight">
         <div><dt>windows</dt><dd>Windows 10 or 11, x86-64.</dd></div>
         <div><dt>memory</dt><dd>4 GB minimum; 8 GB or more recommended.</dd></div>
-        <div><dt>disk</dt><dd>v0.9.0-beta.3: a 212 MB app download that unpacks to 762 MB, plus a 0.65 MB web installer. Allow more for speech models and the optional GPU pack.</dd></div>
+        <div><dt>disk</dt><dd>v0.9.0-beta.4: a 212 MB app download that unpacks to 762 MB, plus a 0.68 MB web installer. Allow more for speech models and the optional GPU pack.</dd></div>
         <div><dt>internet</dt><dd>Needed for the web installer and the first model download.</dd></div>
         <div><dt>runtime</dt><dd>Microsoft Visual C++ Redistributable. Eve links to the official installer when it is missing.</dd></div>
         <div><dt>gpu</dt><dd>Not required. Only NVIDIA GPUs are accelerated. The optional pack needs a supported driver and enough GPU memory, and may not work on every NVIDIA machine.</dd></div>
       </dl>
 
-      <p class="release-status"><b>Eve is pre-release software.</b> Expect rough edges and read the <a data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">latest release notes</a> first. Checksums (<code>SHA256SUMS.txt</code>, <code>SHA512SUMS.txt</code>) are published with each release.</p>
+      <p class="release-status"><b>Eve is pre-release software.</b> Expect rough edges and read the <a data-download href="https://github.com/burntcookiedough/eve-windows-dictation/releases">latest release notes</a> first. Checksums (<code>SHA256SUMS.txt</code>) are published with each release.</p>
     </section>
 
     <!-- 8 · questions -->
@@ -449,16 +459,24 @@
           <p>There is no account and no telemetry. History and Insights live in a local SQLite database, normally under %APPDATA%\Eve. History is kept forever unless you choose to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never written to History or logs. Copied diagnostics exclude logs, file paths, History, and transcript text, but review any report before you share it.</p>
         </div>
         <div class="faq-item">
+          <h3>What does uninstall remove, and how do I remove all Eve data?</h3>
+          <p>Uninstalling Eve removes the app files (normally %LOCALAPPDATA%\Programs\Eve), the Start Menu shortcut, and the per-user uninstall entry. It keeps user data and downloads so upgrades and reinstalls do not wipe them: Eve's profile (%APPDATA%\Eve, holding settings, History, Insights, and Electron session/cache files; Eve does not write log files to disk), the optional GPU pack (%LOCALAPPDATA%\Eve\gpu-packs), any separate legacy Murmur profile (%APPDATA%\murmur), and the shared Hugging Face cache (%USERPROFILE%\.cache\huggingface\hub, or your HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or %HF_HOME%\hub override). To remove Eve completely: turn off Open at login under Settings → App (if enabled), uninstall Eve, and delete %APPDATA%\Eve and %LOCALAPPDATA%\Eve\gpu-packs. To remove downloaded speech models without touching other Hugging Face tools, delete only the models--Systran--faster-whisper-* and models--mobiuslabsgmbh--faster-whisper-large-v3-turbo folders inside that cache if no other app uses them.</p>
+        </div>
+        <div class="faq-item">
+          <h3>Where do speech models come from, and what does Eve check?</h3>
+          <p>Built-in Faster-Whisper models are downloaded over HTTPS from public Hugging Face repositories via huggingface_hub: Systran/faster-whisper-small (default on a new install), tiny, medium, large-v3, and mobiuslabsgmbh/faster-whisper-large-v3-turbo. Built-in downloads run anonymously without sending saved Hugging Face tokens, and only fetch model weight, config, tokenizer, and vocabulary files. Eve checks free disk space before downloading and checks that required files exist in a snapshot with no zero-byte or temporary/incomplete files. Eve does not pin Hugging Face commit revisions or check speech models against a hardcoded SHA-256 allowlist, unlike the optional NVIDIA GPU pack, which is pinned by exact byte size and SHA-256 hash.</p>
+        </div>
+        <div class="faq-item">
           <h3>Do I need an NVIDIA GPU?</h3>
           <p>No. Eve runs on the CPU, and a new install starts with the small model there. The optional NVIDIA CUDA pack is a separate download of about 495 MB (about 771 MB installed), verified by hash, that you install from Settings. After installing it, restart the speech server; to use large-v3-turbo, select it. Only NVIDIA GPUs are accelerated, not AMD or Intel GPUs. The pack needs a supported driver (Eve flags versions older than 525.0) and enough GPU memory. It has not been shown to work on every NVIDIA machine.</p>
         </div>
         <div class="faq-item">
           <h3>Why does Windows SmartScreen warn about the installer?</h3>
-          <p>The Eve installer is unsigned, so Windows SmartScreen may ask you to confirm before it runs. Download it only from the project's GitHub Releases page. Each release publishes SHA256SUMS.txt and SHA512SUMS.txt so you can check the files.</p>
+          <p>The Eve installer is unsigned, so Windows SmartScreen may ask you to confirm before it runs. Download it only from the project's GitHub Releases page. Each release publishes SHA256SUMS.txt so you can check the files.</p>
         </div>
         <div class="faq-item">
           <h3>What are the system requirements?</h3>
-          <p>Windows 10 or 11 on x86-64, at least 4 GB of RAM (8 GB or more recommended), and an internet connection for the web installer and the first model download. For v0.9.0-beta.3, the app download is 212 MB and unpacks to 762 MB, plus a 0.65 MB web installer. Allow more space for speech models and the optional GPU pack. The Microsoft Visual C++ Redistributable is required, and Eve links to the official installer when it is missing.</p>
+          <p>Windows 10 or 11 on x86-64, at least 4 GB of RAM (8 GB or more recommended), and an internet connection for the web installer and the first model download. For v0.9.0-beta.4, the app download is 212 MB and unpacks to 762 MB, plus a 0.68 MB web installer. Allow more space for speech models and the optional GPU pack. The Microsoft Visual C++ Redistributable is required, and Eve links to the official installer when it is missing.</p>
         </div>
         <div class="faq-item">
           <h3>Does Eve type into my app while I am still speaking?</h3>
@@ -466,7 +484,7 @@
         </div>
         <div class="faq-item">
           <h3>How is Eve different from Windows voice typing (Win+H)?</h3>
-          <p>We have not tested the two side by side, so this answer describes Eve only. In the packaged app, Eve recognizes speech on your PC. Long dictation: Eve has a hotkey just for it and delivers the whole text once, after you stop. By default, it also stops after 15 seconds without speech. History: Eve saves your dictations on your PC, where you can search and export them. Vocabulary: you can give the speech model names and terms as hints, but hints do not guarantee spelling. Accuracy: we do not claim that Eve is more accurate than Win+H. In simulated tests of the v0.9.0-beta.3 installer, using the small model on the CPU and recorded public speech instead of a live microphone, 73.79–75.73% of names, numbers, and terms matched exactly across four simulated setups. The target was 85%; the release notes explain the misses. This is not a measure of everyday accuracy, so try Eve with your own words.</p>
+          <p>We have not tested the two side by side, so this answer describes Eve only. In the packaged app, Eve recognizes speech on your PC. Long dictation: Eve has a hotkey just for it and delivers the whole text once, after you stop. By default, it also stops after 15 seconds without speech. History: Eve saves your dictations on your PC, where you can search and export them. Vocabulary: you can give the speech model names and terms as hints, but hints do not guarantee spelling. Accuracy: we do not claim that Eve is more accurate than Win+H. In simulated tests of the v0.9.0-beta.4 installer, using the small model on the CPU and recorded public speech instead of a live microphone, 88.4–92.6% of names, numbers, and terms matched after Whisper text normalization (78.9–82.1% literal) across four simulated setups; the target was 85%. This is not a measure of everyday accuracy, so try Eve with your own words.</p>
         </div>
         <div class="faq-item">
           <h3>Is Eve ready for everyday use?</h3>

@@ -220,6 +220,17 @@ async function startRecording(
       serverStatus: serverState?.status,
       managed: serverState?.managed,
     });
+    const isError = serverState?.status === 'error';
+    const message = formatReadinessMessage(
+      isError
+        ? getReadinessMessage(resolveServerReadinessErrorCode(serverState))
+        : getReadinessMessage('connecting'),
+    );
+    showTransientOverlayError(
+      isError ? 'engine_failed' : 'engine_not_ready',
+      message,
+      sessionMode,
+    );
     return;
   }
 

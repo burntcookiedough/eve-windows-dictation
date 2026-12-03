@@ -151,12 +151,16 @@ Keep this QA manifest outside the payload and the frozen release asset set. Pass
 its path as `-ManifestPath` to `installer-smoke.ps1` and `release-verify.ps1` to
 compare every expected installed file's length and SHA256. Without it, those
 standalone scripts explicitly report byte verification as unverified. The hosted
-lifecycle gate requires the manifest and checks the candidate after upgrade;
-historical baseline files are not compared to the candidate manifest.
-After rollback and baseline removal, the hosted gate separately installs the
-candidate into a fresh runner-owned installation and QA profile, verifies its
-bytes and explicit tiny/CPU test runtime, and uninstalls it. The earlier profile
-and shared QA cache remain intact; this is not default-model or physical-mic proof.
+lifecycle gate requires the manifest and checks the candidate after upgrade from
+each pinned baseline in `Get-UpgradeBaselines` (`scripts/installer-candidate-artifacts.ps1`,
+currently `v0.8.2-alpha.5` and `v0.9.0-beta.3`); historical baseline files are not
+compared to the candidate manifest. After each baseline's upgrade, rollback, and
+removal (verifying profile, shared model cache, and `%LOCALAPPDATA%\Eve\gpu-packs`
+sentinels), the hosted gate separately installs the candidate into a fresh
+runner-owned installation and QA profile, verifies its bytes and explicit tiny/CPU
+test runtime, and uninstalls it. Earlier baseline profiles, the shared QA cache,
+and the GPU-pack sentinel remain intact; this is not default-model or physical-mic
+proof.
 `release-verify.ps1` also rejects unsupported archive methods and fails if 7-Zip
 cannot list the payload. It resolves the pinned builder tool or accepts an
 explicit `-SevenZipPath`. Source tests do not replace exact-source installation
@@ -164,7 +168,7 @@ and lifecycle evidence, which still require separate authorization.
 
 ### Hosted lifecycle candidate retention and upload controls
 
-The [beta.3 candidate plan](../architecture/eve-beta3-release-plan.md) identifies the
+The [beta.4 candidate plan](../architecture/eve-beta4-release-plan.md) identifies the
 current candidate tag and the approvals for exact-source lifecycle and retention.
 
 Manual `workflow_dispatch` runs of the installer lifecycle gate require an exact
@@ -228,7 +232,7 @@ with `candidate_source` and its numeric `candidate_id`.
 - For `retained`, supply the Actions artifact ID from a successful trunk installer
   lifecycle dispatch. The gate verifies the run identity, artifact ZIP digest and
   size, required file set, provenance, phase results, manifest hashes, and staged
-  bytes. The [beta.3 candidate plan](../architecture/eve-beta3-release-plan.md) provides
+  bytes. The [beta.4 candidate plan](../architecture/eve-beta4-release-plan.md) provides
   the dispatch inputs.
 - For `published`, the supported release is `v0.8.2-alpha.9` (release ID
   `429752581`, build SHA `b557f7dd772923d35612bde5d32bf8d9103ef42d`, manifest digest
@@ -236,11 +240,13 @@ with `candidate_source` and its numeric `candidate_id`.
   The gate verifies the pinned release and derives the installed-file manifest
   from the pinned payload archive, then checks the derived hash against its pin.
 
-The gate uses the selected bytes for baseline schema initialization, fictional
-History seeding, renderer read/filter/render, designated deletion, relaunch
-persistence, and rollback via loopback CDP. It retains one aggregate evidence
-JSON file for seven days. Execution requires its own approved run. The
-[release gates](release-gates.md) cover beta, RC, and stable acceptance.
+The gate runs the selected bytes against every pinned baseline in
+`Get-UpgradeBaselines` (currently `v0.8.2-alpha.5` and `v0.9.0-beta.3`) for
+baseline schema initialization, fictional History seeding, renderer
+read/filter/render, designated deletion, relaunch persistence, settings,
+profile/cache/GPU-pack sentinel carry-over, and rollback via loopback CDP. It retains one
+aggregate evidence JSON file for seven days. Execution requires its own approved
+run. The [release gates](release-gates.md) cover beta, RC, and stable acceptance.
 
 `installer-smoke.ps1` refuses to run over an active target installation; close
 that session explicitly. It never stops existing Eve/Python processes by name.

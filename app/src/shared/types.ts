@@ -539,11 +539,13 @@ export interface EngineStatus {
   status: 'loading' | 'ready' | 'error';
   info?: EngineInfo;
   message?: string;
+  error_code?: string;
   pending?: {
     engine: string;
     model?: string;
     status: 'loading' | 'ready' | 'error';
     message?: string;
+    error_code?: string;
   };
   recovery?: {
     action: 'restart_server';

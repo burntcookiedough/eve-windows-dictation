@@ -268,10 +268,16 @@ function Save-RetainedHistoryArtifact {
     }
 
     $status = Get-Content -LiteralPath (Join-Path $TargetDir 'qa/candidate-phase-status.json') -Raw | ConvertFrom-Json -AsHashtable
+    $baselinePhases = @(foreach ($baseline in (Get-UpgradeBaselines)) {
+        "$($baseline.Id)_baseline_install_launch",
+        "$($baseline.Id)_candidate_upgrade",
+        "$($baseline.Id)_candidate_removal",
+        "$($baseline.Id)_baseline_rollback",
+        "$($baseline.Id)_baseline_removal"
+    })
     $requiredPhases = @('candidate_artifacts_prepared', 'candidate_staging', 'build_cache_cleanup',
-        'baseline_download', 'qa_profile_setup', 'baseline_install_launch', 'candidate_upgrade',
-        'candidate_removal', 'baseline_rollback', 'baseline_removal', 'candidate_clean_install',
-        'candidate_clean_removal', 'cleanup', 'overall')
+        'baseline_download', 'qa_profile_setup') + $baselinePhases + @(
+        'candidate_clean_install', 'candidate_clean_removal', 'cleanup', 'overall')
     if ($status.schema -ne 1 -or $status.commit -cne $CandidateCommit -or $status.version -cne $version -or
         $status.overallStatus -cne 'passed' -or
         @($requiredPhases | Where-Object { $status.phases[$_]?.status -cne 'passed' }).Count -gt 0 -or
@@ -392,7 +398,8 @@ function Initialize-PreseededSettings {
 function Initialize-SyntheticSentinels {
     param(
         [Parameter(Mandatory)][string]$UserDataDir,
-        [Parameter(Mandatory)][string]$CacheRoot
+        [Parameter(Mandatory)][string]$CacheRoot,
+        [Parameter(Mandatory)][string]$GpuPackRoot
     )
 
     if (-not (Test-Path -LiteralPath $UserDataDir)) {
@@ -401,10 +408,14 @@ function Initialize-SyntheticSentinels {
     if (-not (Test-Path -LiteralPath $CacheRoot)) {
         New-Item -ItemType Directory -Path $CacheRoot -Force | Out-Null
     }
+    if (-not (Test-Path -LiteralPath $GpuPackRoot)) {
+        New-Item -ItemType Directory -Path $GpuPackRoot -Force | Out-Null
+    }
 
     Set-Content -LiteralPath (Join-Path $UserDataDir 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-profile-sentinel' -NoNewline
     Set-Content -LiteralPath (Join-Path $CacheRoot 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-cache-sentinel' -NoNewline
-    Write-Step 'Initialized synthetic sentinels in profile and cache roots.'
+    Set-Content -LiteralPath (Join-Path $GpuPackRoot 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-gpu-pack-sentinel' -NoNewline
+    Write-Step 'Initialized synthetic sentinels in profile, cache, and GPU-pack roots.'
 }
 
 function Invoke-HistoryDatabaseSeed {
@@ -782,6 +793,7 @@ function Invoke-RetainedHistoryCi {
 
     # Harness release versions may advance independently of the immutable candidate.
     $script:CandidateVersion = $Candidate.CandidateVersion
+    $baselines = @(Get-UpgradeBaselines)
     $sourceEvidence = if ($Candidate.Source -eq 'retained') {
         [ordered]@{ source = 'retained'; runId = $Candidate.RunId; artifactId = $Candidate.ArtifactId
             zipSha256 = $Candidate.ZipSha256; zipBytes = $Candidate.ZipBytes }
@@ -790,32 +802,28 @@ function Invoke-RetainedHistoryCi {
     }
     $script:FunctionalHistoryComplete = $false
     $script:FunctionalHistoryEvidence = [ordered]@{
-        schema           = 1
-        harnessCommit    = $ExpectedCommit
-        candidateCommit  = $Candidate.CandidateCommit
-        candidateVersion = $script:CandidateVersion
-        candidateSource  = $sourceEvidence
-        manifestSha256   = $Candidate.ManifestSha256
+        schema                = 1
+        harnessCommit         = $ExpectedCommit
+        candidateCommit       = $Candidate.CandidateCommit
+        candidateVersion      = $script:CandidateVersion
+        candidateSource       = $sourceEvidence
+        manifestSha256        = $Candidate.ManifestSha256
         payloadManifestSha256 = $Candidate.PayloadManifestSha256
-        candidateFileSha256 = $Candidate.Files
-        startTimeUtc     = [DateTimeOffset]::UtcNow.ToString('o')
-        currentPhase     = 'candidate_verification'
-        phases           = [ordered]@{}
-        disclaimers      = [ordered]@{
+        candidateFileSha256   = $Candidate.Files
+        baselines             = @($baselines | ForEach-Object { $_.Tag })
+        startTimeUtc          = [DateTimeOffset]::UtcNow.ToString('o')
+        currentPhase          = 'candidate_verification'
+        phases                = [ordered]@{}
+        disclaimers           = [ordered]@{
             seeded       = $true
             newDictation = $false
             reboot       = $false
             mic          = $false
             editor       = $false
         }
-        overallStatus    = 'started'
+        overallStatus         = 'started'
     }
 
-    $userData = Join-Path $script:ProfileRoot 'Eve'
-    $expectationsPath = Join-Path $script:RunRoot 'expectations.json'
-    [ordered]@{ records = @() } | ConvertTo-Json | Set-Content -LiteralPath $expectationsPath -Encoding utf8
-
-    $baselineInstaller = Join-Path $script:BaselineArtifactDir "Eve.Web.Setup.$script:BaselineVersion.exe"
     $candidateInstaller = Join-Path $script:CandidateArtifactDir "Eve.Web.Setup.$script:CandidateVersion.exe"
 
     try {
@@ -826,63 +834,86 @@ function Invoke-RetainedHistoryCi {
         Set-FunctionalHistoryPhase -PhaseName 'candidate_verification' -Status 'passed'
 
         Set-FunctionalHistoryPhase -PhaseName 'baseline_download' -Status 'started'
-        Download-VerifiedBaseline -Destination $script:BaselineArtifactDir
+        foreach ($baseline in $baselines) {
+            $baselineDir = Join-Path $script:BaselineArtifactDir $baseline.Id
+            New-Item -ItemType Directory -Path $baselineDir -Force | Out-Null
+            Download-VerifiedBaseline -Baseline $baseline -Destination $baselineDir
+        }
         Set-FunctionalHistoryPhase -PhaseName 'baseline_download' -Status 'passed'
 
-        Set-FunctionalHistoryPhase -PhaseName 'qa_profile_setup' -Status 'started'
-        Initialize-PreseededSettings -UserDataDir $userData
-        Initialize-SyntheticSentinels -UserDataDir $userData -CacheRoot $script:CacheRoot
-        Set-FunctionalHistoryPhase -PhaseName 'qa_profile_setup' -Status 'passed'
+        foreach ($baseline in $baselines) {
+            $phasePrefix = "$($baseline.Id)_"
+            $script:BaselineVersion = $baseline.Version
+            $baselineDir = Join-Path $script:BaselineArtifactDir $baseline.Id
+            $baselineInstaller = Join-Path $baselineDir "Eve.Web.Setup.$($baseline.Version).exe"
+            $baselineProfileRoot = Join-Path $script:RunRoot "profile-$($baseline.Id)"
+            $baselineInstallDir = Join-Path $script:RunRoot "install-$($baseline.Id)\Programs\Eve"
+            $userData = Join-Path $baselineProfileRoot 'Eve'
+            $expectationsPath = Join-Path $script:RunRoot "expectations-$($baseline.Id).json"
+            New-Item -ItemType Directory -Path $baselineProfileRoot, (Split-Path -Parent $baselineInstallDir) -Force | Out-Null
+            $script:ProfileRoot = $baselineProfileRoot
+            $script:CurrentInstallDir = $baselineInstallDir
+            [ordered]@{ records = @() } | ConvertTo-Json | Set-Content -LiteralPath $expectationsPath -Encoding utf8
 
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_install' -Status 'started'
-        Invoke-Installer -Installer $baselineInstaller -InstallDir $script:InstallDir
-        Assert-Installed -Version $script:BaselineVersion
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_install' -Status 'passed'
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}qa_profile_setup" -Status 'started'
+            Initialize-PreseededSettings -UserDataDir $userData
+            Initialize-SyntheticSentinels -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}qa_profile_setup" -Status 'passed'
 
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_initialize' -Status 'started'
-        $obsInit = Observe-RetainedHistoryLaunch -Phase 'baseline-initialize' -InstallDir $script:InstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_initialize' -Status 'passed' -Observations $obsInit.observations
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_install" -Status 'started'
+            Invoke-Installer -Installer $baselineInstaller -InstallDir $baselineInstallDir
+            Assert-Installed -Version $baseline.Version
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_install" -Status 'passed'
 
-        Set-FunctionalHistoryPhase -PhaseName 'database_seed' -Status 'started'
-        $dbPath = Join-Path $userData 'history.db'
-        $seedManifest = Invoke-HistoryDatabaseSeed -DbPath $dbPath
-        [ordered]@{ records = $seedManifest.records } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $expectationsPath -Encoding utf8
-        Set-FunctionalHistoryPhase -PhaseName 'database_seed' -Status 'passed' -Observations $seedManifest
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_initialize" -Status 'started'
+            $obsInit = Observe-RetainedHistoryLaunch -Phase 'baseline-initialize' -InstallDir $baselineInstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_initialize" -Status 'passed' -Observations $obsInit.observations
 
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_read' -Status 'started'
-        $obsBaseRead = Observe-RetainedHistoryLaunch -Phase 'baseline-read' -InstallDir $script:InstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_read' -Status 'passed' -Observations $obsBaseRead.observations
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}database_seed" -Status 'started'
+            $dbPath = Join-Path $userData 'history.db'
+            $seedManifest = Invoke-HistoryDatabaseSeed -DbPath $dbPath
+            [ordered]@{ records = $seedManifest.records } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $expectationsPath -Encoding utf8
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}database_seed" -Status 'passed' -Observations $seedManifest
 
-        Set-FunctionalHistoryPhase -PhaseName 'candidate_upgrade' -Status 'started'
-        Assert-RetainedCandidateStaging -RetainedDir $RetainedArtifactDir -CandidateArtifactDir $script:CandidateArtifactDir -Candidate $Candidate
-        Invoke-Installer -Installer $candidateInstaller -InstallDir $script:InstallDir
-        Assert-Installed -Version $script:CandidateVersion
-        Set-FunctionalHistoryPhase -PhaseName 'candidate_upgrade' -Status 'passed'
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_read" -Status 'started'
+            $obsBaseRead = Observe-RetainedHistoryLaunch -Phase 'baseline-read' -InstallDir $baselineInstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_read" -Status 'passed' -Observations $obsBaseRead.observations
 
-        Set-FunctionalHistoryPhase -PhaseName 'candidate_upgrade_read_mutate' -Status 'started'
-        $obsMutate = Observe-RetainedHistoryLaunch -Phase 'candidate-upgrade-read-mutate' -InstallDir $script:InstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
-        Set-FunctionalHistoryPhase -PhaseName 'candidate_upgrade_read_mutate' -Status 'passed' -Observations $obsMutate.observations
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_upgrade" -Status 'started'
+            Assert-RetainedCandidateStaging -RetainedDir $RetainedArtifactDir -CandidateArtifactDir $script:CandidateArtifactDir -Candidate $Candidate
+            Invoke-Installer -Installer $candidateInstaller -InstallDir $baselineInstallDir
+            Assert-Installed -Version $script:CandidateVersion -VerifyCandidatePayload
+            Assert-SyntheticSentinelSet -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_upgrade" -Status 'passed'
 
-        Set-FunctionalHistoryPhase -PhaseName 'candidate_relaunch_verify' -Status 'started'
-        $obsRelaunch = Observe-RetainedHistoryLaunch -Phase 'candidate-relaunch-verify' -InstallDir $script:InstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
-        Set-FunctionalHistoryPhase -PhaseName 'candidate_relaunch_verify' -Status 'passed' -Observations $obsRelaunch.observations
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_upgrade_read_mutate" -Status 'started'
+            $obsMutate = Observe-RetainedHistoryLaunch -Phase 'candidate-upgrade-read-mutate' -InstallDir $baselineInstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_upgrade_read_mutate" -Status 'passed' -Observations $obsMutate.observations
 
-        Set-FunctionalHistoryPhase -PhaseName 'candidate_uninstall' -Status 'started'
-        Uninstall-Current -Version $script:CandidateVersion
-        Set-FunctionalHistoryPhase -PhaseName 'candidate_uninstall' -Status 'passed'
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_relaunch_verify" -Status 'started'
+            $obsRelaunch = Observe-RetainedHistoryLaunch -Phase 'candidate-relaunch-verify' -InstallDir $baselineInstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
+            Assert-SyntheticSentinelSet -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_relaunch_verify" -Status 'passed' -Observations $obsRelaunch.observations
 
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_rollback_install' -Status 'started'
-        Invoke-Installer -Installer $baselineInstaller -InstallDir $script:InstallDir
-        Assert-Installed -Version $script:BaselineVersion
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_rollback_install' -Status 'passed'
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_uninstall" -Status 'started'
+            Uninstall-Current -Version $script:CandidateVersion
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}candidate_uninstall" -Status 'passed'
 
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_rollback_read' -Status 'started'
-        $obsRollback = Observe-RetainedHistoryLaunch -Phase 'baseline-rollback-read' -InstallDir $script:InstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_rollback_read' -Status 'passed' -Observations $obsRollback.observations
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_rollback_install" -Status 'started'
+            Invoke-Installer -Installer $baselineInstaller -InstallDir $baselineInstallDir
+            Assert-Installed -Version $baseline.Version
+            Assert-SyntheticSentinelSet -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_rollback_install" -Status 'passed'
 
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_uninstall' -Status 'started'
-        Uninstall-Current -Version $script:BaselineVersion
-        Set-FunctionalHistoryPhase -PhaseName 'baseline_uninstall' -Status 'passed'
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_rollback_read" -Status 'started'
+            $obsRollback = Observe-RetainedHistoryLaunch -Phase 'baseline-rollback-read' -InstallDir $baselineInstallDir -UserDataDir $userData -ExpectationsPath $expectationsPath
+            Assert-SyntheticSentinelSet -UserDataDir $userData -CacheRoot $script:CacheRoot -GpuPackRoot $script:GpuPackRoot
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_rollback_read" -Status 'passed' -Observations $obsRollback.observations
+
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_uninstall" -Status 'started'
+            Uninstall-Current -Version $baseline.Version
+            Set-FunctionalHistoryPhase -PhaseName "${phasePrefix}baseline_uninstall" -Status 'passed'
+        }
 
         Set-FunctionalHistoryPhase -PhaseName 'candidate_final_binding' -Status 'started'
         Assert-RetainedCandidateStaging -RetainedDir $RetainedArtifactDir -CandidateArtifactDir $script:CandidateArtifactDir -Candidate $Candidate

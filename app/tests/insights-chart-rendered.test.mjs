@@ -9,7 +9,7 @@ import {
 const electronAllowed = isElectronLaunchAllowed();
 const result = electronAllowed
   ? await runRenderedElectronFixture({
-      fixturePath: '/app/fixtures/insights-chart-fixture.html',
+      fixturePath: '/tests/fixtures/ui/insights-chart-fixture.html',
       runnerPath: resolve(appRoot, 'tests/fixtures/insights-chart-electron.cjs'),
       timeoutMs: 45_000,
       userDataPrefix: 'eve-insights-chart-',

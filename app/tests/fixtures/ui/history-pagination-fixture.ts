@@ -1,6 +1,6 @@
-import '../app.css';
+import '../../../src/renderer/app/app.css';
 import { mount, unmount } from 'svelte';
-import HistoryView from '../views/HistoryView.svelte';
+import HistoryView from '../../../src/renderer/app/views/HistoryView.svelte';
 import { DEFAULT_SETTINGS, type HistoryFilters } from '$shared/types';
 
 const entries = Array.from({ length: 65 }, (_, index) => ({

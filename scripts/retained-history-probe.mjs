@@ -152,11 +152,17 @@ export async function observeHistory(session, phase, expected, expectedVersion) 
     assert.equal((await session.evaluate('window.murmurMain.getSettings()')).appearance, 'light');
     await session.evaluate("window.murmurMain.deleteHistoryEntry('fixture-hist-002-delete')");
     assertHistoryResponse(await session.evaluate('window.murmurMain.getHistoryEntries(0,50)'), remaining);
+  } else if (phase === 'baseline-read' && expectedVersion !== '0.8.2-alpha.5') {
+    assert.equal(settings.appearance, 'dark', 'Seeded appearance was not read by baseline');
   } else if (phase === 'candidate-relaunch-verify') {
     assert.equal(settings.appearance, 'light', 'Saved appearance did not persist');
   } else if (phase === 'baseline-rollback-read') {
-    // The pinned alpha.5 baseline predates the appearance setting and never reports it.
-    assert.equal(settings.appearance, undefined, 'Baseline unexpectedly reports appearance');
+    if (expectedVersion === '0.8.2-alpha.5') {
+      // The pinned alpha.5 baseline predates the appearance setting and never reports it.
+      assert.equal(settings.appearance, undefined, 'Baseline unexpectedly reports appearance');
+    } else {
+      assert.equal(settings.appearance, 'light', 'Saved appearance did not survive rollback');
+    }
   }
   return { version: expectedVersion, records: actual, renderedCount: rendered.texts.length, settingsMounted: false, backendRunning: false,
     searchControlVerified: phase === 'candidate-upgrade-read-mutate' };
