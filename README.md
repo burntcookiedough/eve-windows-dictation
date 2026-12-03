@@ -1,28 +1,24 @@
 <p align="center">
-  <img src="app/resources/icon.png" width="72" alt="Eve cactus icon">
+  <img src="app/resources/icon.png" width="88" alt="Eve cactus icon">
 </p>
 
 <h1 align="center">Eve</h1>
 
 <p align="center">
-  <strong>Quiet, local dictation for Windows.</strong><br>
-  Hold a hotkey, speak, and your words land wherever you were typing.<br>
-  Speech recognition runs on your machine.
+  <strong>Talk. It types. Nobody else listens.</strong><br>
+  Free, local dictation for Windows. Your voice never leaves your PC.
 </p>
 
 <p align="center">
   <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4"><img src="https://img.shields.io/badge/v0.9.0-beta.4-orange?style=flat-square&amp;label=v0.9.0%20pre-release" alt="v0.9.0-beta.4 pre-release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-111111?style=flat-square" alt="Windows x64">
-  <img src="https://img.shields.io/badge/engine-Faster--Whisper-111111?style=flat-square" alt="Faster-Whisper">
+  <img src="https://img.shields.io/badge/audio-stays%20on%20your%20PC-111111?style=flat-square" alt="Audio stays on your PC">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4"><strong>Download</strong></a> ·
+  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4"><strong>Download for Windows</strong></a> ·
   <a href="https://burntcookiedough.github.io/eve-windows-dictation/">Website</a> ·
-  <a href="#a-quick-tour">Tour</a> ·
-  <a href="#privacy">Privacy</a> ·
-  <a href="#build-from-source">Build</a> ·
   <a href="docs/README.md">Docs</a>
 </p>
 
@@ -32,27 +28,33 @@
   <img src="site/assets/screens/eve-hero.png" alt="Three Eve windows in dark theme with demo data: Insights, Home, and History" width="100%">
 </p>
 
-<br>
+## How it works
 
-> [!NOTE]
-> The current published pre-release is **v0.9.0-beta.4**. Read its
-> [release notes](docs/releases/eve-v0.9.0-beta.4-release-notes.md) before installing.
-> The previous pre-release was [v0.9.0-beta.3](docs/releases/eve-v0.9.0-beta.3-release-notes.md).
-
-## Why Eve
-
-Most dictation tools send your voice to a server. Eve runs
-[Faster-Whisper](https://github.com/SYSTRAN/faster-whisper) in a small speech service
-bundled with the app, so audio never leaves your computer. There is no account and no
-telemetry. Your transcripts stay on your machine.
-
-It stays out of the way. A small dot appears at the bottom of the screen and grows into a timer
-pill while you talk. Once your words land, it shows **Paste sent** for a moment and fades.
+| 1. Hold | 2. Talk | 3. Let go |
+| :---: | :---: | :---: |
+| <kbd>Ctrl</kbd> + <kbd>Win</kbd> | Say it like you'd type it | Your words land where your cursor was |
 
 <p align="center">
   <img src="site/assets/screens/eve-overlay.png" alt="Eve's compact dictation pill showing a check mark and the words Paste sent" width="160"><br>
-  <sub>The pill after a dictation is pasted.</sub>
+  <sub>A tiny pill at the bottom of your screen. It shows up, does its job, and leaves.</sub>
 </p>
+
+## What leaves your PC
+
+Most dictation apps upload your voice and call it a feature. Eve runs
+[Faster-Whisper](https://github.com/SYSTRAN/faster-whisper) on your own machine instead.
+Here is the whole list:
+
+| | Leaves your PC? |
+| --- | --- |
+| Your voice | **Never** |
+| Your transcripts | **Never** |
+| Your clipboard | **Never** |
+| An account or telemetry | There isn't one |
+| An update check | Once a day, anonymous, and you can turn it off |
+| Speech model downloads | Once per model, from Hugging Face |
+
+The fine print is in [PRIVACY.md](PRIVACY.md).
 
 ## A quick tour
 
@@ -60,99 +62,58 @@ pill while you talk. Once your words land, it shows **Paste sent** for a moment 
   <tr>
     <td width="50%" valign="top">
       <img src="site/assets/screens/eve-home.png" alt="Eve Home window in dark theme with demo data: 53 words today, time spoken, pace, a one-day streak, five weeks of activity, and the last dictation">
-      <p><strong>Home</strong><br>Today's words, speaking pace, your streak, and the last thing you said, all in one place.</p>
+      <p><strong>Home.</strong> Today's words, your pace, and your streak.</p>
     </td>
     <td width="50%" valign="top">
       <img src="site/assets/screens/eve-insights.png" alt="Eve Insights window in dark theme with demo data: words dictated over 30 days, time spoken, dictations, pace, average length, confidence, active days, and a year of activity">
-      <p><strong>Insights</strong><br>Words over time, time saved compared with typing, and a year of activity. Calculated locally from your History.</p>
+      <p><strong>Insights.</strong> How much typing your mouth saved you this year.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="site/assets/screens/eve-history.png" alt="Eve History window in dark theme with demo data: five dictations from today, search, all, quick, and long filters, and keep forever, export, and select actions">
-      <p><strong>History</strong><br>Your saved dictations, searchable and filterable by quick or long, date, length, and confidence. Copy, delete, or export to JSON or CSV.</p>
+      <p><strong>History.</strong> Everything you said, searchable. Export to JSON or CSV.</p>
     </td>
     <td width="50%" valign="top">
       <img src="site/assets/screens/eve-settings.png" alt="Eve Settings window in dark theme: hold or toggle shortcuts, microphone, text options with final period on, delivery set to paste and keep my clipboard, four Vocabulary terms, the Small speech model, and optional GPU support">
-      <p><strong>Settings</strong><br>Hotkeys, microphone, text options, delivery, Vocabulary, and speech model.</p>
+      <p><strong>Settings.</strong> Hotkeys, mic, model, and how text is delivered.</p>
     </td>
   </tr>
 </table>
 
-## What it does
+## The good stuff
 
-- **Two ways to talk.** Use <kbd>Ctrl</kbd>+<kbd>Win</kbd> for quick notes: hold to talk, or switch
-  to toggle (which stops after 15 seconds without speech by default). For Long dictation, press
-  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Win</kbd> to start and again to stop. Long also stops
-  after 10 minutes of silence.
-- **Long dictation that stays light.** Long recordings are spooled to a temporary file
-  and transcribed in chunks, so memory use stays flat. The audio is deleted when the session ends.
-- **Text goes where you need it.** By default, Eve pastes into the window you started in. It then
-  restores your previous clipboard when it can do so safely. In Delivery, you can instead leave the
-  text on the clipboard, only copy it, or only save it to History.
-- **Raw text.** Eve does not rewrite the words from the speech model. It adds a final period by
-  default, and you can turn that off. Two options are off by default: a trailing space, and spoken
-  line breaks, which turn "new line" and "new paragraph" into breaks.
-- **Vocabulary.** Add names, acronyms, and product terms, then turn Vocabulary on. Eve gives them to
-  the speech model as hints. Hints do not guarantee spelling, and long lists can reduce recognition quality.
-- **First-run model.** A new install starts with `small` (about 0.5 GB) and runs on the CPU. If you
-  upgrade, Eve keeps your model.
-- **Pick your model.** `large-v3-turbo` (about 1.5 GB) is the recommended multilingual choice, and
-  `large-v3` (about 2.9 GB) is for maximum accuracy. `medium`, `small`, and `tiny` are also listed.
-  The current model keeps working while a new one downloads.
-- **Optional NVIDIA GPU.** An NVIDIA CUDA pack can speed up transcription. It is a separate download
-  from Settings (about 495 MB, about 771 MB installed), verified by hash. After installing it, restart
-  the speech server. To use `large-v3-turbo`, select it. In the project's CPU tests, that model was
-  slow for short dictation.
-- **GPU limits.** Only NVIDIA GPUs are accelerated. With AMD or Intel graphics, Eve uses the CPU.
-  The pack needs a supported driver (Eve flags versions older than 525.0) and enough GPU memory. It has not been
-  shown to work on every NVIDIA machine.
+- **Quick notes.** Hold <kbd>Ctrl</kbd>+<kbd>Win</kbd>, or switch it to tap-to-toggle.
+- **Long dictation.** <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Win</kbd> to start and stop. Ramble away. It stops itself after 10 minutes of silence.
+- **Your clipboard is safe.** Eve pastes, then puts back what you had copied whenever it safely can.
+- **Your words, unedited.** No AI rewriting. Eve adds a final period, and you can turn that off too.
+- **Vocabulary.** Teach it your names, acronyms, and jargon.
+- **Pick your brain.** Start on `small` (0.5 GB). Move up to `large-v3-turbo` for the best balance.
+- **Got an NVIDIA GPU?** Add the optional GPU pack from Settings for faster results.
 
 ## Install
 
-1. Download [`Eve.Web.Setup.0.9.0-beta.4.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe) from the
-   [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4).
-2. Run it. The beta is **unsigned**, so Windows SmartScreen may say it protected your PC. Click
-   **More info**, then **Run anyway**.
-3. Wait while setup downloads the app. It is a small `nsis-web` installer that fetches about
-   200 MB, which takes a few minutes on a typical connection, so you need to be online.
-4. Open Eve. On first launch it downloads the speech model from Hugging Face. When it is ready,
-   hold <kbd>Ctrl</kbd>+<kbd>Win</kbd> and speak.
+1. Download [`Eve.Web.Setup.0.9.0-beta.4.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe).
+2. Run it. If SmartScreen says it protected your PC, click **More info**, then **Run anyway**.
+3. Grab a coffee. The small `nsis-web` installer downloads about 200 MB of app.
+4. Open Eve, wait for the speech model to download, then hold <kbd>Ctrl</kbd>+<kbd>Win</kbd> and talk.
 
-Checksums (`SHA256SUMS.txt`) are published with each release.
+Upgrading? Run the new installer. Your settings, History, and GPU pack stay put.
+Leaving? Uninstall keeps your data in case you come back. [Here's how to wipe it](PRIVACY.md#uninstall-and-manual-data-removal).
 
-### Speech model downloads
+## Honest beta notes
 
-Built-in models download anonymously over HTTPS from public Hugging Face repositories (`Systran/faster-whisper-small`, `tiny`, `medium`, `large-v3`, and `mobiuslabsgmbh/faster-whisper-large-v3-turbo`) into the shared Hugging Face cache (`%USERPROFILE%\.cache\huggingface\hub`, or `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, or `%HF_HOME%\hub` when set). Eve fetches only model weight, config, tokenizer, and vocabulary files, checks free disk space before downloading, and checks that required files exist with no zero-byte or temporary/incomplete files. Eve does not pin Hugging Face revisions or check speech models against a hardcoded SHA-256 allowlist (unlike the optional GPU pack, which is pinned by exact size and SHA-256 hash).
+- The installer isn't code-signed yet, hence the SmartScreen dance. Every release ships `SHA256SUMS.txt`.
+- Windows x64 only.
+- GPU speedups are NVIDIA only. AMD and Intel machines run on the CPU.
+- On CPU, `large-v3-turbo` is slow for short notes. Stick with `small` there.
 
-## Uninstall
+What's new in this build: [v0.9.0-beta.4 release notes](docs/releases/eve-v0.9.0-beta.4-release-notes.md).
 
-Uninstalling Eve from Windows **Installed apps** removes the app files (normally `%LOCALAPPDATA%\Programs\Eve`), Start Menu shortcut, and uninstall entry. It keeps your data and downloads so upgrades and reinstalls do not wipe them:
+## Build it yourself
 
-- **Eve-owned data:** `%APPDATA%\Eve` (settings, History, Insights, and Electron session/cache files) and `%LOCALAPPDATA%\Eve\gpu-packs` (optional GPU pack). Eve does not write log files to disk.
-- **Shared Hugging Face cache (not Eve-only):** `%USERPROFILE%\.cache\huggingface\hub` (or your `HF_HUB_CACHE` / `HUGGINGFACE_HUB_CACHE` / `%HF_HOME%\hub` override), which other Hugging Face tools may share.
-- **Optional login item:** if you enabled **Open at login** under **Settings → App**, turn it off before uninstalling (or remove Eve in Windows Startup Apps).
-
-To remove Eve and its data manually: quit Eve, uninstall it, delete `%APPDATA%\Eve` and `%LOCALAPPDATA%\Eve\gpu-packs`, and—if no other tool on your PC uses those models—delete only the `models--Systran--faster-whisper-*` and `models--mobiuslabsgmbh--faster-whisper-large-v3-turbo` folders inside the Hugging Face cache instead of deleting the whole cache. Any separate legacy Murmur profile (`%APPDATA%\murmur`) is untouched.
-
-## Privacy
-
-- Speech recognition runs in a local service on your machine. Audio and transcripts are never uploaded.
-- History and Insights live in a local SQLite database. History is kept forever unless you choose
-  to delete entries older than 90, 30, or 7 days. Long-dictation audio is temporary and is never
-  written to History or logs.
-- The network is used only to check for new Eve releases on launch, at most once a day, via an
-  anonymous GitHub Releases request (notify-only, toggleable in Settings), to download the
-  installer payload, model weights (on first launch, and again when you pick a model that is not
-  cached yet), and the optional GPU pack if you install it.
-- Copied diagnostics exclude logs, file paths, History, and transcript text.
-
-Full details are in [PRIVACY.md](PRIVACY.md).
-
-## Build from source
-
-Eve is an Electron + Svelte app (`app/`) with a Python FastAPI/WebSocket speech service (`server/`).
-You need Bun, uv, Python 3.11, and PowerShell 7. Run everything from Windows PowerShell, not WSL.
+Electron + Svelte app in `app/`, Python speech service in `server/`. You need Bun, uv,
+Python 3.11, and PowerShell 7. Use Windows PowerShell, not WSL.
 
 ```powershell
 Set-Location app
@@ -164,21 +125,15 @@ uv sync --extra whisper --group dev --frozen
 uv run pytest
 ```
 
-See [Building Eve on Windows](docs/development/building.md) for running the dev server,
-packaging, and release checks, and the [protocol](docs/protocol.md) for how the app talks to the speech service.
-
-## Contributing
-
-Issues and pull requests are welcome. Start with [CONTRIBUTING.md](.github/CONTRIBUTING.md),
-and please never include real dictated text, audio, or personal paths in reports, fixtures, or screenshots.
-For help, see [SUPPORT.md](.github/SUPPORT.md). For security issues, see [SECURITY.md](.github/SECURITY.md).
+More in [Building Eve on Windows](docs/development/building.md) and the [protocol](docs/protocol.md).
+Want to help? Start with [CONTRIBUTING.md](.github/CONTRIBUTING.md), and never put real dictations,
+audio, or personal paths in issues or screenshots.
 
 ## Credits
 
-Eve is derived from [Murmur](NOTICE.md), the MIT-licensed project created by Raik Rohde.
-Speech recognition is powered by Faster-Whisper and CTranslate2.
-Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Eve grew out of [Murmur](NOTICE.md), the MIT-licensed project by Raik Rohde. Speech recognition
+comes from Faster-Whisper and CTranslate2. Third-party licenses are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Help: [SUPPORT.md](.github/SUPPORT.md).
+Security: [SECURITY.md](.github/SECURITY.md). Released under the [MIT License](LICENSE).
 
-Released under the [MIT License](LICENSE).
-
-<p align="center"><sub>The screenshots use demo data, not real dictations.</sub></p>
+<p align="center"><sub>Screenshots use demo data, not real dictations.</sub></p>
