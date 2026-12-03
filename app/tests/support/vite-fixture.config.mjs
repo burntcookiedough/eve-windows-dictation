@@ -5,10 +5,12 @@ import baseConfig from '../../vite.config.ts';
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
-export default mergeConfig(
-  baseConfig,
-  defineConfig({
-    root: appRoot,
-    publicDir: resolve(appRoot, 'src/renderer/public'),
-  }),
+export default defineConfig((env) =>
+  mergeConfig(
+    typeof baseConfig === 'function' ? baseConfig(env) : baseConfig,
+    {
+      root: appRoot,
+      publicDir: resolve(appRoot, 'src/renderer/public'),
+    },
+  ),
 );
