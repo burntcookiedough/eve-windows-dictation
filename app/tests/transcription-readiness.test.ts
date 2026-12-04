@@ -17,6 +17,7 @@ import {
 } from '../src/main/services/transcription';
 import {
   formatReadinessMessage,
+  getModelProgressPhase,
   getReadinessMessage,
   selectReadinessFailure,
 } from '../src/shared/readiness-messages';
@@ -111,16 +112,16 @@ describe('Recording start silence timeout', () => {
       'Downloading model (42%). Keep Eve open until the download finishes.',
     ],
     [
-      'preparing speech model',
+      'loading after the download completes',
       {
         wsUrl: 'ws://127.0.0.1:1234',
         status: 'running',
         managed: true,
         engineStatus: { current: 'whisper', status: 'loading' },
-        modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'ready', phase: 'loading' },
+        modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'downloading', phase: 'loading', progress_percent: 100 },
       },
-      'engine_not_ready',
-      'Preparing speech model. Keep Eve open and try again in a moment.',
+      'loading',
+      'Preparing large-v3-turbo. Keep Eve open and try again in a moment.',
     ],
     [
       'disk space failure',
@@ -172,7 +173,7 @@ describe('Recording start silence timeout', () => {
       transcriptionService: null, captureSession: null, latestTranscription: null,
       LOCAL_SERVER_URL: 'ws://127.0.0.1:1234',
       autoPasteEnabled: false, deliveryMode: 'copy_only',
-      getReadinessMessage, formatReadinessMessage, selectReadinessFailure,
+      getModelProgressPhase, getReadinessMessage, formatReadinessMessage, selectReadinessFailure,
       showTransientOverlayError: (code: string, message: string) => warnings.push({ code, message }),
       beginOverlaySession: () => { overlaySessionStarted = true; return 1; },
       isPerfTraceEnabled: () => false,

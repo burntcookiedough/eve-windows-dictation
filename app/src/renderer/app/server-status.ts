@@ -3,6 +3,7 @@ import { GPU_FALLBACK_WARNING_PREFIX } from '$shared/constants';
 import { shouldShowModelProgress } from '$shared/model-progress';
 import {
   formatReadinessMessage,
+  getModelProgressPhase,
   getReadinessMessage,
   selectReadinessFailure,
 } from '$shared/readiness-messages';
@@ -43,9 +44,9 @@ export function getServerStatusPhase(state: ServerStatePayload | null): ServerSt
   if (state.status === 'starting' || state.status === 'stopping') return 'connecting';
 
   const model = state.modelDownload;
-  if (model?.phase === 'checking') return 'checking';
-  if (model?.phase === 'downloading' || model?.status === 'downloading') return 'downloading';
-  if (model?.phase === 'loading' || state.engineStatus?.status === 'loading') return 'loading';
+  const modelPhase = getModelProgressPhase(model);
+  if (modelPhase) return modelPhase;
+  if (state.engineStatus?.status === 'loading') return 'loading';
   if (model?.status === 'missing') return 'missing';
   if (model?.status === 'partial') return 'partial';
   if (state.status === 'running' && state.engineStatus?.status === 'ready') {
