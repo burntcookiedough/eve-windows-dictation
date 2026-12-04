@@ -50,6 +50,10 @@ class CudaLoadError(RuntimeError):
         self.code = code
 
 
+class ModelLoadError(RuntimeError):
+    """Raised when a downloaded model fails to initialize."""
+
+
 _AUTH_ERROR_MARKERS = (
     "oauth token signature",
     "invalid token",

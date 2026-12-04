@@ -574,10 +574,12 @@ A session ends when any of the following occur:
 | `current` | string | Active engine ID (`"whisper"`) |
 | `status` | string | `"loading"`, `"ready"`, or `"error"` |
 | `message` | string | Optional bounded human-readable status or error message |
-| `error_code` | string | Present when `status` is `"error"`: `"cuda_dll_missing"`, `"cuda_unavailable"`, `"authentication_failed"`, `"repository_unavailable"`, `"offline_cache_miss"`, `"provider_unreachable"`, or `"preparation_failed"` |
+| `error_code` | string | Present when `status` is `"error"`: `"cuda_dll_missing"`, `"cuda_unavailable"`, `"authentication_failed"`, `"repository_unavailable"`, `"offline_cache_miss"`, `"provider_unreachable"`, `"model_load_failed"`, or `"preparation_failed"` |
 | `pending` | object | Optional candidate preparation state; includes `error_code` when `pending.status` is `"error"` |
 
 `cuda_dll_missing` is emitted only when a missing/unloadable CUDA runtime DLL (`cublas`, `cudart`, `cufft`, `cudnn`) is detected; other CUDA initialization failures use the generic `"cuda_unavailable"` code.
+
+`model_load_failed` reports a non-CUDA initialization failure after a successful model download. In `/health`, `model_download` reports `phase: "error"` and `cached: true` for this failure.
 
 When the desktop app launches a managed server with the optional GPU runtime, `ServerManager` watches for typed CUDA load errors (`"cuda_dll_missing"` or `"cuda_unavailable"`) and for a startup timeout (`"cuda_load_timeout"`). A single 180-second monotonic deadline covers PID publication, first health response, and initial model loading. This keeps the existing per-stage cold-start allowance as one shared budget. Packaged Python imports can exceed 30 seconds, and reading 1.6 GB of weights takes about 16 seconds at 100 MB/s before CUDA setup.
 

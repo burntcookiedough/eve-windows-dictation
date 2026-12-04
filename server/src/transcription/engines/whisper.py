@@ -27,7 +27,13 @@ from transcription.model_download import (
     update_model_download_state,
 )
 from transcription.types import TranscribeOptions, TranscribeResult, TranscribeSegment, TranscribeWord, resolve_option
-from transcription.errors import CudaLoadError, IncompleteTranscriptionError, VramExhaustedError, iter_exception_chain
+from transcription.errors import (
+    CudaLoadError,
+    IncompleteTranscriptionError,
+    ModelLoadError,
+    VramExhaustedError,
+    iter_exception_chain,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +272,8 @@ class WhisperEngine:
             model, device, compute_type,
         )
 
+        downloaded = False
+
         def load_model(source: str, *, local_files_only: bool = False) -> WhisperModel:
             try:
                 return WhisperModel(
@@ -280,7 +288,7 @@ class WhisperEngine:
                     model=model,
                     size_gb=model_size_gb,
                     status="error",
-                    cached=preflight_cached,
+                    cached=True if downloaded else preflight_cached,
                     detail="model loading failed: CUDA runtime unavailable",
                     repo_id=repo_id,
                     phase="error",
@@ -292,12 +300,13 @@ class WhisperEngine:
             if repo_id and preflight_cached is False:
                 with track_huggingface_download_progress():
                     model_source = _download_repo(repo_id)
+                    downloaded = True
                 mark_model_loading()
             self._model = load_model(model_source)
         except CudaLoadError:
             raise
         except Exception as exc:
-            if _is_network_error(exc):
+            if not downloaded and _is_network_error(exc):
                 logger.warning(
                     "Network/TLS error loading model, retrying with local cache: %s", exc,
                 )
@@ -322,15 +331,17 @@ class WhisperEngine:
                     model=model,
                     size_gb=model_size_gb,
                     status="error",
-                    cached=preflight_cached,
+                    cached=True if downloaded else preflight_cached,
                     detail=(
                         "download failed"
-                        if preflight_cached is False
+                        if preflight_cached is False and not downloaded
                         else "model loading failed"
                     ),
                     repo_id=repo_id,
                     phase="error",
                 )
+                if downloaded:
+                    raise ModelLoadError("The downloaded speech model could not be loaded.") from exc
                 raise
         self._load_time_s = time.perf_counter() - load_start
         self._model_name = model

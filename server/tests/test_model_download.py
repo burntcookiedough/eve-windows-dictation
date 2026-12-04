@@ -22,6 +22,8 @@ import pytest
 from session.context import SessionContext
 from transcription.contracts import ModelId, ModelInfo, Preparing, Ready
 from transcription import model_download
+from transcription.engines import whisper
+from transcription.factory import create_model_runtime
 import websocket.handler as websocket_handler_module
 from websocket.handler import websocket_handler
 
@@ -223,6 +225,43 @@ def test_health_includes_model_download(monkeypatch) -> None:
 
     assert payload["model_download"]["status"] == "downloading"
     assert payload["model_download"]["model"] == "large-v3-turbo"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("load_error", ["invalid model weights", "native initialization timed out"])
+async def test_health_reports_load_failure_after_successful_download(
+    tmp_path, monkeypatch, load_error: str,
+) -> None:
+    settings = Settings(whisper_model="small", whisper_device="cpu", whisper_compute_type="int8")
+    snapshot = tmp_path / "models--Systran--faster-whisper-small" / "snapshots" / "abc123"
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr(model_download.shutil, "disk_usage", lambda _path: SimpleNamespace(free=10 * 1024**3))
+
+    def download_snapshot(_repo_id: str, **_kwargs) -> str:
+        _write_required_snapshot(snapshot)
+        return str(snapshot)
+
+    def fail_model_load(_source: str, **_kwargs) -> None:
+        raise RuntimeError(load_error)
+
+    monkeypatch.setattr(whisper, "snapshot_download", download_snapshot)
+    monkeypatch.setattr(whisper, "WhisperModel", fail_model_load)
+    runtime = create_model_runtime(settings)
+    monkeypatch.setattr(app_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(app_module, "get_model_runtime", lambda: runtime)
+    monkeypatch.setattr(app_module, "get_session_manager", lambda: _DummySessionManager())
+    monkeypatch.setattr(app_module, "collect_diagnostics", lambda _settings: {"warnings": []})
+
+    with pytest.raises(RuntimeError):
+        await runtime.start()
+
+    health = await _get_route_endpoint(app_module.create_app(), "/health", "GET")()
+    assert health["model_download"]["detail"] == "model loading failed"
+    assert health["model_download"]["cached"] is True
+    assert health["model_download"]["phase"] == "error"
+    assert health["engine"]["status"] == "error"
+    assert health["engine"]["error_code"] == "model_load_failed"
+    assert health["engine"]["pending"]["error_code"] == "model_load_failed"
 
 
 def test_health_liveness_is_separate_from_engine_readiness(monkeypatch) -> None:
