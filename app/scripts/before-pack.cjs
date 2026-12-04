@@ -9,8 +9,11 @@ const WEB_PACKAGE_TEMPLATE_SHA256 = "2c0c0ab1ce525caf6ef908502d3ec007430986c3022
 async function wrapWebPackageDownloads() {
   const template = join(dirname(require.resolve("app-builder-lib/package.json")), "templates/nsis/include/webPackage.nsh");
   const source = await readFile(template, "utf8");
-  const marker = "; Eve download UI wrapper (before-pack.cjs)\n";
+  const marker = "; Eve download UI wrapper v2 (before-pack.cjs)\n";
   if (source.startsWith(marker)) return;
+  if (source.startsWith("; Eve download UI wrapper")) {
+    throw new Error("Reinstall app dependencies to restore the original electron-builder webPackage.nsh before applying the new Eve download UI wrapper.");
+  }
 
   // Pin the exact electron-builder 26.15.3 template. Any upstream change, even to retry options, must be reviewed.
   const sha256 = createHash("sha256").update(source, "utf8").digest("hex");
@@ -19,13 +22,21 @@ async function wrapWebPackageDownloads() {
   }
   const calls = /^([ \t]*)(inetc::get[ \t]+[^\r\n]+)\r?$/gm;
 
+  // Embedded /TRANSLATE takes eight strings. Progress gets kB then percent; remaining gets time, unit and plural suffix.
+  // https://github.com/DigitalMediaServer/NSIS-INetC-plugin/blob/v1.0.5.7/Docs/Inetc/Readme.htm
+  const uiOptions = [
+    '/BGCOLOR "${EVE_BG_RGB}" /TEXTCOLOR "${EVE_INK_RGB}"',
+    '/TRANSLATE "Downloading Eve" "Connecting to download Eve…" second minute hour s',
+    '"Downloading Eve · %d kB (%d%%)" " · about %d %s%s left"',
+  ].join(" ");
+
   // Keep the pinned template's options and result handling. Only decorate the interactive calls.
   const wrapped = source.replace(calls, (_, indent, call) => [
     "${If} ${Silent}",
     `  ${call}`,
     "${Else}",
     "  Call eveBeginDownload",
-    `  ${call.replace(/^inetc::get[ \t]+/, 'inetc::get /BGCOLOR "${EVE_BG_RGB}" /TEXTCOLOR "${EVE_INK_RGB}" ')}`,
+    `  ${call.replace(/^inetc::get[ \t]+/, `inetc::get ${uiOptions} `)}`,
     "  Call eveEndDownload",
     "${EndIf}",
   ].map(line => indent + line).join("\n"));
