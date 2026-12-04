@@ -1,4 +1,5 @@
 import type { ServerStatePayload } from '../../shared/types';
+import { formatReadinessMessage, getReadinessMessage } from '../../shared/readiness-messages';
 
 type SettingsRecoveryState = Pick<ServerStatePayload, 'status' | 'managed' | 'port' | 'wsUrl' | 'version' | 'engineStatus' | 'modelDownload'>;
 
@@ -13,9 +14,6 @@ export interface EnginePreparationLifecycle {
 export interface ManagedServerPreparationRecovery extends EnginePreparationLifecycle {
   message: string;
 }
-
-const MANAGED_SERVER_PREPARATION_INTERRUPTED =
-  'The managed speech server stopped while model settings were being prepared. Restart it, then select and apply the model again.';
 
 /**
  * Identify a meaningful server transition without using uptime or byte-level
@@ -80,6 +78,6 @@ export function recoverInterruptedManagedPreparation(
     active: false,
     observed: false,
     applying: false,
-    message: MANAGED_SERVER_PREPARATION_INTERRUPTED,
+    message: formatReadinessMessage(getReadinessMessage('preparation_interrupted')),
   };
 }

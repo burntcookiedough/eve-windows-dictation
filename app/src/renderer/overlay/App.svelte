@@ -7,6 +7,7 @@
   import { AUDIO_CONFIG } from '../../shared/constants';
   import { AUDIO_HEADER_SIZE } from '../../shared/protocol';
   import { countWords } from '../../shared/insights';
+  import { formatReadinessMessage, getReadinessMessage } from '../../shared/readiness-messages';
   import type {
     RecordingDelivery,
     RecordingState,
@@ -146,14 +147,7 @@
     } catch (error) {
       console.error('Failed to start audio capture:', error);
       const code = error instanceof DOMException ? error.name : 'AudioCaptureError';
-      const message =
-        code === 'NotAllowedError'
-          ? 'Microphone access was denied. Allow microphone access in Windows settings and try again.'
-          : code === 'NotFoundError' || code === 'OverconstrainedError'
-            ? 'The selected microphone is unavailable. Reconnect it or choose another input device.'
-            : error instanceof Error
-              ? `Could not start the microphone: ${error.message}`
-              : 'Could not start the microphone. Check the selected input device and try again.';
+      const message = formatReadinessMessage(getReadinessMessage(`audio_capture_${code}`));
 
       if (captureSessionId === sessionId) {
         window.murmur.reportAudioCaptureError({ code, message, deviceId, sessionId });

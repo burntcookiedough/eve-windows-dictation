@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { getReadinessMessage } from '$shared/readiness-messages';
   import type { ServerStatusPhase } from '../server-status';
   import { startLaunchIntroSequence } from '../launch-intro';
   import Cactus from './Cactus.svelte';
@@ -23,21 +24,11 @@
   const letters = ['E', 'V', 'E'];
 
   let statusText = $derived.by(() => {
-    switch (phase) {
-      case 'connecting': return 'connecting';
-      case 'stale': return 'refreshing readiness';
-      case 'unavailable': return 'speech service unavailable';
-      case 'missing': return modelName ? `${modelName} not prepared` : 'speech model not prepared';
-      case 'partial': return modelName ? `${modelName} needs more files` : 'speech model needs more files';
-      case 'checking': return 'checking speech model files';
-      case 'downloading':
-        return typeof progressPercent === 'number' && Number.isFinite(progressPercent)
-          ? `downloading · ${Math.round(progressPercent)}%`
-          : 'downloading speech model';
-      case 'loading': return 'loading speech model';
-      case 'ready': return 'ready';
-      case 'error': return 'speech setup needs attention';
-    }
+    if (phase === 'ready') return 'ready';
+    return getReadinessMessage(phase, {
+      model: modelName,
+      percent: progressPercent,
+    }).title.toLowerCase();
   });
 
   function dismissStatic(): void {

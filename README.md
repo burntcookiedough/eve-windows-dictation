@@ -48,8 +48,7 @@ once-a-day update check you can turn off. The fine print is in [PRIVACY.md](PRIV
 3. Grab a coffee while the small `nsis-web` installer downloads about 200 MB.
 4. Open Eve, let it fetch its speech model, and start talking.
 
-Upgrading keeps your settings and History. Uninstalling keeps them too, in case you come back
-([wipe them like this](PRIVACY.md#uninstall-and-manual-data-removal)).
+Upgrading and uninstalling keep your settings and History. To reset Eve, use **Settings → App → Advanced → Delete all Eve data**. See the [reset and uninstall guide](PRIVACY.md#reset-uninstall-and-manual-data-removal).
 
 ## Good to know
 

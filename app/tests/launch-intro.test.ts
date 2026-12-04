@@ -192,8 +192,10 @@ beforeAll(async () => {
   const mountCallbackText = onMountExpr.expression.arguments[0]!.getText(introSource);
   const nonMountIntroStatements = introBodyStatements.filter((stmt) => stmt !== onMountExpr);
 
+  const readinessHelperUrl = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
   const introProbeInput = `
     import { startLaunchIntroSequence } from '${launchIntroHelperUrl}';
+    import { getReadinessMessage } from '${readinessHelperUrl}';
     export function createLaunchIntroProbe(props, env) {
       const prevWindow = globalThis.window;
       const window = {

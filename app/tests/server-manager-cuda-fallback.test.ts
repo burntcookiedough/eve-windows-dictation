@@ -8,7 +8,13 @@ import ts from 'typescript';
 import type { GpuPackManager, RuntimeLease, ValidatedGpuRuntime } from '../src/main/services/gpu-pack-manager.js';
 import type { HealthState } from '../src/main/services/server-health.js';
 import type { ServerManagerDeps } from '../src/main/services/server-manager.js';
-import { IPC_CHANNELS } from '../src/shared/constants.js';
+import { GPU_FALLBACK_WARNING_PREFIX, IPC_CHANNELS } from '../src/shared/constants.js';
+import { selectGpuFallbackWarning } from '../src/renderer/app/server-status';
+import {
+  formatReadinessMessage,
+  getReadinessMessage,
+  selectReadinessFailure,
+} from '../src/shared/readiness-messages.js';
 
 const userDataDir = mkdtempSync(join(tmpdir(), 'eve-server-manager-cuda-fallback-'));
 afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
@@ -23,7 +29,7 @@ mock.module('electron', () => ({
 }));
 
 const { ServerManager } = await import('../src/main/services/server-manager.js');
-const { CPU_FALLBACK_MODEL } = await import('../src/main/services/server-startup.js');
+const { CPU_FALLBACK_MODEL, GPU_STARTUP_TIMEOUT_MS } = await import('../src/main/services/server-startup.js');
 
 class MockChildProcess extends EventEmitter {
   pid: number;
@@ -66,7 +72,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1500): Promise<void
   throw new Error('Timed out waiting for condition');
 }
 
-function createGpuPackStub(packId = 'pack-gpu-123') {
+function createGpuPackStub(packId = 'pack-gpu-123', onRelease?: () => void | Promise<void>) {
   const runtime: ValidatedGpuRuntime = {
     packId,
     directory: 'C:/mock-gpu-pack',
@@ -91,6 +97,7 @@ function createGpuPackStub(packId = 'pack-gpu-123') {
         },
         release: async () => {
           releaseCount += 1;
+          await onRelease?.();
         },
       };
     },
@@ -103,6 +110,258 @@ function createGpuPackStub(packId = 'pack-gpu-123') {
     stats: () => ({ acquireCount, releaseCount, boundPids }),
   };
 }
+
+describe('ServerManager GPU startup deadline (#308)', () => {
+  function simulateStartup({ stallBefore, downloading = false, gpuExits = true, releaseGpuLease, firstHealthResponseMs }: {
+    stallBefore?: 'pid' | 'health';
+    downloading?: boolean;
+    gpuExits?: boolean;
+    releaseGpuLease?: () => Promise<void>;
+    firstHealthResponseMs?: number;
+  } = {}) {
+    const events: string[] = [];
+    globalThis.fetch = (async () => {
+      events.push('request graceful shutdown');
+      throw new Error('fake GPU server is unresponsive');
+    }) as typeof fetch;
+    const gpuPid = 30801;
+    const cpuPid = 30802;
+    const alive = new Set<number>();
+    const gpuPack = createGpuPackStub('watchdog-pack', () => {
+      events.push('release GPU lease');
+      return releaseGpuLease?.();
+    });
+    const version = '0.9.0-beta.4';
+    let now = 0;
+    let polls = 0;
+    let healthResponseMs = 0;
+    let pidWaitMs: number | undefined;
+    let healthWaitMs: number | undefined;
+    const spawnEnvs: NodeJS.ProcessEnv[] = [];
+    const cpuHealth: HealthState = {
+      healthy: true,
+      runtime: { app_build: version, server_build: version, pack_id: null, effective_device: 'cpu' },
+      engineStatus: { current: 'whisper', status: 'ready' },
+    };
+    const gpuLoading: HealthState = {
+      healthy: true,
+      runtime: { app_build: version, server_build: version, pack_id: gpuPack.runtime.packId, effective_device: null },
+      engineStatus: { current: 'whisper', status: 'loading' },
+      modelDownload: downloading ? {
+        model: 'large-v3-turbo', size_gb: 1.6, status: 'downloading', phase: 'downloading', downloaded_bytes: 0,
+      } : undefined,
+    };
+    let gpuHealth: HealthState = firstHealthResponseMs === undefined ? gpuLoading : {
+      ...gpuLoading,
+      engineStatus: { current: 'whisper', status: 'ready' },
+    };
+    const manager = new ServerManager(gpuPack.manager, {
+      isPackaged: true,
+      appVersion: version,
+      healthPollIntervalMs: 5,
+      monotonicNow: () => now,
+      readPidFile: () => null,
+      isProcessAlive: (pid) => alive.has(pid),
+      isOwnedServerProcess: async (pid) => alive.has(pid),
+      waitForProcessExit: async (pid) => !alive.has(pid),
+      getServerCommand: () => ({
+        command: 'python.exe', args: ['main.py'], cwd: 'C:/mock-server', env: {}, directRuntimeProcess: true,
+      }),
+      spawn: ((_cmd: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        spawnEnvs.push(options.env);
+        const gpu = spawnEnvs.length === 1;
+        const pid = gpu ? gpuPid : cpuPid;
+        alive.add(pid);
+        events.push(gpu ? 'spawn GPU' : 'spawn CPU');
+        const child = new MockChildProcess(pid, (signal) => {
+          if (gpu && !gpuExits) return;
+          if (gpu) events.push('GPU exited');
+          alive.delete(pid);
+          child.emit('exit', null, signal);
+        });
+        return child as unknown;
+      }) as ServerManagerDeps['spawn'],
+      waitForPidFile: async (_read, timeoutMs) => {
+        if (spawnEnvs.length === 1) {
+          pidWaitMs = timeoutMs;
+          now += stallBefore === 'pid' ? timeoutMs : firstHealthResponseMs === undefined ? 45_000 : timeoutMs - 5;
+          if (stallBefore === 'pid') return null;
+        }
+        const pid = spawnEnvs.length === 1 ? gpuPid : cpuPid;
+        return { pid, port: pid, startedAt: Date.now() };
+      },
+      waitForHealth: firstHealthResponseMs === undefined ? async (port, timeoutMs) => {
+        if (port !== gpuPid) return cpuHealth;
+        healthWaitMs = timeoutMs;
+        if (stallBefore !== 'health') return gpuLoading;
+        now += timeoutMs;
+        return null;
+      } : undefined,
+      getHealthState: async (port, timeoutMs = Infinity) => {
+        polls += 1;
+        if (port === gpuPid && firstHealthResponseMs !== undefined && polls === 1) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(firstHealthResponseMs, timeoutMs)));
+          if (firstHealthResponseMs > timeoutMs) return { healthy: false };
+        }
+        if (port === gpuPid && healthResponseMs > timeoutMs) return { healthy: false };
+        return port === gpuPid ? gpuHealth : cpuHealth;
+      },
+    });
+    return {
+      manager, events, spawnEnvs, gpuLoading,
+      budgets: () => ({ pidWaitMs, healthWaitMs }),
+      pollAt: async (time: number, health: HealthState, responseMs = 0) => {
+        now = time;
+        gpuHealth = health;
+        healthResponseMs = responseMs;
+        const before = polls;
+        await waitFor(() => polls > before);
+      },
+    };
+  }
+
+  function expectCpuFallback(startup: ReturnType<typeof simulateStartup>) {
+    expect(startup.spawnEnvs).toHaveLength(2);
+    expect(startup.spawnEnvs[1].MURMUR_WHISPER_DEVICE).toBe('cpu');
+    expect(startup.spawnEnvs[1].MURMUR_WHISPER_MODEL).toBe(CPU_FALLBACK_MODEL);
+    const { events } = startup;
+    expect(events).not.toContain('request graceful shutdown');
+    expect(events.indexOf('GPU exited')).toBeGreaterThan(events.indexOf('spawn GPU'));
+    expect(events.indexOf('release GPU lease')).toBeGreaterThan(events.indexOf('GPU exited'));
+    expect(events.indexOf('spawn CPU')).toBeGreaterThan(events.lastIndexOf('release GPU lease'));
+    expect(selectGpuFallbackWarning(startup.manager.getState())).toMatchObject({
+      code: 'cuda_load_timeout',
+      message: `${GPU_FALLBACK_WARNING_PREFIX} CUDA model startup timed out.`,
+    });
+  }
+
+  test.each(['pid', 'health'] as const)('falls back when startup hangs before first %s', async (stage) => {
+    const startup = simulateStartup({ stallBefore: stage });
+    try {
+      await startup.manager.start();
+      expectCpuFallback(startup);
+      expect(startup.budgets()).toEqual({
+        pidWaitMs: GPU_STARTUP_TIMEOUT_MS,
+        healthWaitMs: stage === 'pid' ? undefined : GPU_STARTUP_TIMEOUT_MS - 45_000,
+      });
+    } finally {
+      stopPolling(startup.manager);
+    }
+  });
+
+  test('retries a lease release shared by timeout shutdown and the GPU exit event before CPU startup', async () => {
+    const firstRelease = Promise.withResolvers<void>();
+    let releaseAttempts = 0;
+    const startup = simulateStartup({
+      stallBefore: 'pid',
+      releaseGpuLease: async () => {
+        releaseAttempts += 1;
+        if (releaseAttempts === 1) await firstRelease.promise;
+      },
+    });
+    const starting = startup.manager.start();
+    try {
+      await waitFor(() => releaseAttempts === 1);
+      expect(startup.spawnEnvs).toHaveLength(1);
+      firstRelease.reject(Object.assign(new Error('Synthetic lease unlink failure'), { code: 'EACCES' }));
+      await starting;
+      expectCpuFallback(startup);
+      expect(releaseAttempts).toBe(2);
+    } finally {
+      firstRelease.resolve();
+      await starting;
+      stopPolling(startup.manager);
+    }
+  });
+
+  test('accepts the first healthy response when PID discovery leaves only five milliseconds', async () => {
+    const startup = simulateStartup({ firstHealthResponseMs: 20 });
+    try {
+      await startup.manager.start();
+      expect(startup.spawnEnvs).toHaveLength(1);
+      expect(startup.manager.getState().engineStatus?.status).toBe('ready');
+    } finally {
+      stopPolling(startup.manager);
+    }
+  });
+
+  test('keeps the GPU lease and reports a stop error if the hung process stays alive', async () => {
+    const startup = simulateStartup({ stallBefore: 'pid', gpuExits: false });
+    try {
+      await startup.manager.start();
+      expect(startup.manager.getState()).toMatchObject({
+        status: 'error', error: 'Failed to stop: server process is still running',
+      });
+      expect(startup.events).toEqual(['spawn GPU']);
+      expect(selectGpuFallbackWarning(startup.manager.getState())).toBeNull();
+    } finally {
+      stopPolling(startup.manager);
+    }
+  });
+
+  test('lets a slow cold load become ready and disarms the deadline', async () => {
+    const startup = simulateStartup();
+    try {
+      await startup.manager.start();
+      await startup.pollAt(GPU_STARTUP_TIMEOUT_MS - 5_000, startup.gpuLoading);
+      expect(startup.spawnEnvs).toHaveLength(1);
+      await startup.pollAt(GPU_STARTUP_TIMEOUT_MS - 1, {
+        ...startup.gpuLoading,
+        engineStatus: { current: 'whisper', status: 'ready' },
+      });
+      await startup.pollAt(GPU_STARTUP_TIMEOUT_MS + 5_000, { healthy: false });
+      expect(startup.spawnEnvs).toHaveLength(1);
+    } finally {
+      stopPolling(startup.manager);
+    }
+  });
+
+  test('keeps the GPU when the final health probe confirms the model is ready', async () => {
+    const startup = simulateStartup();
+    try {
+      await startup.manager.start();
+      await startup.pollAt(GPU_STARTUP_TIMEOUT_MS + 1, {
+        ...startup.gpuLoading,
+        engineStatus: { current: 'whisper', status: 'ready' },
+      }, 20);
+      expect(startup.spawnEnvs).toHaveLength(1);
+      expect(startup.manager.getState().engineStatus?.status).toBe('ready');
+    } finally {
+      stopPolling(startup.manager);
+    }
+  });
+
+  test.each(['stalled download', 'lost health', 'hung load after download'] as const)(
+    'extends the deadline only for observed progress before %s', async (scenario) => {
+      const startup = simulateStartup({ downloading: true });
+      const timeout = GPU_STARTUP_TIMEOUT_MS;
+      try {
+        await startup.manager.start();
+        const progress = { ...startup.gpuLoading.modelDownload!, downloaded_bytes: 1024 };
+        const downloading = { ...startup.gpuLoading, modelDownload: progress };
+        await startup.pollAt(timeout - 1, downloading);
+        let stalled: HealthState = scenario === 'lost health' ? { healthy: false } : downloading;
+        await startup.pollAt(timeout + 1, stalled);
+        expect(startup.spawnEnvs).toHaveLength(1);
+
+        let deadline = 2 * timeout - 1;
+        if (scenario === 'hung load after download') {
+          // The server keeps status=downloading until CUDA initialization finishes.
+          stalled = { ...downloading, modelDownload: { ...progress, phase: 'loading' } };
+          await startup.pollAt(deadline - 1, stalled);
+          await startup.pollAt(deadline + 1, stalled);
+          expect(startup.spawnEnvs).toHaveLength(1);
+          deadline += timeout - 1;
+        }
+        await startup.pollAt(deadline + 1, stalled);
+        await waitFor(() => selectGpuFallbackWarning(startup.manager.getState()) !== null);
+        expectCpuFallback(startup);
+      } finally {
+        stopPolling(startup.manager);
+      }
+    },
+  );
+});
 
 describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
   test('uses small as the session-only CPU fallback model', () => {
@@ -249,8 +508,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     expect(gpuChild.signals).toContain('SIGTERM');
     expect(gpuPack.stats().acquireCount).toBe(1);
-    // Exit handler + stopOnce share an in-flight release and may retry after settlement.
-    expect(gpuPack.stats().releaseCount).toBeGreaterThanOrEqual(1);
+    expect(gpuPack.stats().releaseCount).toBe(1);
 
     expect(readFileSync(savedSettingsPath, 'utf-8')).toBe(savedSettingsContent);
 
@@ -644,9 +902,9 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     }).outputText;
 
     for (const [serverState, expectedCode] of [
-      [{ status: 'stopping', managed: true }, 'engine_not_ready'],
-      [{ status: 'starting', managed: true }, 'engine_not_ready'],
-      [{ status: 'error', managed: true, error: 'Failed to start server' }, 'engine_failed'],
+      [{ status: 'stopping', managed: true }, 'connecting'],
+      [{ status: 'starting', managed: true }, 'connecting'],
+      [{ status: 'error', managed: true, error: 'Failed to start server' }, 'server_unresponsive'],
     ] as const) {
       const overlayErrors: Array<{ code: string; message: string; mode: string }> = [];
       const context = {
@@ -661,6 +919,9 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         serverManager: { getState: () => serverState },
         log: { error: () => {}, warn: () => {}, info: () => {} },
         IPC_CHANNELS,
+        formatReadinessMessage,
+        getReadinessMessage,
+        selectReadinessFailure,
         showTransientOverlayError: (code: string, message: string, mode: string) => {
           overlayErrors.push({ code, message, mode });
         },
@@ -674,7 +935,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     }
   });
 
-  test('retries a settled lease release when exit resolves after a swallowed failure before stop completes', async () => {
+  test('retries a failed lease release when exit settles before stop completes', async () => {
     const runtime: ValidatedGpuRuntime = {
       packId: 'pack-lease-retry',
       directory: 'C:/mock-gpu-pack',
@@ -696,9 +957,9 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         bindServerPid: async () => {},
         release: async () => {
           releaseCalls += 1;
-          // Simulates RuntimeLease.release() swallowing an unlink error on the first call and resolving.
           if (releaseCalls === 1) {
             firstReleaseSettled();
+            throw Object.assign(new Error('Synthetic lease unlink failure'), { code: 'EACCES' });
           }
         },
       }),
@@ -875,7 +1136,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     const startPromise = manager.start();
     await releaseStarted;
-    // Allow stopOnce to reach releaseRuntimeLease while the exit-triggered release is still pending.
+    // Allow shutdown to reach its release while the exit-triggered release is still pending.
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(releaseCalls).toBe(1);
     resolveFirstRelease();

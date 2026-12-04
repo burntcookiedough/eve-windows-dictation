@@ -37,6 +37,7 @@ const WARNING_MESSAGES: Record<string, string> = {
   vc_redist_missing: 'The required Microsoft Visual C++ runtime was not detected.',
   cuda_unavailable: 'CUDA is unavailable; Eve may use CPU mode.',
   cuda_dll_missing: 'One or more required CUDA runtime files were not detected.',
+  cuda_load_timeout: 'CUDA model startup timed out.',
   nvidia_driver_old: 'The NVIDIA driver is older than the supported minimum.',
 };
 

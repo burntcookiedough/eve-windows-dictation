@@ -28,6 +28,7 @@ import {
 } from './server-health.js';
 import {
   CPU_FALLBACK_MODEL,
+  GPU_STARTUP_TIMEOUT_MS,
   START_HEALTH_TIMEOUT_MS,
   START_PID_TIMEOUT_MS,
   waitForPidFile,
@@ -52,7 +53,7 @@ const FORCE_STOP_TIMEOUT_MS = 2000;
 const execFileAsync = promisify(execFile);
 
 interface GpuFallbackNotice {
-  code: 'cuda_dll_missing' | 'cuda_unavailable';
+  code: 'cuda_dll_missing' | 'cuda_unavailable' | 'cuda_load_timeout';
   reason: string;
   at: string;
 }
@@ -86,6 +87,7 @@ export interface ServerManagerDeps {
   waitForProcessExit?: (pid: number, timeoutMs: number) => Promise<boolean>;
   readPidFile?: (requireCurrentApp?: boolean) => ServerPidFile | null;
   healthPollIntervalMs?: number;
+  monotonicNow?: () => number;
   appVersion?: string;
   isPackaged?: boolean;
 }
@@ -107,6 +109,7 @@ export class ServerManager {
   private lifecycleTail: Promise<void> = Promise.resolve();
   private lastLifecycleRequest: { kind: LifecycleRequestKind; promise: Promise<void> } | null = null;
   private cleaningUp = false;
+  private unidentifiedLegacyLaunches = 0;
   private childProcess: ChildProcess | null = null;
   private pidFile: ServerPidFile | null = null;
   private logs: ServerLogEntry[] = [];
@@ -193,13 +196,13 @@ export class ServerManager {
   }
 
   private releaseRuntimeLease(lease: RuntimeLease): Promise<void> {
-    const pending = this.runtimeLeaseReleases.get(lease);
-    if (pending) return pending;
+    const existingRelease = this.runtimeLeaseReleases.get(lease);
+    if (existingRelease) return existingRelease;
 
-    const release = Promise.resolve().then(() => lease.release()).finally(() => {
-      if (this.runtimeLeaseReleases.get(lease) === release) {
-        this.runtimeLeaseReleases.delete(lease);
-      }
+    // Keep completed releases shared with an exit event that arrives after stop.
+    const release = Promise.resolve().then(() => lease.release()).catch((error) => {
+      this.runtimeLeaseReleases.delete(lease);
+      throw error;
     });
     this.runtimeLeaseReleases.set(lease, release);
     return release;
@@ -250,17 +253,40 @@ export class ServerManager {
   /**
    * Start health polling for a running server.
    */
-  private startHealthPolling(port: number, watchGpuStartup = false): void {
+  private startHealthPolling(port: number, gpuDeadline?: number, initialDownload?: ModelDownloadState): void {
     this.stopHealthPolling();
     const generation = this.healthPollGeneration;
     const serverPid = this.pidFile?.pid;
     const childPid = this.childProcess?.pid;
     const pollIntervalMs = this.deps?.healthPollIntervalMs ?? HEALTH_POLL_INTERVAL_MS;
+    let downloadPhase: 'checking' | 'downloading' | 'loading' = 'checking';
+    let downloadedBytes: number | undefined;
+    const observeDownload = (download: ModelDownloadState | undefined, now: number) => {
+      if (downloadPhase === 'loading') return;
+      if (download?.phase === 'downloading') {
+        downloadPhase = 'downloading';
+        const bytes = download.downloaded_bytes;
+        if (bytes !== undefined) {
+          // The first count can include cached bytes. Only subsequent growth
+          // proves progress, and repeated/stale health snapshots buy no time.
+          if (downloadedBytes !== undefined && bytes > downloadedBytes) {
+            gpuDeadline = now + GPU_STARTUP_TIMEOUT_MS;
+          }
+          downloadedBytes = Math.max(downloadedBytes ?? 0, bytes);
+        }
+      } else if (downloadPhase === 'downloading' && download?.phase === 'loading') {
+        downloadPhase = 'loading';
+        gpuDeadline = now + GPU_STARTUP_TIMEOUT_MS;
+      }
+    };
+    if (gpuDeadline !== undefined) observeDownload(initialDownload, this.monotonicNow());
     let pollInFlight = false;
     this.healthPollInterval = setInterval(async () => {
       if (pollInFlight || generation !== this.healthPollGeneration) return;
       pollInFlight = true;
       try {
+        // Give the final probe its normal response window so we can distinguish
+        // a completed load or a reported error from a server that is still stuck.
         const health = await this.getHealthState(port);
         if (generation !== this.healthPollGeneration) return;
         if (serverPid && !this.isProcessAlive(serverPid) && (!childPid || !this.isProcessAlive(childPid))) {
@@ -275,6 +301,28 @@ export class ServerManager {
           await this.replaceRuntimeLease(null, [], false);
           return;
         }
+        const runtimeMatches = !(this.deps?.isPackaged ?? app.isPackaged) || !this.runningRuntimeIdentity
+          || matchesExpectedRuntime(health.runtime, this.runningRuntimeIdentity);
+        if (gpuDeadline !== undefined) {
+          const verifiedHealth = health.healthy && runtimeMatches;
+          let fallback = verifiedHealth ? this.classifyGpuModelError(health) : null;
+          const now = this.monotonicNow();
+          if (verifiedHealth && this.gpuStartupFinished(health)) {
+            gpuDeadline = undefined;
+          } else if (now >= gpuDeadline) {
+            fallback = this.gpuStartupTimeoutNotice();
+          } else if (verifiedHealth) {
+            observeDownload(health.modelDownload, now);
+          }
+          if (fallback) {
+            gpuDeadline = undefined;
+            await this.enqueueLifecycle('gpu-fallback', async () => {
+              if (generation === this.healthPollGeneration) await this.restartWithoutGpu(fallback);
+            });
+            return;
+          }
+        }
+
         if (!health.healthy) {
           if (this.status === 'running') {
             log.warn('Server health check failed');
@@ -287,29 +335,10 @@ export class ServerManager {
           return;
         }
 
-        if (
-          (this.deps?.isPackaged ?? app.isPackaged)
-          && this.runningRuntimeIdentity
-          && !matchesExpectedRuntime(health.runtime, this.runningRuntimeIdentity)
-        ) {
+        if (!runtimeMatches) {
           log.warn('Server runtime identity changed during health polling');
           this.updateStatus('error', 'Server runtime identity changed');
           return;
-        }
-
-        if (watchGpuStartup) {
-          const fallback = this.classifyGpuModelError(health);
-          if (fallback) {
-            watchGpuStartup = false;
-            await this.enqueueLifecycle('gpu-fallback', async () => {
-              if (generation === this.healthPollGeneration) await this.restartWithoutGpu(fallback);
-            });
-            return;
-          }
-          if (health.engineStatus?.status === 'ready' || health.engineStatus?.status === 'error'
-            || health.runtime?.effective_device === 'cpu') {
-            watchGpuStartup = false;
-          }
         }
 
         const recovered = this.status === 'error';
@@ -337,6 +366,23 @@ export class ServerManager {
     }, pollIntervalMs);
   }
 
+  private monotonicNow(): number {
+    return this.deps?.monotonicNow?.() ?? performance.now();
+  }
+
+  private gpuStartupFinished(health: HealthState): boolean {
+    return health.engineStatus?.status === 'ready' || health.engineStatus?.status === 'error'
+      || health.runtime?.effective_device === 'cpu';
+  }
+
+  private gpuStartupTimeoutNotice(): GpuFallbackNotice {
+    return {
+      code: 'cuda_load_timeout',
+      reason: 'CUDA model startup timed out.',
+      at: new Date().toISOString(),
+    };
+  }
+
   private classifyGpuModelError({ engineStatus, runtime }: HealthState): GpuFallbackNotice | null {
     if (runtime?.effective_device === 'cpu' || engineStatus?.status !== 'error' || engineStatus.info) return null;
 
@@ -362,7 +408,7 @@ export class ServerManager {
       code: notice.code,
     });
     this.gpuFallbackNotice = notice;
-    await this.stopOnce();
+    await this.stopOnce(STOP_TIMEOUT_MS, { skipGraceful: notice.code === 'cuda_load_timeout' });
     if (!this.cleaningUp && this.status === 'stopped') {
       await this.startOnce();
     }
@@ -1056,6 +1102,10 @@ export class ServerManager {
       delete childEnv.TRANSFORMERS_CACHE;
 
       const spawnFn = this.deps?.spawn ?? spawn;
+      const gpuDeadline = isPackaged && effectiveGpuRuntime
+        ? this.monotonicNow() + GPU_STARTUP_TIMEOUT_MS : undefined;
+      const startupWait = (defaultMs: number) => gpuDeadline === undefined
+        ? defaultMs : Math.max(0, gpuDeadline - this.monotonicNow());
       this.childProcess = spawnFn(serverCmd.command, serverCmd.args, {
         cwd: serverCmd.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -1095,17 +1145,17 @@ export class ServerManager {
 
       const child = this.childProcess;
       childPid = child.pid;
+      if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches += 1;
       this.activeRuntimeConsumers = { pids: childPid ? [childPid] : [], identified: directRuntimeProcess && childPid !== undefined };
 
-      let leaseReleased = false;
       let leaseOpQueue: Promise<void> = Promise.resolve();
 
       const safeBindServerPid = async (pid: number, role: 'wrapper' | 'server' = 'server') => {
         const op = leaseOpQueue.then(async () => {
-          if (leaseReleased) {
+          if (!processLease) return;
+          if (this.runtimeLeaseReleases.has(processLease)) {
             throw new Error('Runtime lease already released');
           }
-          if (!processLease) return;
           boundServerPid = pid;
           await processLease.bindServerPid(pid, role);
         });
@@ -1115,7 +1165,7 @@ export class ServerManager {
 
       const releaseProcessLease = async (force = false) => {
         const op = leaseOpQueue.then(async () => {
-          if (leaseReleased || !processLease) return;
+          if (!processLease) return;
           // A launcher can exit before its daemon writes the PID file.
           // Until discovery completes, its exit cannot prove all consumers died.
           if (childPid && !verifiedServerKnown && !directRuntimeProcess) return;
@@ -1133,7 +1183,6 @@ export class ServerManager {
               return;
             }
           }
-          leaseReleased = true;
           if (this.activeRuntimeLease === processLease) {
             this.activeRuntimeLease = null;
           }
@@ -1248,10 +1297,13 @@ export class ServerManager {
       const waitPidFileFn = this.deps?.waitForPidFile ?? waitForPidFile;
       const pidData = await waitPidFileFn(
         () => this.readPidFile(false),
-        START_PID_TIMEOUT_MS,
+        startupWait(START_PID_TIMEOUT_MS),
         spawnStartedAt,
       );
       if (!pidData) {
+        if (gpuDeadline !== undefined && directRuntimeProcess && childPid && this.isProcessAlive(childPid)) {
+          return this.restartWithoutGpu(this.gpuStartupTimeoutNotice());
+        }
         throw new Error('Server did not write PID file within timeout');
       }
 
@@ -1261,6 +1313,7 @@ export class ServerManager {
       this.pidFile = pidData;
       boundServerPid = pidData.pid;
       verifiedServerKnown = true;
+      if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches -= 1;
       this.activeRuntimeConsumers = { pids: [...new Set([childPid, pidData.pid].filter((pid): pid is number => pid !== undefined))], identified: true };
 
       if (pidData.pid && processLease) {
@@ -1278,8 +1331,11 @@ export class ServerManager {
       }
 
       // Wait for health check to pass
-      const health = await this.waitForHealth(pidData.port, START_HEALTH_TIMEOUT_MS);
+      const health = await this.waitForHealth(pidData.port, startupWait(START_HEALTH_TIMEOUT_MS), gpuDeadline !== undefined);
       if (!health) {
+        if (gpuDeadline !== undefined && this.isProcessAlive(pidData.pid)) {
+          return this.restartWithoutGpu(this.gpuStartupTimeoutNotice());
+        }
         throw new Error('Server health check did not pass within timeout');
       }
       if (effectiveExpectedIdentity && !matchesExpectedRuntime(health.runtime, effectiveExpectedIdentity)) {
@@ -1305,10 +1361,8 @@ export class ServerManager {
         this.setRuntime(health.runtime);
         this.runningRuntimeIdentity = effectiveExpectedIdentity;
         this.updateStatus('running');
-        this.startHealthPolling(pidData.port, effectiveGpuRuntime !== null
-          && health.engineStatus?.status !== 'ready'
-          && health.engineStatus?.status !== 'error'
-          && health.runtime?.effective_device !== 'cpu');
+        this.startHealthPolling(pidData.port, this.gpuStartupFinished(health) ? undefined : gpuDeadline,
+          health.modelDownload);
 
         log.info('Server started successfully', { pid: pidData.pid, port: pidData.port });
       }
@@ -1356,37 +1410,35 @@ export class ServerManager {
   /**
    * Wait for health check to pass.
    */
-  private async waitForHealth(port: number, timeoutMs: number): Promise<HealthState | null> {
+  private async waitForHealth(port: number, timeoutMs: number, fullProbeWindow = false): Promise<HealthState | null> {
     if (this.deps?.waitForHealth) return this.deps.waitForHealth(port, timeoutMs);
-    const deadline = Date.now() + timeoutMs;
-    while (true) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) return null;
-
-      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = performance.now() + timeoutMs;
+    do {
+      const remainingMs = deadline - performance.now();
+      if (!fullProbeWindow && remainingMs <= 0) return null;
+      // CUDA startup gets a complete probe before declaring a timeout.
+      const probeTimeoutMs = fullProbeWindow ? HEALTH_REQUEST_TIMEOUT_MS : Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingMs);
+      let probeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         const health = await Promise.race([
-          this.getHealthState(port, Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingMs)),
+          this.getHealthState(port, probeTimeoutMs),
           new Promise<null>((resolve) => {
-            deadlineTimer = setTimeout(() => resolve(null), remainingMs);
+            probeTimer = setTimeout(() => resolve(null), probeTimeoutMs);
           }),
         ]);
-        if (health?.healthy) {
-          return health;
-        }
+        if (health?.healthy) return health;
       } finally {
-        if (deadlineTimer !== undefined) {
-          clearTimeout(deadlineTimer);
-        }
+        if (probeTimer !== undefined) clearTimeout(probeTimer);
       }
 
-      const remainingAfterCheckMs = deadline - Date.now();
+      const remainingAfterCheckMs = deadline - performance.now();
       if (remainingAfterCheckMs <= 0) return null;
 
       await new Promise((resolve) => {
         setTimeout(resolve, Math.min(500, remainingAfterCheckMs));
       });
-    }
+    } while (performance.now() < deadline);
+    return null;
   }
 
   /**
@@ -1449,12 +1501,16 @@ export class ServerManager {
     return this.enqueueLifecycle('stop', () => this.stopOnce());
   }
 
-  private async stopOnce(graceMs = STOP_TIMEOUT_MS): Promise<void> {
+  private async stopOnce(
+    graceMs = STOP_TIMEOUT_MS,
+    { allowAdopted = false, skipGraceful = false }: { allowAdopted?: boolean; skipGraceful?: boolean } = {},
+  ): Promise<void> {
     if (this.status === 'stopped' || this.status === 'idle' || this.status === 'stopping') {
       return;
     }
 
-    if (!this.managed) {
+    const adopted = this.managed ? null : this.pidFile;
+    if (!this.managed && (!allowAdopted || !adopted)) {
       log.info('Server is not managed, cannot stop a detected process');
       return;
     }
@@ -1469,13 +1525,20 @@ export class ServerManager {
     const daemonPid = this.pidFile?.pid;
     const daemonStartedAt = this.pidFile?.startedAt ?? 0;
     const lease = this.activeRuntimeLease;
+    const runtimeConsumers = this.activeRuntimeConsumers;
     const pids = [...new Set([childPid, daemonPid])].filter((pid): pid is number => pid !== undefined);
 
     let stoppedGracefully = false;
 
     try {
+      // A daemon without a child handle may have exited or reused its PID since adoption.
+      const canRequestShutdown = !adopted || this.isProcessAlive(adopted.pid);
+      if (adopted && canRequestShutdown && !(await this.isOwnedServerProcess(adopted.pid, adopted.startedAt))) {
+        this.updateStatus('error', 'Server process ownership could not be verified');
+        return;
+      }
       // Try graceful shutdown via API first
-      if (this.pidFile?.port) {
+      if (canRequestShutdown && !skipGraceful && this.pidFile?.port) {
         try {
           const response = await fetch(`http://localhost:${this.pidFile.port}/shutdown`, {
             method: 'POST',
@@ -1491,8 +1554,7 @@ export class ServerManager {
       }
 
       if (!stoppedGracefully) {
-        // Force kill if graceful shutdown failed
-        log.warn('Graceful server shutdown did not complete; force killing server process', { graceMs });
+        if (!skipGraceful) log.warn('Graceful server shutdown did not complete; force killing server process', { graceMs });
 
         const targets: TerminationTarget[] = [];
         if (child) {
@@ -1520,7 +1582,7 @@ export class ServerManager {
         }
       }
 
-      if (lease && !daemonPid) {
+      if (lease && !daemonPid && !runtimeConsumers.identified) {
         this.updateStatus('error', 'Server identity could not be confirmed; GPU support remains protected');
         return;
       }
@@ -1538,6 +1600,9 @@ export class ServerManager {
         try {
           await this.releaseRuntimeLease(lease);
         } catch (leaseErr) {
+          // The shared release failed. Retry through normal lease cleanup and
+          // keep tracking it if the file still cannot be removed.
+          this.retainedRuntimeLeases.set(lease, runtimeConsumers);
           log.warn('Failed to release runtime lease on stop', { error: leaseErr });
         }
       }
@@ -1567,17 +1632,31 @@ export class ServerManager {
   }
 
   /**
-   * Cleanup on app quit.
+   * Cleanup on app quit. A reset also needs the profile's server to be gone.
    */
-  async cleanup(): Promise<void> {
+  async cleanup({ forDataReset = false }: { forDataReset?: boolean } = {}): Promise<boolean> {
     this.cleaningUp = true;
     this.stopHealthPolling();
 
-    if (this.childProcess || (this.managed && this.pidFile) || this.startInFlight || this.lastLifecycleRequest) {
+    if (forDataReset || this.childProcess || (this.managed && this.pidFile) || this.startInFlight || this.lastLifecycleRequest) {
       log.info('Cleaning up server on app quit');
-      await this.enqueueLifecycle('cleanup', () => this.stopOnce(QUIT_SERVER_GRACE_MS));
+      const allowAdopted = forDataReset && (this.deps?.isPackaged ?? app.isPackaged);
+      await this.enqueueLifecycle('cleanup', () => this.stopOnce(QUIT_SERVER_GRACE_MS, { allowAdopted }));
     }
 
     this.clearPendingLogDelivery();
+    const stopped = !this.childProcess && !(this.managed && this.pidFile) &&
+      !this.activeRuntimeLease && this.retainedRuntimeLeases.size === 0;
+    if (!stopped || !forDataReset) return stopped;
+    // A wrapper's exit does not establish the fate of its undiscovered daemon.
+    if (this.unidentifiedLegacyLaunches > 0) return false;
+
+    // A startup interrupted by quit can leave a live PID before adoption completes.
+    try {
+      const recorded = this.readPidFile();
+      return [this.pidFile, recorded].every((server) => !server || !this.isProcessAlive(server.pid));
+    } catch {
+      return false;
+    }
   }
 }

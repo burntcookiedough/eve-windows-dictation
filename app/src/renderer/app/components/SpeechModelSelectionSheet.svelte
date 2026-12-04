@@ -87,7 +87,7 @@
   onClose={close}
 >
   {#if !serverAvailable}
-    <p class="model-sheet-note">Speech model choices are available when the server reports its settings.</p>
+    <p class="model-sheet-note">Speech model choices are available once speech setup finishes.</p>
     {#if errorMessage}<p role="alert" class="model-sheet-error">{errorMessage}</p>{/if}
     <div class="model-sheet-actions model-sheet-actions--unavailable">
       <button type="button" class="model-sheet-secondary" onclick={close}>cancel</button>

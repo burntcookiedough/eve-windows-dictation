@@ -36,15 +36,17 @@ describe('pill copy', () => {
     expect(formatWordCount(24)).toBe('24 words');
   });
 
-  test('condenses full-sentence warnings to a few words', () => {
-    expect(condenseWarning('audio_capture_NotAllowedError', 'Microphone access was denied. Allow microphone access in Windows settings and try again.')).toBe('Mic blocked');
-    expect(condenseWarning('audio_capture_NotFoundError', 'The selected microphone is unavailable.')).toBe('Mic not found');
-    expect(condenseWarning('audio_capture_OverconstrainedError', 'The selected microphone is unavailable.')).toBe('Mic not found');
-    expect(condenseWarning('audio_capture_AudioCaptureError', 'Could not start the microphone.')).toBe('Mic error');
-    expect(condenseWarning('vram_exhausted', 'GPU memory was exhausted.')).toBe('GPU memory low');
-    expect(condenseWarning('engine_failed', 'The transcription engine failed to load.')).toBe('Engine error');
-    expect(condenseWarning('engine_not_ready', 'Downloading speech model — 45%, about 2 min remaining.')).toBe('Model 45%');
-    expect(condenseWarning('engine_not_ready', 'The speech model is still loading.')).toBe('Model loading');
+  test('condenses warnings to plain copy with a recovery step', () => {
+    expect(condenseWarning('audio_capture_NotAllowedError', 'Microphone blocked. Allow microphone access in Windows Settings and try again.')).toBe('Microphone blocked. Allow microphone access in Windows Settings and try again.');
+    expect(condenseWarning('audio_capture_NotFoundError', 'No microphone found.')).toBe('No microphone found. Reconnect your microphone or choose another in Settings.');
+    expect(condenseWarning('audio_capture_OverconstrainedError', 'No microphone found.')).toBe('No microphone found. Reconnect your microphone or choose another in Settings.');
+    expect(condenseWarning('audio_capture_AudioCaptureError', 'Microphone unavailable.')).toBe('Microphone unavailable. Check your microphone in Settings and try again.');
+    expect(condenseWarning('vram_exhausted', 'GPU memory was exhausted.')).toBe('GPU memory low. Close other GPU apps or choose a smaller model in Settings.');
+    expect(condenseWarning('engine_failed', 'Speech setup needs attention.')).toBe('Speech setup needs attention. Try again in Settings, or restart Eve.');
+    expect(condenseWarning('insufficient_space', 'Not enough disk space.')).toBe('Not enough disk space. Free up disk space, then try again in Settings.');
+    expect(condenseWarning('server_not_found', 'Speech files missing.')).toBe('Speech files missing. Restart Eve, or reinstall if the problem continues.');
+    expect(condenseWarning('engine_not_ready', 'Downloading model (45%). Keep Eve open until the download finishes.')).toBe('Downloading model (45%). Keep Eve open until the download finishes.');
+    expect(condenseWarning('engine_not_ready', 'Preparing speech model. Keep Eve open and try again in a moment.')).toBe('Preparing speech model. Keep Eve open and try again in a moment.');
     expect(condenseWarning('future_code', 'Something new')).toBe('Something new');
   });
 });
