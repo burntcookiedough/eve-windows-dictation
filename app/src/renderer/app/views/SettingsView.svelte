@@ -761,6 +761,15 @@
     }
   }
 
+  async function openDiagnosticLogFolder() {
+    try {
+      if (await window.murmurMain.openDiagnosticLogFolder()) return;
+    } catch {
+      // Use the same message when the folder or the IPC call is unavailable.
+    }
+    toast('Eve could not open the log folder', 'error');
+  }
+
   function updateHotwordsCsl(value: string) {
     vocabularyDraft = value;
     hotwordsFileMessage = '';
@@ -1312,6 +1321,21 @@
               {/if}
             {/if}
             <div data-server-diagnostics class="settings-diagnostics">
+              <SettingsRow label="Save diagnostic logs">
+                <Toggle
+                  enabled={settings.diagnosticLogs}
+                  onchange={(value) => updateSetting('diagnosticLogs', value)}
+                  label="Save diagnostic logs"
+                />
+              </SettingsRow>
+              <SettingsRow label="Diagnostic log folder">
+                <button type="button" class="settings-link" onclick={openDiagnosticLogFolder}>Open log folder</button>
+              </SettingsRow>
+              <p class="settings-note">
+                Keep up to three small log files on this device to help troubleshoot startup and speech setup.
+                The files contain no dictation, audio, clipboard contents, or personal file paths.
+                Turning this off stops new entries. Delete all Eve data removes the files.
+              </p>
               <ServerView />
             </div>
           </div>

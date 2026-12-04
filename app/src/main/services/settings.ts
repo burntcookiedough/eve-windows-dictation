@@ -106,6 +106,7 @@ export function getSettings(): Settings {
     startMinimized: store.get('startMinimized'),
     appearance: store.get('appearance') === 'light' ? 'light' : 'dark',
     checkForUpdates: store.get('checkForUpdates') !== false,
+    diagnosticLogs: getSetting('diagnosticLogs'),
     hotwordsEnabled: store.get('hotwordsEnabled'),
     hotwordsCsl: store.get('hotwordsCsl'),
     historyRetention: storedHistoryRetention(store.get('historyRetention')),
@@ -119,6 +120,7 @@ export function getSetting<K extends keyof Settings>(key: K): Settings[K] {
   if (key === 'historyRetention') {
     return storedHistoryRetention(store.get(key)) as Settings[K];
   }
+  if (key === 'diagnosticLogs') return (store.get(key) === true) as Settings[K];
   return store.get(key);
 }
 
