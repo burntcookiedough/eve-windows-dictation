@@ -33,6 +33,10 @@
   let testVisited = $state(false);
   let appearance = $state<Settings['appearance']>('dark');
   let appSettings = $state<Settings | null>(null);
+  let setupVisitId = $state<number | null>(null);
+  let engineRequest = $state(0);
+  let openingSetup = false;
+  const appLifetime = new AbortController();
   let releaseNotice = $state<ReleaseNotice | null>(null);
   let releaseNoticeRevision = 0;
   let introVisible = $state(shouldShowLaunchIntro());
@@ -65,9 +69,34 @@
   }
 
   function applyAppSettings(settings: Settings): void {
-    if (appSettings === null && settings.firstRunCompleted === false) activeView = 'setup';
+    const firstSettings = appSettings === null;
     appSettings = settings;
     appearance = settings.appearance;
+    if (firstSettings && settings.firstRunCompleted === false) void openSetup();
+  }
+
+  async function openSetup(): Promise<void> {
+    if (openingSetup || setupVisitId !== null) return;
+    openingSetup = true;
+    try {
+      const visitId = await window.murmurMain.enterSetup();
+      if (appLifetime.signal.aborted) {
+        await window.murmurMain.setupAction('leave', visitId);
+        return;
+      }
+      setupVisitId = visitId;
+      activeView = 'setup';
+    } catch {
+      if (!appLifetime.signal.aborted) toast('Eve could not open setup. Try again in Settings.', 'error');
+    } finally {
+      openingSetup = false;
+    }
+  }
+
+  function closeSetup(destination: 'home' | 'settings'): void {
+    if (destination === 'settings') engineRequest += 1;
+    setupVisitId = null;
+    selectView(destination);
   }
 
   function completeIntro(): void {
@@ -167,6 +196,8 @@
     });
 
     return () => {
+      appLifetime.abort();
+      if (setupVisitId !== null) void window.murmurMain.setupAction('leave', setupVisitId).catch(() => {});
       stopRecording();
       stopSettings();
       stopRetentionPruned();
@@ -196,9 +227,9 @@
     <p class="sr-only" aria-live="polite" aria-atomic="true">{serverSnapshot.announcement}</p>
 
     <main id="main-content" class="app-pages" tabindex="-1">
-      {#if activeView === 'setup' && appSettings && !introVisible}
+      {#if activeView === 'setup' && appSettings && setupVisitId !== null && !introVisible}
         <div class="app-page-layer app-page-layer--active">
-          <SetupView settings={appSettings} onClose={() => selectView('home')} />
+          <SetupView settings={appSettings} visitId={setupVisitId} onClose={closeSetup} />
         </div>
       {/if}
 
@@ -242,7 +273,7 @@
           aria-hidden={activeView !== 'settings'}
           inert={activeView !== 'settings'}
         >
-          <SettingsView onReplayIntro={replayIntro} onRunSetup={appSettings ? () => { activeView = 'setup'; } : undefined} />
+          <SettingsView onReplayIntro={replayIntro} onRunSetup={appSettings ? openSetup : undefined} {engineRequest} />
         </div>
       {/if}
 

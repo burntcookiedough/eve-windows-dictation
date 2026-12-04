@@ -9,7 +9,7 @@
   import { serverStatusState } from '../server-status';
   import { checkSetupMicrophone } from '../setup-microphone';
 
-  let { settings, onClose }: { settings: Settings; onClose: () => void } = $props();
+  let { settings, visitId, onClose }: { settings: Settings; visitId: number; onClose: (destination: 'home' | 'settings') => void } = $props();
   let micController = $state<AbortController | null>(null);
   let micStatus = $state<'idle' | 'opening' | 'checking' | 'heard' | 'quiet'>('idle');
   let micLevel = $state(0);
@@ -19,10 +19,15 @@
   let pending = $state(false);
   let actionError = $state('');
   let heading: HTMLHeadingElement;
+  let generation = 0;
+  let disposed = false;
 
   let server = $derived($serverStatusState);
   let model = $derived(server.state?.modelDownload);
   let modelReady = $derived(server.phase === 'ready' || server.phase === 'preparing');
+  let needsSpeechSettings = $derived(
+    server.phase === 'error' || server.phase === 'unavailable' || server.phase === 'missing' || server.phase === 'partial',
+  );
   let speechStatus = $derived(server.phase === 'error'
     ? selectReadinessFailure(server.state)?.message ?? getReadinessMessage('error')
     : getReadinessMessage(modelReady ? 'ready' : server.phase, { model: model?.model }));
@@ -34,19 +39,27 @@
     if (micStatus === 'opening' || micStatus === 'checking') micStatus = 'idle';
   }
 
+  function stopOnHide(): void {
+    if (!document.hidden) return;
+    generation += 1;
+    stopMicCheck();
+  }
+
   async function startMicCheck(): Promise<void> {
+    const currentGeneration = generation;
     if (hotkey) {
       pending = true;
       actionError = '';
+      hotkey = '';
+      practice = null;
       try {
-        await window.murmurMain.setupAction('leave');
-        hotkey = '';
-        practice = null;
+        await window.murmurMain.setupAction('pause', visitId);
+        if (generation !== currentGeneration) return;
       } catch {
-        actionError = 'Eve couldn’t reopen the microphone check. Try again.';
+        if (generation === currentGeneration) actionError = 'Eve couldn’t reopen the microphone check. Try again.';
         return;
       } finally {
-        pending = false;
+        if (!disposed) pending = false;
       }
       if (!document.hasFocus()) return;
     }
@@ -68,45 +81,63 @@
   }
 
   async function armPractice(): Promise<void> {
+    const currentGeneration = generation;
+    const id = visitId;
     stopMicCheck();
     pending = true;
     actionError = '';
     try {
       const displayName = await window.murmurMain.getHotkeyDisplayName(settings.hotkey);
-      await window.murmurMain.setupAction('start');
+      if (generation !== currentGeneration) return;
+      await window.murmurMain.setupAction('start', id);
+      if (generation !== currentGeneration) return;
       hotkey = displayName;
     } catch {
-      actionError = 'Eve couldn’t start the test. Try again when Eve is ready.';
+      if (generation === currentGeneration) actionError = 'Eve couldn’t start the test. Try again when Eve is ready.';
     } finally {
-      pending = false;
+      if (!disposed) pending = false;
     }
   }
 
-  async function closeSetup(completed: boolean): Promise<void> {
+  async function finishSetup(): Promise<void> {
     stopMicCheck();
     pending = true;
     actionError = '';
     try {
-      await window.murmurMain.setupAction(completed ? 'complete' : 'leave');
-      onClose();
+      await window.murmurMain.setupAction('complete', visitId);
+      if (!disposed) onClose('home');
     } catch {
-      actionError = completed ? 'Eve couldn’t save setup. Choose Done to try again.' : 'Eve couldn’t close setup. Try again.';
+      if (!disposed) actionError = 'Eve couldn’t save setup. Choose Done to try again.';
     } finally {
-      pending = false;
+      if (!disposed) pending = false;
     }
   }
 
   onMount(() => {
+    const id = visitId;
     heading.focus();
-    const unsubscribe = window.murmurMain.onSetupPracticeUpdate(update => { practice = update; });
+    const unsubscribe = window.murmurMain.onSetupPracticeUpdate((updateVisitId, update) => {
+      if (updateVisitId !== id) return;
+      if (update.phase === 'paused') {
+        generation += 1;
+        hotkey = '';
+        practice = null;
+      } else {
+        practice = update;
+      }
+    });
     return () => {
+      disposed = true;
+      generation += 1;
       stopMicCheck();
       unsubscribe();
+      void window.murmurMain.setupAction('leave', id).catch(() => {});
     };
   });
 </script>
 
 <svelte:window onblur={stopMicCheck} />
+<svelte:document onvisibilitychange={stopOnHide} />
 
 <PrimaryPage page="setup" contentClass="setup-content">
   <header>
@@ -120,6 +151,9 @@
     {:else}
       <p class="status">{speechStatus.title}</p>
       {#if speechStatus.nextStep}<p>{speechStatus.nextStep}</p>{/if}
+    {/if}
+    {#if needsSpeechSettings}
+      <button type="button" class="try-button" disabled={pending} onclick={() => onClose('settings')}>Open speech settings</button>
     {/if}
   </SettingsSection>
 
@@ -165,15 +199,15 @@
         {/if}
       </div>
     {:else}
-      <p>{modelReady ? 'Try saying one sentence with your dictation shortcut.' : 'You can try dictation when the speech model is ready.'}</p>
+      <p>{modelReady ? 'Select Try dictation to practice here.' : 'You can try dictation when the speech model is ready.'}</p>
       <button type="button" class="try-button" disabled={!modelReady || pending} onclick={armPractice}>Try dictation</button>
     {/if}
   </SettingsSection>
 
   {#if actionError}<p role="alert" class="action-error">{actionError}</p>{/if}
   <footer>
-    <button type="button" class="text-button" disabled={pending} onclick={() => closeSetup(false)}>Set up later</button>
-    <button type="button" class="primary" disabled={practice?.phase !== 'result' || pending} onclick={() => closeSetup(true)}>Done</button>
+    <button type="button" class="text-button" disabled={pending} onclick={() => onClose('home')}>Set up later</button>
+    <button type="button" class="primary" disabled={practice?.phase !== 'result' || pending} onclick={finishSetup}>Done</button>
   </footer>
 </PrimaryPage>
 

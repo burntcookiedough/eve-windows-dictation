@@ -121,7 +121,7 @@ test('recording keeps the destination selected at keydown, including private set
     const context = {
       IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
       app: { isPackaged: false }, serverManager: null,
-      mainWindow: { isDestroyed: () => false, isFocused: () => eveFocused }, setupPractice,
+      mainWindow: { isDestroyed: () => false, isFocused: () => eveFocused }, setupVisit: { practice: setupPractice }, setupPractice,
       overlayWindow: {
         isDestroyed: () => false,
         webContents: { send: (channel: string, payload: unknown) => {
@@ -196,6 +196,13 @@ test('recording keeps the destination selected at keydown, including private set
     const target = queued ? (isPractice ? 'null' : 'Promise.resolve({ handle: 23456 })') : 'undefined';
     const practiceAtKeydown = queued ? (isPractice ? 'setupPractice' : 'null') : 'getFocusedSetupPractice()';
     const recordingSource = source === 'lab' ? 'lab' : 'normal';
+    if (source === 'normal' && initial && !queued) {
+      eveFocused = true;
+      await runInNewContext(script + '\nstartRecording("normal", "quick", undefined, 777);', context);
+      expect(context.isRecording).toBeFalse();
+      expect(events).toEqual([]);
+      eveFocused = false;
+    }
     await runInNewContext(script + `\nstartRecording('${recordingSource}', '${queued ? 'long' : 'quick'}', undefined, 777, ${target}, ${practiceAtKeydown});`, context);
     expect(context.recordingSource).toBe(isPractice ? 'setup' : recordingSource);
     const shouldCapture = source === 'normal' && initial && !queued;
@@ -296,6 +303,11 @@ test('hotkeys signal Busy during finalization and retain startup timestamps when
   const pulse = [IPC_CHANNELS.STATE_WARNING, { code: 'recording_busy', message: 'Busy' }];
   expect(events).toEqual([pulse, pulse]);
   expect(rejected).toEqual([false, false]);
+
+  events.length = 0;
+  context.isStopping = false;
+  expect(runInNewContext(script + '\n[quickHotkey(30, 301, false), toggleLongRecording(40, 401, false)];', context)).toEqual([false, false]);
+  expect(events).toEqual([]);
 
   events.length = 0;
   context.isStopping = false;

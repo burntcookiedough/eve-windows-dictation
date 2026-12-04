@@ -18,4 +18,5 @@ test.skipIf(!isElectronLaunchAllowed())('first-run setup takes a fresh profile t
   expect(result.result).toBe('This is my first dictation.');
   expect(result.dismissed).toBeTrue();
   expect(result.reopened).toBeTrue();
+  expect(result.recoveryFocused).toBeTrue();
 }, 60_000);

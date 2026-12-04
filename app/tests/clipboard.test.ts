@@ -1701,6 +1701,7 @@ describe('persistent paste helper', () => {
       beginOverlaySession: () => ++generation, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
       autoPasteEnabled: true, deliveryMode: settings.delivery, finalDelivery, getSettings: () => settings, getSetting: () => false,
+      getFocusedSetupPractice: () => null,
       pasteHelper, stopForegrounds: new WeakMap(), isPasteWarmingUp, processFinalTranscription, recordingDelivery, CaptureSession, TranscriptionService: Service,
       updateConnectionState: () => {}, sendOverlayRecordingState: () => {},
       updateRecordingState: () => {}, scheduleOverlayDismiss: () => {},

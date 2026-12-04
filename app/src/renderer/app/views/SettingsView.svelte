@@ -61,9 +61,10 @@
   interface Props {
     onReplayIntro?: () => void;
     onRunSetup?: () => void;
+    engineRequest?: number;
   }
 
-  let { onReplayIntro = () => {}, onRunSetup }: Props = $props();
+  let { onReplayIntro = () => {}, onRunSetup, engineRequest = 0 }: Props = $props();
 
   // Local settings state - loaded from main process on mount
   let settings = $state<Settings>({
@@ -107,6 +108,17 @@
   let isLoadingDevices = $state(true);
   let audioDeviceError = $state('');
   let settingsLoaded = $state(false);
+  let handledEngineRequest = 0;
+
+  $effect(() => {
+    if (!settingsLoaded || !engineRequest || engineRequest === handledEngineRequest) return;
+    const heading = document.getElementById('settings-engine');
+    if (!heading) return;
+    handledEngineRequest = engineRequest;
+    heading.tabIndex = -1;
+    heading.scrollIntoView({ block: 'start' });
+    heading.focus({ preventScroll: true });
+  });
   let appVersion = $state('unknown');
   let dataResetPending = $state(false);
   let hotwordsFileMessage = $state('');

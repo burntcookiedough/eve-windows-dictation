@@ -8,7 +8,7 @@ let server: ServerStatePayload = {
   modelDownload: { model: 'small', size_gb: 0.5, status: 'downloading', phase: 'downloading', progress_percent: 48 },
 };
 let pushServer: (state: ServerStatePayload) => void = () => {};
-let pushPractice: (update: SetupPracticeUpdate) => void = () => {};
+let pushPractice: (id: number, update: SetupPracticeUpdate) => void = () => {};
 let micStopped = false;
 let usedSelectedMic = false;
 let amplitude = 0;
@@ -22,6 +22,7 @@ const api: Partial<Window['murmurMain']> = {
     hotkey: { ...DEFAULT_SETTINGS.hotkey, altKey: true },
   }),
   getAppVersion: async () => 'fixture',
+  enterSetup: async () => 1,
   getHotkeyDisplayName: async (hotkey) => hotkey.altKey ? 'Ctrl+Alt+Win' : 'Ctrl+Win',
   getServerStatus: async () => server,
   getServerSettings: async () => { throw new Error('No fixture server settings'); },
@@ -68,8 +69,12 @@ Object.assign(window, {
       server = { status: 'running', managed: true, engineStatus: { current: 'whisper', status: 'ready' } };
       pushServer(server);
     },
+    modelFailed: () => {
+      server = { status: 'error', managed: true };
+      pushServer(server);
+    },
     speak: () => { amplitude = 0.1; },
-    practiceResult: () => pushPractice({ phase: 'result', text: 'This is my first dictation.' }),
+    practiceResult: () => pushPractice(1, { phase: 'result', text: 'This is my first dictation.' }),
     micReleased: () => micStopped && usedSelectedMic,
   },
 });

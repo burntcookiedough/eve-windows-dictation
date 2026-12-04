@@ -34,6 +34,7 @@ import type {
   ConnectionStatePayload,
   TranscriptionPayload,
   RecordingDebugState,
+  SetupPracticeUpdate,
   DictationSessionMode,
   AudioCaptureErrorPayload,
 } from '../shared/types.js';
@@ -60,8 +61,8 @@ let isStopping = false;
 let quitCleanupStarted = false;
 let dataResetDialogOpen = false;
 let dataResetRequested: readonly string[] | null = null;
-let setupPractice: SetupPractice | null = null;
-let closeSetupPractice: (() => void) | null = null;
+let setupVisit: { id: number; practice: SetupPractice | null; close: () => void } | null = null;
+let setupVisitId = 0;
 let startLongAfterStop: {
   hotkeyAt: number | undefined;
   pasteTarget: Promise<ForegroundSnapshot> | null;
@@ -199,8 +200,9 @@ function getRecordingDebugState(): RecordingDebugState {
   };
 }
 
-function getFocusedSetupPractice(): SetupPractice | null {
-  return setupPractice && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() ? setupPractice : null;
+function getFocusedSetupPractice(): SetupPractice | false | null {
+  if (!setupVisit || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused()) return null;
+  return setupVisit.practice ?? false;
 }
 
 async function startRecording(
@@ -212,6 +214,8 @@ async function startRecording(
   practice: SetupPractice | null = null,
 ) {
   if (isRecording || isStopping || !overlayWindow || overlayWindow.isDestroyed()) return;
+  // A shortcut pressed just before entering Setup can dispatch after it opens.
+  if (source === 'normal' && !practice && getFocusedSetupPractice() !== null) return;
   const dispatchedAt = isPerfTraceEnabled() ? performance.now() : undefined;
   // The target and delivery mode are bound to the keydown that started this session.
   if (practice && !practice.start()) return;
@@ -517,7 +521,8 @@ function queueLongRecordingAfterStop(hotkeyAt: number | undefined, keydownTick: 
   };
 }
 
-function toggleLongRecording(hotkeyAt?: number, keydownTick?: number, practice: SetupPractice | null = null): boolean {
+function toggleLongRecording(hotkeyAt?: number, keydownTick?: number, practice: SetupPractice | false | null = null): boolean {
+  if (practice === false) return false;
   if (isStopping) {
     showRecordingBusy();
     return false;
@@ -617,39 +622,75 @@ function setupMainWindowHandlers() {
     return getRecordingDebugState();
   });
 
-  ipcMain.handle(IPC_CHANNELS.SETUP_ACTION, (event, action: unknown) => {
-    if (!isMainWindowSender(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
+  ipcMain.handle(IPC_CHANNELS.SETUP_ACTION, (event, action: unknown, visitId: unknown) => {
+    const window = mainWindow;
+    if (!window || !isMainWindowSender(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
       throw new Error('Unauthorized IPC sender');
     }
 
-    if (action === 'start') {
-      if (!mainWindow?.isFocused() || isRecording || isStopping) throw new Error('Cannot start setup practice now');
-      if (setupPractice) return;
-      const contents = event.sender;
-      const practice = new SetupPractice(update => {
-        if (!contents.isDestroyed()) contents.send(IPC_CHANNELS.SETUP_PRACTICE_UPDATE, update);
-      });
+    const contents = event.sender;
+    const report = (id: number, update: SetupPracticeUpdate) => {
+      if (!contents.isDestroyed()) contents.send(IPC_CHANNELS.SETUP_PRACTICE_UPDATE, id, update);
+    };
+    const pause = () => {
+      if (!setupVisit?.practice) return;
+      setupVisit.practice.cancel();
+      setupVisit.practice = null;
+      if (recordingSource === 'setup' && !quitCleanupStarted) void stopRecording();
+    };
+
+    if (action === 'enter') {
+      if (isRecording || isStopping || quitCleanupStarted) throw new Error('Cannot enter setup now');
+      setupVisit?.close();
+      const id = ++setupVisitId;
+      const suspend = () => {
+        if (setupVisit?.id !== id || !setupVisit.practice) return;
+        pause();
+        report(id, { phase: 'paused' });
+      };
       const close = () => {
-        practice.cancel();
-        setupPractice = null;
-        closeSetupPractice = null;
+        if (setupVisit?.id !== id) return;
+        pause();
+        setupVisit = null;
         contents.removeListener('did-start-loading', close);
         contents.removeListener('render-process-gone', close);
         contents.removeListener('destroyed', close);
-        if (recordingSource === 'setup' && !quitCleanupStarted) void stopRecording();
+        window.removeListener('close', suspend);
+        window.removeListener('hide', suspend);
+        window.removeListener('minimize', suspend);
+        app.removeListener('before-quit', suspend);
       };
-      setupPractice = practice;
-      closeSetupPractice = close;
+      setupVisit = { id, practice: null, close };
       contents.once('did-start-loading', close);
       contents.once('render-process-gone', close);
       contents.once('destroyed', close);
+      window.on('close', suspend);
+      window.on('hide', suspend);
+      window.on('minimize', suspend);
+      app.on('before-quit', suspend);
+      return id;
+    }
+
+    const visit = setupVisit;
+    if (!visit || visit.id !== visitId) {
+      if (action === 'leave') return;
+      throw new Error('Setup visit has ended');
+    }
+
+    if (action === 'start') {
+      if (!window.isFocused() || !window.isVisible() || window.isMinimized() || isRecording || isStopping || quitCleanupStarted) {
+        throw new Error('Cannot start setup practice now');
+      }
+      visit.practice ??= new SetupPractice(update => report(visit.id, update));
+    } else if (action === 'pause') {
+      pause();
     } else if (action === 'leave') {
-      closeSetupPractice?.();
-    } else if (action === 'complete' && setupPractice) {
-      setupPractice.complete(() => {
+      visit.close();
+    } else if (action === 'complete' && visit.practice) {
+      visit.practice.complete(() => {
         if (getSetting('firstRunCompleted') !== true) updateSetting('firstRunCompleted', true);
       });
-      closeSetupPractice?.();
+      visit.practice = null;
     } else {
       throw new Error('Invalid setup action');
     }
@@ -794,7 +835,7 @@ async function startApplication(): Promise<void> {
   // The explicit launcher flag shows Eve without changing the saved preference.
   const showOnLaunch = process.argv.includes('--show-window');
   const startMinimized = getSetting('startMinimized') && !showOnLaunch;
-  mainWindow = await createMainWindow({ startMinimized });
+  mainWindow = await createMainWindow({ startMinimized, onCreated: window => { mainWindow = window; } });
   log.info('Main window created', { startMinimized });
   if (secondInstanceShowRequested) {
     secondInstanceShowRequested = false;
@@ -817,6 +858,7 @@ async function startApplication(): Promise<void> {
   setupHotkeyService({
     captureContext: () => getFocusedSetupPractice(),
     onHoldStart: (hotkeyAt, keydownTick, practice) => {
+      if (practice === false) return false;
       if (isStopping) {
         showRecordingBusy();
         return false;

@@ -50,7 +50,10 @@ async function run() {
     await evaluate('document.querySelector("[data-view=settings]").click()');
     await click('Run setup again');
     const reopened = await waitFor('!!document.querySelector("[data-primary-page=setup]")');
-    process.stdout.write(JSON.stringify({ userDataPath, progress, waitsForModel, silentHint, level, hotkey, micReleased, waitsForResult, result, dismissed, reopened }));
+    await evaluate('window.setupFixture.modelFailed()');
+    await click('Open speech settings');
+    const recoveryFocused = await waitFor('document.activeElement?.id === "settings-engine"');
+    process.stdout.write(JSON.stringify({ userDataPath, progress, waitsForModel, silentHint, level, hotkey, micReleased, waitsForResult, result, dismissed, reopened, recoveryFocused }));
   } finally {
     window.destroy();
   }

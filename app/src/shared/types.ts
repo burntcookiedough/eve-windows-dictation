@@ -162,10 +162,10 @@ export interface RecordingStatePayload {
   mode?: DictationSessionMode;
 }
 
-export type SetupAction = 'start' | 'leave' | 'complete';
+export type SetupAction = 'start' | 'pause' | 'leave' | 'complete';
 
 export type SetupPracticeUpdate =
-  | { phase: 'starting' | 'listening' | 'retry' }
+  | { phase: 'starting' | 'listening' | 'retry' | 'paused' }
   | { phase: 'result'; text: string };
 
 export interface ConnectionStatePayload {

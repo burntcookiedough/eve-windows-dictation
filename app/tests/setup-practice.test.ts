@@ -41,25 +41,100 @@ test('leaving during a recording drops its late result and prevents queued pract
   expect(updates).toEqual([{ phase: 'starting' }]);
 });
 
-test.each(['setup', 'normal'])('leaving setup stops only practice capture while %s dictation is active', (recordingSource) => {
+function probeSetup(recordingSource: 'setup' | 'normal' = 'setup') {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const setup = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'setupMainWindowHandlers');
-  const script = ts.transpileModule(setup!.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const contents = Object.assign(new EventEmitter(), { id: 1, mainFrame: {} });
+  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
+    && ['setupMainWindowHandlers', 'getFocusedSetupPractice'].includes(node.name?.text ?? ''));
+  const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const updates: SetupPracticeUpdate[] = [];
+  const contents = Object.assign(new EventEmitter(), {
+    id: 1, mainFrame: {}, isDestroyed: () => false,
+    send: (_channel: string, _id: number, update: SetupPracticeUpdate) => { updates.push(update); },
+  });
   const event = { sender: contents, senderFrame: contents.mainFrame };
-  let action!: (event: unknown, action: string) => void;
+  let action!: (event: unknown, action: string, visitId?: number) => number;
   let stops = 0;
+  let focused = true;
+  const mainWindow = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, isFocused: () => focused, isVisible: () => true, isMinimized: () => false, webContents: contents,
+  });
+  const app = Object.assign(new EventEmitter(), { isPackaged: true });
   const context = {
-    IPC_CHANNELS, SetupPractice, app: { isPackaged: true },
-    mainWindow: { isDestroyed: () => false, isFocused: () => true, webContents: contents },
+    IPC_CHANNELS, SetupPractice, app, mainWindow,
     ipcMain: { handle: (channel: string, handler: typeof action) => { if (channel === IPC_CHANNELS.SETUP_ACTION) action = handler; } },
     isRecording: false, isStopping: false, recordingSource, quitCleanupStarted: false,
-    setupPractice: null, closeSetupPractice: null,
-    stopRecording: () => { stops++; },
+    setupVisit: null, setupVisitId: 0,
+    stopRecording: () => { if (context.isRecording) stops++; context.isRecording = false; },
+    getSetting: () => false, updateSetting: () => {},
   };
   runInNewContext(script + '\nsetupMainWindowHandlers();', context);
-  action(event, 'start');
-  context.isRecording = true;
-  action(event, 'leave');
-  expect(stops).toBe(recordingSource === 'setup' ? 1 : 0);
+  return {
+    mainWindow, app, updates,
+    focus: (value: boolean) => { focused = value; },
+    action: (name: string, id?: number) => action(event, name, id),
+    destination: (): SetupPractice | false | null => runInNewContext('getFocusedSetupPractice()', context),
+    record: () => { context.isRecording = true; },
+    stops: () => stops,
+  };
+}
+
+test('focused setup blocks normal delivery before arming, while checking the mic, and through Done', () => {
+  const probe = probeSetup();
+  expect(probe.destination()).toBeNull();
+  const id = probe.action('enter');
+  expect(probe.destination()).toBeFalse();
+  probe.focus(false);
+  expect(probe.destination()).toBeNull();
+  probe.focus(true);
+  probe.action('start', id);
+  const practice = probe.destination();
+  expect(practice).toBeInstanceOf(SetupPractice);
+  probe.action('pause', id);
+  expect(probe.destination()).toBeFalse();
+  expect((practice as SetupPractice).start()).toBeFalse();
+  probe.action('start', id);
+  const retry = probe.destination() as SetupPractice;
+  retry.start();
+  retry.finish('Synthetic phrase.');
+  probe.action('complete', id);
+  expect(probe.destination()).toBeFalse();
+  probe.action('leave', id);
+  expect(probe.destination()).toBeNull();
+});
+
+test('a stale setup visit cannot arm or release its replacement', () => {
+  const probe = probeSetup();
+  const oldId = probe.action('enter');
+  probe.action('leave', oldId);
+  const currentId = probe.action('enter');
+  expect(() => probe.action('start', oldId)).toThrow('Setup visit has ended');
+  probe.action('leave', oldId);
+  expect(probe.destination()).toBeFalse();
+  probe.action('start', currentId);
+  expect(probe.destination()).toBeInstanceOf(SetupPractice);
+});
+
+test.each(['hide', 'close', 'minimize', 'before-quit'])('%s stops active practice and blocks its queued or late output', (event) => {
+  const probe = probeSetup();
+  const id = probe.action('enter');
+  probe.action('start', id);
+  const practice = probe.destination() as SetupPractice;
+  practice.start();
+  probe.record();
+  const emitter = event === 'before-quit' ? probe.app : probe.mainWindow;
+  emitter.emit(event);
+  expect(probe.stops()).toBe(1);
+  expect(practice.finish('A late test sentence.')).toBeFalse();
+  expect(practice.start()).toBeFalse();
+  expect(probe.updates.at(-1)).toEqual({ phase: 'paused' });
+  expect(probe.destination()).toBeFalse();
+});
+
+test.each(['setup', 'normal'] as const)('leaving setup stops only practice capture while %s dictation is active', (recordingSource) => {
+  const probe = probeSetup(recordingSource);
+  const id = probe.action('enter');
+  probe.action('start', id);
+  probe.record();
+  probe.action('leave', id);
+  expect(probe.stops()).toBe(recordingSource === 'setup' ? 1 : 0);
 });

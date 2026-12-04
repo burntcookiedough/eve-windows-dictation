@@ -55,12 +55,16 @@ const murmurMainAPI = {
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, handler);
   },
 
-  setupAction: (action: SetupAction): Promise<void> => {
-    return ipcRenderer.invoke(IPC_CHANNELS.SETUP_ACTION, action);
+  enterSetup: (): Promise<number> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.SETUP_ACTION, 'enter');
   },
 
-  onSetupPracticeUpdate: (callback: (update: SetupPracticeUpdate) => void): (() => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, update: SetupPracticeUpdate) => callback(update);
+  setupAction: (action: SetupAction, visitId: number): Promise<void> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.SETUP_ACTION, action, visitId);
+  },
+
+  onSetupPracticeUpdate: (callback: (visitId: number, update: SetupPracticeUpdate) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, visitId: number, update: SetupPracticeUpdate) => callback(visitId, update);
     ipcRenderer.on(IPC_CHANNELS.SETUP_PRACTICE_UPDATE, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SETUP_PRACTICE_UPDATE, handler);
   },

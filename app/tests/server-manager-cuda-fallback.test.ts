@@ -915,6 +915,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         isPerfTraceEnabled: () => false,
         deliveryMode: 'paste_keep_clipboard',
         autoPasteEnabled: false,
+        getFocusedSetupPractice: () => null,
         pasteHelper: { foreground: async () => null },
         serverManager: { getState: () => serverState },
         log: { error: () => {}, warn: () => {}, info: () => {} },
