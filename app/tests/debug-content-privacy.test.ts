@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import path from 'node:path';
 
-test('debug and malformed-frame logs omit synthetic content without changing output', async () => {
+test('diagnostic log files allow only startup events and omit dictation, clipboard, tokens, paths, and child output', async () => {
   const fixturePath = path.join(import.meta.dir, 'fixtures', 'debug-content-privacy.bun.ts');
   const childEnv: Record<string, string> = {
     PATH: process.env.PATH ?? '',
@@ -43,5 +43,14 @@ test('debug and malformed-frame logs omit synthetic content without changing out
     malformedDataLength: 49,
     contentAbsentFromTransport: true,
     contentAbsentFromConsole: true,
+    fileRecords: [
+      { event: 'server_starting' },
+      { event: 'server_startup_failed', code: 'ENOENT' },
+      { event: 'server_starting' },
+      { event: 'model_preparation_failed', code: 'model_load_failed' },
+      { event: 'server_started' },
+      { event: 'server_process_error' },
+      { event: 'server_process_exited', exitCode: 0xc0000005 },
+    ],
   });
 });
