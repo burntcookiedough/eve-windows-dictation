@@ -242,6 +242,57 @@ test.skipIf(process.platform !== 'win32')('shipped hotkey session monitor regist
   expect(result.stdout.toString().split(/\r?\n/)).toContain('ready');
 });
 
+test.skipIf(process.platform !== 'win32')('hotkey session monitor exits non-zero without ready when WTS registration fails', () => {
+  const exe = compileStubExe({}, source =>
+    source.replace(
+      'return WTSRegisterSessionNotification(hWnd, NOTIFY_FOR_THIS_SESSION);',
+      'return false;',
+    ));
+  const result = Bun.spawnSync([exe, 'hotkey-session'], {
+    stdin: Buffer.from('\n'),
+    windowsHide: true,
+  });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stdout.toString().split(/\r?\n/)).not.toContain('ready');
+});
+
+test.skipIf(process.platform !== 'win32')('hotkey session monitor exits non-zero without ready when power registration fails', () => {
+  const exe = compileStubExe({}, source =>
+    source.replace(
+      'return PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, ref subscription, out registration);',
+      'registration = IntPtr.Zero; return 5u;',
+    ));
+  const result = Bun.spawnSync([exe, 'hotkey-session'], {
+    stdin: Buffer.from('\n'),
+    windowsHide: true,
+  });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stdout.toString().split(/\r?\n/)).not.toContain('ready');
+});
+
+test.skipIf(process.platform !== 'win32')('hotkey session monitor publishes lock, unlock, disconnect, and connect on WM_WTSSESSION_CHANGE', () => {
+  const exe = compileStubExe({}, source =>
+    source.replace(
+      'Console.WriteLine("ready");',
+      `Console.WriteLine("ready");
+      PostMessage(sessionWindow, WM_WTSSESSION_CHANGE, new IntPtr(WTS_SESSION_LOCK), IntPtr.Zero);
+      PostMessage(sessionWindow, WM_WTSSESSION_CHANGE, new IntPtr(WTS_SESSION_UNLOCK), IntPtr.Zero);
+      PostMessage(sessionWindow, WM_WTSSESSION_CHANGE, new IntPtr(WTS_CONSOLE_DISCONNECT), IntPtr.Zero);
+      PostMessage(sessionWindow, WM_WTSSESSION_CHANGE, new IntPtr(WTS_CONSOLE_CONNECT), IntPtr.Zero);`,
+    ));
+  const result = Bun.spawnSync([exe, 'hotkey-session'], {
+    stdin: Buffer.from('\n'),
+    windowsHide: true,
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const lines = result.stdout.toString().trim().split(/\r?\n/);
+  expect(lines[0]).toBe('ready');
+  expect(lines.slice(1).map(line => line.split(' ')[0])).toEqual(['lock', 'unlock', 'disconnect', 'connect']);
+  for (const line of lines.slice(1)) {
+    expect(line).toMatch(/^(lock|unlock|disconnect|connect) [0-9]+$/);
+  }
+});
+
 test.skipIf(process.platform !== 'win32')('electron-builder packages paste-helper.exe into resources outside app.asar', async () => {
   const { createRequire } = await import('node:module');
   const { resolve } = await import('node:path');

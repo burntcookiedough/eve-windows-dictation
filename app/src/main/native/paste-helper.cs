@@ -507,9 +507,24 @@ public static class PasteHelperProgram {
   private const uint PBT_APMSUSPEND = 0x04;
   private const uint PBT_APMRESUMESUSPEND = 0x07;
   private const uint PBT_APMRESUMEAUTOMATIC = 0x12;
+  private const uint WM_CLOSE = 0x0010;
+  private const uint WM_WTSSESSION_CHANGE = 0x02B1;
+  private const uint WS_POPUP = 0x80000000;
+  private const uint WS_EX_TOOLWINDOW = 0x00000080;
+  private const uint WS_EX_NOACTIVATE = 0x08000000;
+  private const int NOTIFY_FOR_THIS_SESSION = 0;
+  private const int WTS_CONSOLE_CONNECT = 0x1;
+  private const int WTS_CONSOLE_DISCONNECT = 0x2;
+  private const int WTS_REMOTE_CONNECT = 0x3;
+  private const int WTS_REMOTE_DISCONNECT = 0x4;
+  private const int WTS_SESSION_LOCK = 0x7;
+  private const int WTS_SESSION_UNLOCK = 0x8;
 
   [UnmanagedFunctionPointer(CallingConvention.Winapi)]
   private delegate uint PowerNotifyCallback(IntPtr context, uint type, IntPtr setting);
+
+  [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+  private delegate IntPtr SessionWndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
   [StructLayout(LayoutKind.Sequential)]
   private struct PowerNotifySubscription {
@@ -517,19 +532,92 @@ public static class PasteHelperProgram {
     public IntPtr Context;
   }
 
-  // Keep the delegate rooted for the entire native registration.
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct WNDCLASSEX {
+    public uint cbSize;
+    public uint style;
+    public SessionWndProcDelegate lpfnWndProc;
+    public int cbClsExtra;
+    public int cbWndExtra;
+    public IntPtr hInstance;
+    public IntPtr hIcon;
+    public IntPtr hCursor;
+    public IntPtr hbrBackground;
+    public string lpszMenuName;
+    public string lpszClassName;
+    public IntPtr hIconSm;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct SESSION_MSG {
+    public IntPtr hwnd;
+    public uint message;
+    public IntPtr wParam;
+    public IntPtr lParam;
+    public uint time;
+    public int x;
+    public int y;
+    public uint lPrivate;
+  }
+
+  // Keep native callbacks rooted for the lifetime of the registration.
   private static readonly PowerNotifyCallback HotkeyPowerCallback = OnHotkeyPowerNotification;
+  private static readonly SessionWndProcDelegate HotkeySessionWndProc = OnHotkeySessionMessage;
   private static readonly object HotkeyNotificationGate = new object();
+  private static bool hotkeySessionReady;
 
   [DllImport("powrprof.dll")]
   private static extern uint PowerRegisterSuspendResumeNotification(uint flags, ref PowerNotifySubscription recipient, out IntPtr registration);
   [DllImport("powrprof.dll")]
   private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registration);
+  [DllImport("wtsapi32.dll", SetLastError = true)]
+  private static extern bool WTSRegisterSessionNotification(IntPtr hWnd, int dwFlags);
+  [DllImport("wtsapi32.dll", SetLastError = true)]
+  private static extern bool WTSUnRegisterSessionNotification(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern ushort RegisterClassEx(ref WNDCLASSEX lpwcx);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern bool UnregisterClass(string lpClassName, IntPtr hInstance);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern bool DestroyWindow(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")]
+  private static extern void PostQuitMessage(int nExitCode);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern int GetMessage(out SESSION_MSG message, IntPtr hwnd, uint filterMin, uint filterMax);
+  [DllImport("user32.dll")]
+  private static extern bool TranslateMessage(ref SESSION_MSG message);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern IntPtr DispatchMessage(ref SESSION_MSG message);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern IntPtr GetModuleHandle(string lpModuleName);
   [DllImport("kernel32.dll")]
   private static extern ulong GetTickCount64();
 
+  private static bool RegisterSessionNotification(IntPtr hWnd) {
+    return WTSRegisterSessionNotification(hWnd, NOTIFY_FOR_THIS_SESSION);
+  }
+
+  private static void UnregisterSessionNotification(IntPtr hWnd) {
+    WTSUnRegisterSessionNotification(hWnd);
+  }
+
+  private static uint RegisterPowerNotification(ref PowerNotifySubscription subscription, out IntPtr registration) {
+    return PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, ref subscription, out registration);
+  }
+
+  private static void UnregisterPowerNotification(IntPtr registration) {
+    PowerUnregisterSuspendResumeNotification(registration);
+  }
+
   private static void PublishHotkeySessionEvent(string name) {
     lock (HotkeyNotificationGate) {
+      if (!hotkeySessionReady) return;
       ulong tick = GetTickCount64();
       Console.WriteLine(name + " " + tick.ToString(CultureInfo.InvariantCulture));
     }
@@ -541,37 +629,120 @@ public static class PasteHelperProgram {
     return 0;
   }
 
-  private static int RunHotkeySessionMonitor() {
-    Microsoft.Win32.SessionSwitchEventHandler onSwitch = (sender, change) => {
-      switch (change.Reason) {
-        case Microsoft.Win32.SessionSwitchReason.SessionLock:
+  private static IntPtr OnHotkeySessionMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam) {
+    if (msg == WM_WTSSESSION_CHANGE) {
+      switch (wParam.ToInt32()) {
+        case WTS_SESSION_LOCK:
           PublishHotkeySessionEvent("lock");
           break;
-        case Microsoft.Win32.SessionSwitchReason.SessionUnlock:
+        case WTS_SESSION_UNLOCK:
           PublishHotkeySessionEvent("unlock");
           break;
-        case Microsoft.Win32.SessionSwitchReason.ConsoleConnect:
-        case Microsoft.Win32.SessionSwitchReason.RemoteConnect:
+        case WTS_CONSOLE_CONNECT:
+        case WTS_REMOTE_CONNECT:
           PublishHotkeySessionEvent("connect");
           break;
-        case Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect:
-        case Microsoft.Win32.SessionSwitchReason.RemoteDisconnect:
+        case WTS_CONSOLE_DISCONNECT:
+        case WTS_REMOTE_DISCONNECT:
           PublishHotkeySessionEvent("disconnect");
           break;
       }
-    };
-    Microsoft.Win32.SystemEvents.SessionSwitch += onSwitch;
-    IntPtr powerRegistration = IntPtr.Zero;
+      return IntPtr.Zero;
+    }
+    if (msg == WM_CLOSE) {
+      PostQuitMessage(0);
+      return IntPtr.Zero;
+    }
+    return DefWindowProc(hWnd, msg, wParam, lParam);
+  }
+
+  private static int RunHotkeySessionMonitor() {
+    ManualResetEvent started = new ManualResetEvent(false);
+    IntPtr sessionWindow = IntPtr.Zero;
+    Exception startupError = null;
+    int stopping = 0;
+    string className = "EveHotkeySessionWindow_" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+
+    Thread messageThread = new Thread(delegate() {
+      IntPtr hInstance = GetModuleHandle(null);
+      bool classRegistered = false;
+      bool wtsRegistered = false;
+      bool ready = false;
+      IntPtr hwnd = IntPtr.Zero;
+      IntPtr powerRegistration = IntPtr.Zero;
+      try {
+        WNDCLASSEX wc = new WNDCLASSEX();
+        wc.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
+        wc.lpfnWndProc = HotkeySessionWndProc;
+        wc.hInstance = hInstance;
+        wc.lpszClassName = className;
+        if (RegisterClassEx(ref wc) == 0) {
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        classRegistered = true;
+
+        hwnd = CreateWindowEx(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, className, "", WS_POPUP,
+          0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero);
+        if (hwnd == IntPtr.Zero) {
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        if (!RegisterSessionNotification(hwnd)) {
+          int wtsError = Marshal.GetLastWin32Error();
+          throw wtsError != 0 ? (Exception)new Win32Exception(wtsError)
+            : new InvalidOperationException("WTSRegisterSessionNotification failed.");
+        }
+        wtsRegistered = true;
+
+        PowerNotifySubscription subscription = new PowerNotifySubscription { Callback = HotkeyPowerCallback };
+        uint status = RegisterPowerNotification(ref subscription, out powerRegistration);
+        if (status != 0) throw new Win32Exception(unchecked((int)status));
+
+        sessionWindow = hwnd;
+        lock (HotkeyNotificationGate) {
+          Console.WriteLine("ready");
+          hotkeySessionReady = true;
+        }
+        ready = true;
+        started.Set();
+
+        SESSION_MSG message;
+        while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) {
+          TranslateMessage(ref message);
+          DispatchMessage(ref message);
+        }
+      } catch (Exception ex) {
+        if (!ready) {
+          startupError = ex;
+          started.Set();
+        }
+      } finally {
+        lock (HotkeyNotificationGate) { hotkeySessionReady = false; }
+        if (powerRegistration != IntPtr.Zero) UnregisterPowerNotification(powerRegistration);
+        if (wtsRegistered) UnregisterSessionNotification(hwnd);
+        if (hwnd != IntPtr.Zero) DestroyWindow(hwnd);
+        if (classRegistered) UnregisterClass(className, hInstance);
+      }
+      if (ready && Volatile.Read(ref stopping) == 0) Environment.Exit(3);
+    });
+    messageThread.IsBackground = true;
+    messageThread.Start();
+
+    if (!started.WaitOne(5000)) {
+      throw new TimeoutException("Hotkey session monitor startup timed out.");
+    }
+    if (startupError != null) {
+      messageThread.Join(1000);
+      throw startupError;
+    }
+
     try {
-      PowerNotifySubscription subscription = new PowerNotifySubscription { Callback = HotkeyPowerCallback };
-      uint status = PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, ref subscription, out powerRegistration);
-      if (status != 0) throw new Win32Exception(unchecked((int)status));
-      Console.WriteLine("ready");
       // The parent keeps stdin open for the lifetime of the keyboard hook.
       while (Console.ReadLine() != null) {}
     } finally {
-      if (powerRegistration != IntPtr.Zero) PowerUnregisterSuspendResumeNotification(powerRegistration);
-      Microsoft.Win32.SystemEvents.SessionSwitch -= onSwitch;
+      Interlocked.Exchange(ref stopping, 1);
+      if (sessionWindow != IntPtr.Zero) PostMessage(sessionWindow, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+      messageThread.Join(2000);
     }
     return 0;
   }
