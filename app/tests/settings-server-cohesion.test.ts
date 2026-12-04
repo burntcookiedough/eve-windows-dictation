@@ -20,6 +20,43 @@ const appCss = source('../src/renderer/app/app.css');
 const primaryPage = source('../src/renderer/app/components/PrimaryPage.svelte');
 
 describe('Settings server and diagnostics contracts', () => {
+  test('Troubleshooting shows progress for a pending download without a phase', async () => {
+    const pendingStatus = settingsView.match(/{#if engineFailure}[\s\S]*?{\/if}/)?.[0];
+    if (!pendingStatus) throw new Error('Missing Troubleshooting readiness message');
+    const readinessUrl = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
+    const { js } = compile(`
+      <script>
+        import { formatReadinessMessage, getModelProgressPhase, getReadinessMessage, selectReadinessFailure } from ${JSON.stringify(readinessUrl)};
+        let { currentServerSnapshot } = $props();
+        let sharedEngineStatus = $derived(currentServerSnapshot.engineStatus);
+        let engineFailure = $derived(selectReadinessFailure(currentServerSnapshot));
+      </script>
+      ${pendingStatus}
+    `, { generate: 'server' });
+
+    const fixtureDir = mkdtempSync(join(tmpdir(), 'eve-settings-pending-status-'));
+    try {
+      const fixture = join(fixtureDir, 'pending-status.mjs');
+      writeFileSync(fixture, js.code.replace('svelte/internal/server', import.meta.resolve('svelte/internal/server')));
+      const { default: PendingStatus } = await import(pathToFileURL(fixture).href);
+      const currentServerSnapshot: ServerStatePayload = {
+        status: 'running',
+        managed: true,
+        engineStatus: {
+          current: 'whisper',
+          status: 'ready',
+          pending: { engine: 'whisper', model: 'large-v3-turbo', status: 'loading' },
+        },
+        modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'downloading', progress_percent: 42 },
+      };
+
+      const { body } = render(PendingStatus, { props: { currentServerSnapshot } });
+      expect(body).toContain('Downloading model (42%). Keep Eve open until the download finishes.');
+    } finally {
+      rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
   test('the GPU setup card tells users to restart Eve after CPU fallback fails', async () => {
     // Render the production status paragraph with the failed replacement server's state.
     const status = settingsView.match(/<p data-gpu-pack-status>[\s\S]*?<\/p>/)?.[0];

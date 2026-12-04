@@ -25,6 +25,7 @@ import { buildHotwordsPrompt } from '../shared/hotwords.js';
 import { getAudioFrameLevel } from '../shared/audio-level.js';
 import {
   formatReadinessMessage,
+  getModelProgressPhase,
   getReadinessMessage,
   selectReadinessFailure,
 } from '../shared/readiness-messages.js';
@@ -245,17 +246,10 @@ async function startRecording(
   ) {
     const engineStatus = serverState?.engineStatus;
     const modelDownload = serverState?.modelDownload;
-    const isDownloading =
-      modelDownload?.phase === 'downloading' ||
-      modelDownload?.status === 'downloading';
-    const code = isDownloading
-      ? 'downloading'
-      : modelDownload?.phase === 'checking'
-        ? 'checking'
-        : 'engine_not_ready';
+    const code = getModelProgressPhase(modelDownload) ?? 'engine_not_ready';
     const message = formatReadinessMessage(
       getReadinessMessage(code, {
-        percent: isDownloading ? modelDownload?.progress_percent : undefined,
+        percent: code === 'downloading' ? modelDownload?.progress_percent : undefined,
         model: modelDownload?.model,
       }),
     );

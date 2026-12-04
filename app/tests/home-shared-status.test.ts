@@ -32,6 +32,27 @@ const packageJson = source('../package.json');
 const serverVersion = source('../../server/src/version.py');
 
 describe('Home and shared server status', () => {
+  test('announces model loading when the completed download still reports downloading', () => {
+    const state: ServerStatePayload = {
+      status: 'running',
+      managed: true,
+      engineStatus: { current: 'whisper', status: 'loading' },
+      modelDownload: {
+        model: 'large-v3-turbo',
+        size_gb: 1.5,
+        status: 'downloading',
+        phase: 'loading',
+        progress_percent: 100,
+      },
+    };
+
+    const phase = getServerStatusPhase(state);
+    expect(phase).toBe('loading');
+    expect(getServerStatusAnnouncement(phase, state)).toBe(
+      'Preparing large-v3-turbo. Keep Eve open and try again in a moment.',
+    );
+  });
+
   test('publishes updated announcements when paste readiness changes within Ready', async () => {
     const degraded: ServerStatePayload = {
       status: 'running', managed: true, engineStatus: { current: 'whisper', status: 'ready' },

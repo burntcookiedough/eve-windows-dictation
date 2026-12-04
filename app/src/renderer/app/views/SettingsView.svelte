@@ -34,6 +34,7 @@
   import { HOTWORDS_WARNING_THRESHOLD, formatHotwordsCsl, parseHotwordsCsl } from '$shared/hotwords';
   import {
     formatReadinessMessage,
+    getModelProgressPhase,
     getReadinessMessage,
     resolveReadinessErrorCode,
     selectReadinessFailure,
@@ -235,11 +236,10 @@
   );
   let enginePendingMessage = $derived.by(() => {
     const download = currentServerSnapshot?.modelDownload;
-    const isDownloading = download?.phase === 'downloading' || download?.status === 'downloading';
-    const isChecking = download?.phase === 'checking';
+    const phase = getModelProgressPhase(download);
     if (stagedPreset) {
       if (enginePreparationActive || engineApplying) {
-        if (isDownloading) {
+        if (phase === 'downloading') {
           return formatReadinessMessage(
             getReadinessMessage('downloading', {
               percent: download?.progress_percent,
@@ -251,16 +251,13 @@
       }
       return `${stagedPreset.label} is selected and waiting to be applied.`;
     }
-    if (isDownloading) {
+    if (phase) {
       return formatReadinessMessage(
-        getReadinessMessage('downloading', {
+        getReadinessMessage(phase, {
           percent: download?.progress_percent,
           model: download?.model,
         }),
       );
-    }
-    if (isChecking) {
-      return formatReadinessMessage(getReadinessMessage('checking', { model: download?.model }));
     }
     if (enginePreparationActive || engineApplying || sharedEngineStatus?.status === 'loading' || (!!sharedEngineStatus?.pending && sharedEngineStatus.pending.status !== 'error')) {
       return formatReadinessMessage(getReadinessMessage('loading'));
@@ -1300,7 +1297,8 @@
                   {#if engineFailure}
                     <span>{engineFailure.formatted}</span>
                   {:else if sharedEngineStatus.pending && sharedEngineStatus.pending.status !== 'error'}
-                    <span>{formatReadinessMessage(getReadinessMessage(currentServerSnapshot?.modelDownload?.phase === 'downloading' ? 'downloading' : 'loading', { percent: currentServerSnapshot?.modelDownload?.progress_percent }))}</span>
+                    {@const download = currentServerSnapshot?.modelDownload}
+                    <span>{formatReadinessMessage(getReadinessMessage(getModelProgressPhase(download) ?? 'loading', { percent: download?.progress_percent }))}</span>
                   {/if}
                   {#if sharedEngineStatus.info}
                     {#if sharedEngineStatus.info.gpu_vram_gb != null}

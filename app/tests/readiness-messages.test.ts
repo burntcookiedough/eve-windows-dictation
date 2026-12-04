@@ -406,7 +406,7 @@ describe('selectReadinessFailure priority and Settings status label', () => {
     })).toBeNull();
   });
 
-  test('Settings serverStatusLabel derives from shared phase and never shows preparing on terminal 401', async () => {
+  test('Settings shows loading and terminal failures from the current server snapshot', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'eve-settings-status-label-'));
     try {
       const settingsSource = readFileSync(new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url), 'utf8');
@@ -423,7 +423,7 @@ describe('selectReadinessFailure priority and Settings status label', () => {
       const statusUrl = new URL('../src/renderer/app/server-status.ts', import.meta.url).href;
       const txUrl = new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url).href;
       const input = `
-        import { formatReadinessMessage, getReadinessMessage, selectReadinessFailure } from '${readinessUrl}';
+        import { formatReadinessMessage, getModelProgressPhase, getReadinessMessage, selectReadinessFailure } from '${readinessUrl}';
         import { getServerStatusPhase } from '${statusUrl}';
         import { enginePreparationPhase } from '${txUrl}';
         export function evaluateSettingsStatus(serverState, engineStatusOverride = null) {
@@ -458,6 +458,23 @@ describe('selectReadinessFailure priority and Settings status label', () => {
       const outPath = join(workDir, 'settingsStatus.mjs');
       writeFileSync(outPath, compiled);
       const { evaluateSettingsStatus } = await import(pathToFileURL(outPath).href);
+
+      const loading = evaluateSettingsStatus({
+        status: 'running',
+        managed: true,
+        engineStatus: { current: 'whisper', status: 'loading' },
+        modelDownload: {
+          model: 'large-v3-turbo',
+          size_gb: 1.5,
+          status: 'downloading',
+          phase: 'loading',
+          progress_percent: 100,
+        },
+      });
+      expect(loading.serverStatusLabel).toBe('running · preparing model');
+      expect(loading.enginePendingMessage).toBe(
+        'Preparing large-v3-turbo. Keep Eve open and try again in a moment.',
+      );
 
       const terminal401 = evaluateSettingsStatus({
         status: 'running',

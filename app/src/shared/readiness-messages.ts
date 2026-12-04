@@ -38,6 +38,12 @@ export interface ReadinessErrorInput {
   serverError?: string | null;
 }
 
+export function getModelProgressPhase(model?: ModelDownloadState): 'checking' | 'downloading' | 'loading' | null {
+  const phase = model?.phase;
+  if (phase === 'checking' || phase === 'downloading' || phase === 'loading') return phase;
+  return phase === undefined && model?.status === 'downloading' ? 'downloading' : null;
+}
+
 const DEFAULT_ERROR_MESSAGE: ReadinessMessage = {
   title: 'Speech setup needs attention',
   nextStep: 'Try again in Settings, or restart Eve.',
