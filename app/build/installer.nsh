@@ -289,10 +289,13 @@ Function eveBeginDownload
   Push $0
   !insertmacro EVE_HIDE $evePage 1004
   !insertmacro EVE_HIDE $evePage 1006
-  ; Inetc finds the page even while hidden. Its child cannot paint on screen
-  ; until the first style pass shows the page again.
-  ShowWindow $evePage ${SW_HIDE}
   ${StdUtils.TimerCreate} $eveDownloadTimer eveStyleDownload 100
+  ; Inetc finds the page even while hidden. Its child cannot paint on screen
+  ; until the first style pass shows the page again. Without a timer, keep the
+  ; page visible so the unstyled Inetc bar still shows progress.
+  ${If} $eveDownloadTimer != "error"
+    ShowWindow $evePage ${SW_HIDE}
+  ${EndIf}
   Pop $0
 FunctionEnd
 
