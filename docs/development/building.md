@@ -168,8 +168,8 @@ and lifecycle evidence, which still require separate authorization.
 
 ### Hosted lifecycle candidate retention and upload controls
 
-The [beta.4 candidate plan](../architecture/eve-beta4-release-plan.md) identifies the
-current candidate tag and the approvals for exact-source lifecycle and retention.
+The [beta.5 release plan](../architecture/eve-beta5-release-plan.md) records the
+latest release tag and describes the approvals for exact-source lifecycle and retention.
 
 Manual `workflow_dispatch` runs of the installer lifecycle gate require an exact
 `expected_commit` 40-character lowercase SHA matching both the workflow event and
@@ -231,8 +231,8 @@ with `candidate_source` and its numeric `candidate_id`.
 - For `retained`, supply the Actions artifact ID from a successful trunk installer
   lifecycle dispatch. The gate verifies the run identity, artifact ZIP digest and
   size, required file set, provenance, phase results, manifest hashes, and staged
-  bytes. The [beta.4 candidate plan](../architecture/eve-beta4-release-plan.md) provides
-  the dispatch inputs.
+  bytes. See the [beta.5 release plan](../architecture/eve-beta5-release-plan.md) for
+  example dispatch inputs.
 - For `published`, the supported release is `v0.8.2-alpha.9` (release ID
   `429752581`, build SHA `b557f7dd772923d35612bde5d32bf8d9103ef42d`, manifest digest
   `e180604fd9e59bbbe8ca6adb0929b2762883115ba908e30e74e421aaddab61ab`).
