@@ -503,24 +503,74 @@ public static class PasteHelperProgram {
     }
   }
 
+  private const uint DEVICE_NOTIFY_CALLBACK = 2;
+  private const uint PBT_APMSUSPEND = 0x04;
+  private const uint PBT_APMRESUMESUSPEND = 0x07;
+  private const uint PBT_APMRESUMEAUTOMATIC = 0x12;
+
+  [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+  private delegate uint PowerNotifyCallback(IntPtr context, uint type, IntPtr setting);
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct PowerNotifySubscription {
+    public PowerNotifyCallback Callback;
+    public IntPtr Context;
+  }
+
+  // Keep the delegate rooted for the entire native registration.
+  private static readonly PowerNotifyCallback HotkeyPowerCallback = OnHotkeyPowerNotification;
+  private static readonly object HotkeyNotificationGate = new object();
+
+  [DllImport("powrprof.dll")]
+  private static extern uint PowerRegisterSuspendResumeNotification(uint flags, ref PowerNotifySubscription recipient, out IntPtr registration);
+  [DllImport("powrprof.dll")]
+  private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registration);
+  [DllImport("kernel32.dll")]
+  private static extern ulong GetTickCount64();
+
+  private static void PublishHotkeySessionEvent(string name) {
+    lock (HotkeyNotificationGate) {
+      ulong tick = GetTickCount64();
+      Console.WriteLine(name + " " + tick.ToString(CultureInfo.InvariantCulture));
+    }
+  }
+
+  private static uint OnHotkeyPowerNotification(IntPtr context, uint type, IntPtr setting) {
+    if (type == PBT_APMSUSPEND) PublishHotkeySessionEvent("suspend");
+    if (type == PBT_APMRESUMEAUTOMATIC || type == PBT_APMRESUMESUSPEND) PublishHotkeySessionEvent("resume");
+    return 0;
+  }
+
   private static int RunHotkeySessionMonitor() {
     Microsoft.Win32.SessionSwitchEventHandler onSwitch = (sender, change) => {
       switch (change.Reason) {
+        case Microsoft.Win32.SessionSwitchReason.SessionLock:
+          PublishHotkeySessionEvent("lock");
+          break;
+        case Microsoft.Win32.SessionSwitchReason.SessionUnlock:
+          PublishHotkeySessionEvent("unlock");
+          break;
         case Microsoft.Win32.SessionSwitchReason.ConsoleConnect:
         case Microsoft.Win32.SessionSwitchReason.RemoteConnect:
-          Console.WriteLine("connected");
+          PublishHotkeySessionEvent("connect");
           break;
         case Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect:
         case Microsoft.Win32.SessionSwitchReason.RemoteDisconnect:
-          Console.WriteLine("disconnected");
+          PublishHotkeySessionEvent("disconnect");
           break;
       }
     };
     Microsoft.Win32.SystemEvents.SessionSwitch += onSwitch;
+    IntPtr powerRegistration = IntPtr.Zero;
     try {
+      PowerNotifySubscription subscription = new PowerNotifySubscription { Callback = HotkeyPowerCallback };
+      uint status = PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, ref subscription, out powerRegistration);
+      if (status != 0) throw new Win32Exception(unchecked((int)status));
+      Console.WriteLine("ready");
       // The parent keeps stdin open for the lifetime of the keyboard hook.
       while (Console.ReadLine() != null) {}
     } finally {
+      if (powerRegistration != IntPtr.Zero) PowerUnregisterSuspendResumeNotification(powerRegistration);
       Microsoft.Win32.SystemEvents.SessionSwitch -= onSwitch;
     }
     return 0;

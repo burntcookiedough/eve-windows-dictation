@@ -233,6 +233,15 @@ test.skipIf(process.platform !== 'win32')('shipped paste-helper.exe rejects inva
   expect(badMode.exitCode).toBe(1);
 });
 
+test.skipIf(process.platform !== 'win32')('shipped hotkey session monitor registers and exits on stdin EOF', () => {
+  const result = Bun.spawnSync([shippedExe, 'hotkey-session'], {
+    stdin: Buffer.from('\n'),
+    windowsHide: true,
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().split(/\r?\n/)).toContain('ready');
+});
+
 test.skipIf(process.platform !== 'win32')('electron-builder packages paste-helper.exe into resources outside app.asar', async () => {
   const { createRequire } = await import('node:module');
   const { resolve } = await import('node:path');

@@ -1,5 +1,8 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
+import * as childProcess from 'node:child_process';
+import * as os from 'node:os';
+import { PassThrough } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
@@ -15,23 +18,53 @@ type KeyboardEvent = {
 };
 
 const powerMonitor = new EventEmitter();
-const sessionConnection = new EventEmitter();
-let currentHook: MockKeyboardHook;
+let currentHook: MockKeyboardHook | undefined;
+let startFailures = 0;
+let failStop = false;
 class MockKeyboardHook extends EventEmitter {
-  start() { currentHook = this; }
-  stop() {}
+  start() {
+    if (currentHook) return;
+    if (startFailures > 0) {
+      startFailures--;
+      throw new Error('Synthetic native hook start failure');
+    }
+    currentHook = this;
+  }
+  stop() {
+    if (failStop) throw new Error('Synthetic native hook stop failure');
+    if (currentHook === this) currentHook = undefined;
+  }
 }
+
+class MockSessionHelper extends EventEmitter {
+  stdin = new PassThrough();
+  stdout = new PassThrough();
+
+  send(event: string, tick = Date.now()) {
+    const line = event === 'ready' ? 'ready\n' : event + ' ' + tick + '\n';
+    this.stdout.emit('data', Buffer.from(line));
+  }
+}
+let session: MockSessionHelper;
 
 mock.module('electron', () => ({
   powerMonitor,
   app: new EventEmitter(),
 }));
 
-mock.module('../../src/main/services/hotkey-session.js', () => ({
-  watchSessionConnection: (listener: (connected: boolean) => void) => {
-    sessionConnection.on('change', listener);
-    return () => sessionConnection.off('change', listener);
+mock.module('node:os', () => ({ ...os, uptime: () => Date.now() / 1000 }));
+
+mock.module('node:child_process', () => ({
+  ...childProcess,
+  spawn: (_path: string, [mode]: string[]) => {
+    if (mode !== 'hotkey-session') throw new Error('Unexpected helper invocation');
+    session = new MockSessionHelper();
+    return session;
   },
+}));
+
+mock.module('../../src/main/services/paste-helper.js', () => ({
+  resolvePasteHelperPath: () => 'mock-helper.exe',
 }));
 
 mock.module('uiohook-napi', () => ({
@@ -76,12 +109,13 @@ test('a tap rejected during delivery cannot seed Long or release Quick', () => {
     onDoubleTap: () => { events.push('long'); return true; },
     onLongShortcut: () => { events.push('long shortcut'); return true; },
   });
-  const down = (code: number) => currentHook.emit('keydown', keyEvent(code));
-  const up = (code: number) => currentHook.emit('keyup', keyEvent(code));
+  const down = (code: number) => currentHook?.emit('keydown', keyEvent(code));
+  const up = (code: number) => currentHook?.emit('keyup', keyEvent(code));
   try {
     down(29);
     down(3675);
     down(100); // A non-modifier resolves the prefix while delivery is still busy.
+    up(100);
     finalizing = false;
     down(3675); // Auto-repeat while the rejected press is still held.
     up(3675);
@@ -111,15 +145,18 @@ function dispatchProbe(callbacks: HotkeyCallbacks) {
     return id as unknown as ReturnType<typeof setTimeout>;
   });
   const cancel = spyOn(globalThis, 'clearTimeout').mockImplementation(id => { timers.delete(Number(id)); });
+  currentHook = undefined;
   setupHotkeyService(callbacks);
+  session.send('ready');
   return {
     down: (code: number, flags: Partial<KeyboardEvent> = {}) =>
-      currentHook.emit('keydown', { ...keyEvent(code), time: now, ...flags }),
-    up: (code: number) => currentHook.emit('keyup', { ...keyEvent(code), time: now }),
-    queueDown: (code: number, flags: Partial<KeyboardEvent> = {}) => {
+      currentHook?.emit('keydown', { ...keyEvent(code), time: now >>> 0, ...flags }),
+    up: (code: number) => currentHook?.emit('keyup', { ...keyEvent(code), time: now >>> 0 }),
+    session: (event: string, tick = now - 1) => session.send(event, tick),
+    queueEdge: (code: number, direction: 'keydown' | 'keyup' = 'keydown', flags: Partial<KeyboardEvent> = {}) => {
       const hook = currentHook;
-      const event = { ...keyEvent(code), time: now, ...flags };
-      return () => hook.emit('keydown', event);
+      const event = { ...keyEvent(code), time: now >>> 0, ...flags };
+      return () => hook?.emit(direction, event);
     },
     advance: (ms: number) => {
       const end = now + ms;
@@ -133,6 +170,8 @@ function dispatchProbe(callbacks: HotkeyCallbacks) {
     },
     close: () => {
       unregisterHotkey();
+      startFailures = 0;
+      failStop = false;
       resetKeyState();
       schedule.mockRestore();
       cancel.mockRestore();
@@ -230,6 +269,9 @@ test('custom hotkeys defer a modifier prefix and dispatch a non-overlapping Quic
     p.advance(9);
     p.down(100);
     expect(p.events).toEqual([['long', 1009, 1009]]);
+    p.up(100);
+    p.up(3676);
+    p.up(56);
     resetKeyState();
     hotkeys.longHotkey = DEFAULT_SETTINGS.longHotkey;
     p.down(56);
@@ -264,26 +306,28 @@ test('reset and hook shutdown discard pending Quick callbacks', () => {
   }
 });
 
-test('same-tick queued Shift leaves Quick intact, and fresh same-tick Shift selects Long', () => {
+test('same-tick queued Shift leaves Quick intact, and later fresh Shift selects Long', () => {
   const p = recordDispatches();
   try {
-    const queuedShift = p.queueDown(42);
-    powerMonitor.emit('suspend');
-    powerMonitor.emit('resume');
+    const queuedShift = p.queueEdge(42);
+    p.session('suspend');
+    p.session('resume', 1000);
     queuedShift();
+    p.advance(1);
     p.down(29, { shiftKey: true });
     p.down(3675, { shiftKey: true });
     p.advance(14);
     p.up(3675);
     p.up(29);
-    expect(p.events).toEqual([['quick', 1014, 1000], ['release', 1014]]);
+    p.up(42);
+    expect(p.events).toEqual([['quick', 1015, 1001], ['release', 1015]]);
 
     p.advance(500);
     p.down(29);
     p.down(3675);
     p.down(42);
     p.advance(14);
-    expect(p.events.at(-1)).toEqual(['long', 1514, 1514]);
+    expect(p.events.at(-1)).toEqual(['long', 1515, 1515]);
   } finally {
     p.close();
   }
@@ -295,8 +339,8 @@ test('carried Ctrl and the carried trigger stay inactive until their own release
     hotkeys.hotkey = { ...DEFAULT_SETTINGS.hotkey, keycode: 100 };
     p.down(29);
     p.down(100);
-    powerMonitor.emit('lock-screen');
-    powerMonitor.emit('unlock-screen');
+    p.session('lock');
+    p.session('unlock');
 
     p.down(29);
     p.up(100);
@@ -314,25 +358,93 @@ test('carried Ctrl and the carried trigger stay inactive until their own release
   }
 });
 
-test('a missed left Ctrl release cannot strand a fresh right Ctrl+Win', () => {
+test('a delayed release for carried left Ctrl leaves a fresh right Ctrl+Win usable', () => {
   const p = recordDispatches();
   try {
     p.down(29);
-    powerMonitor.emit('lock-screen');
-    powerMonitor.emit('unlock-screen');
-
-    p.down(29);
-    p.down(3675);
-    p.advance(14);
-    p.up(3675);
-    expect(p.events).toEqual([]);
+    p.session('lock');
+    p.session('unlock');
 
     p.down(3613);
+    p.up(29);
     p.down(3675);
     p.advance(14);
     p.up(3675);
     p.up(3613);
-    expect(p.events).toEqual([['quick', 1028, 1014], ['release', 1028]]);
+    expect(p.events).toEqual([['quick', 1014, 1000], ['release', 1014]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('fresh input survives a key timestamp wrap at wake', () => {
+  const p = recordDispatches();
+  try {
+    p.advance(0xffffffff - 1000);
+    p.session('suspend');
+    p.session('resume', 0xffffffff);
+    p.down(42);
+    p.advance(1);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    expect(p.events).toEqual([['quick', 0x10000000e, 0]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('a queued carried release clears the key for the first physical re-press', () => {
+  const p = recordDispatches();
+  try {
+    p.down(29);
+    p.session('lock');
+    const carriedRelease = p.queueEdge(29, 'keyup');
+    p.session('unlock', 1000);
+    carriedRelease();
+    p.advance(1);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    expect(p.events).toEqual([['quick', 1015, 1001]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('the first repeat of a trigger whose initial down was queued stays inactive', () => {
+  const p = recordDispatches();
+  try {
+    hotkeys.hotkey = { ...DEFAULT_SETTINGS.hotkey, keycode: 100, ctrlKey: false };
+    const carriedDown = p.queueEdge(100);
+    p.session('lock');
+    p.session('unlock', 1000);
+    carriedDown();
+    p.advance(1);
+    p.down(100);
+    expect(p.events).toEqual([]);
+
+    p.up(100);
+    p.down(100);
+    expect(p.events).toEqual([['quick', 1001, 1001]]);
+  } finally {
+    p.close();
+  }
+});
+
+test.each([true, false])('a fresh Ctrl pressed before the JS wake remains fresh when delivered early=%p', deliveredEarly => {
+  const p = recordDispatches();
+  try {
+    p.session('suspend');
+    p.advance(15);
+    const ctrl = p.queueEdge(29);
+    if (deliveredEarly) ctrl();
+    p.advance(2);
+    p.session('resume', 1000);
+    if (!deliveredEarly) ctrl();
+    p.down(3675);
+    p.advance(14);
+    expect(p.events).toEqual([['quick', 1031, 1017]]);
   } finally {
     p.close();
   }
@@ -342,17 +454,16 @@ test('queued Ctrl+F17 uses event order for dispatch and capture, including after
   const p = recordDispatches();
   try {
     hotkeys.hotkey = { ...DEFAULT_SETTINGS.hotkey, keycode: 100 };
-    const queuedBeforeResume = p.queueDown(100, { altKey: true });
-    powerMonitor.emit('suspend');
-    powerMonitor.emit('resume');
-
     const capture = startHotkeyCapture();
-    queuedBeforeResume();
-    const ctrlDown = p.queueDown(29);
-    const f17Down = p.queueDown(100, { shiftKey: true });
-    ctrlDown();
-    f17Down();
-    expect(p.events).toEqual([['quick', 1000, 1000]]);
+    p.session('suspend');
+    p.down(100, { altKey: true });
+    p.up(100);
+    p.advance(1);
+    p.down(29);
+    p.down(100, { shiftKey: true });
+    p.session('resume', 1000);
+
+    expect(p.events).toEqual([['quick', 1001, 1001]]);
     await expect(capture).resolves.toMatchObject({
       hotkey: { keycode: 100, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false },
     });
@@ -360,32 +471,24 @@ test('queued Ctrl+F17 uses event order for dispatch and capture, including after
     p.up(100);
     p.advance(500);
     p.down(100);
-    expect(p.events.slice(1)).toEqual([['release', 1000], ['quick', 1500, 1500]]);
+    expect(p.events.slice(1)).toEqual([['release', 1001], ['quick', 1501, 1501]]);
   } finally {
     p.close();
   }
 });
 
-const interruptions: Array<{
-  name: string;
-  pause: () => void;
-  resume: () => void;
-  companion: () => void;
-}> = [
-  { name: 'lock', pause: () => powerMonitor.emit('lock-screen'), resume: () => powerMonitor.emit('unlock-screen'),
-    companion: () => powerMonitor.emit('resume') },
-  { name: 'suspend', pause: () => powerMonitor.emit('suspend'), resume: () => powerMonitor.emit('resume'),
-    companion: () => powerMonitor.emit('unlock-screen') },
-  { name: 'disconnect', pause: () => sessionConnection.emit('change', false), resume: () => sessionConnection.emit('change', true),
-    companion: () => powerMonitor.emit('resume') },
+const interruptions = [
+  { name: 'lock', pause: 'lock', wake: 'unlock', companion: 'resume' },
+  { name: 'suspend', pause: 'suspend', wake: 'resume', companion: 'resume' },
+  { name: 'disconnect', pause: 'disconnect', wake: 'connect', companion: 'unlock' },
 ];
 
-test.each(interruptions)('$name discards pending Quick and ends accepted holds without resetting a fresh Quick', ({ pause, resume, companion }) => {
+test.each(interruptions)('$name discards pending Quick and ends accepted holds without resetting a fresh Quick', ({ pause, wake, companion }) => {
   const p = recordDispatches();
   try {
     p.down(29);
     p.down(3675);
-    pause(); // The press is still pending, so there is no hold to end.
+    p.session(pause); // The press is still pending, so there is no hold to end.
     p.advance(20);
     p.up(29);
     p.up(3675);
@@ -394,21 +497,21 @@ test.each(interruptions)('$name discards pending Quick and ends accepted holds w
     p.advance(20);
     expect(p.events).toEqual([]);
 
-    resume();
+    p.session(wake);
     p.up(29);
     p.up(3675);
     p.down(29);
     p.down(3675);
     p.advance(6);
-    companion();
+    p.session(companion);
     p.advance(7);
     expect(p.events).toEqual([]);
     p.advance(1);
     expect(p.events).toEqual([['quick', 1054, 1040]]);
 
-    pause();
-    pause();
-    resume();
+    p.session(pause);
+    p.session(pause);
+    p.session(wake);
     p.up(29);
     p.up(3675);
     expect(p.events).toEqual([['quick', 1054, 1040], ['release', 1054]]);
@@ -420,9 +523,9 @@ test.each(interruptions)('$name discards pending Quick and ends accepted holds w
 test('wake waits for both observed sleep and lock to clear', () => {
   const p = recordDispatches();
   try {
-    powerMonitor.emit('lock-screen');
-    powerMonitor.emit('suspend');
-    powerMonitor.emit('resume');
+    p.session('lock');
+    p.session('suspend');
+    p.session('resume');
     p.down(29);
     p.down(3675);
     p.advance(20);
@@ -430,11 +533,91 @@ test('wake waits for both observed sleep and lock to clear', () => {
     p.up(3675);
     expect(p.events).toEqual([]);
 
-    powerMonitor.emit('unlock-screen');
+    p.session('unlock');
     p.down(29);
     p.down(3675);
     p.advance(14);
     expect(p.events).toEqual([['quick', 1034, 1020]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('a wake keeps dispatch and capture working if stopping the native hook would fail', async () => {
+  const p = recordDispatches();
+  try {
+    failStop = true;
+    p.session('suspend');
+    p.session('resume');
+    p.session('unlock');
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual([['quick', 1014, 1000], ['release', 1014]]);
+
+    const capture = startHotkeyCapture();
+    p.down(100);
+    await expect(capture).resolves.toMatchObject({ hotkey: { keycode: 100 } });
+  } finally {
+    failStop = false;
+    p.close();
+  }
+});
+
+test('a failed native start retries once, then the next wake restores dispatch and capture', async () => {
+  startFailures = 2;
+  const p = recordDispatches();
+  try {
+    await expect(startHotkeyCapture()).rejects.toThrow('Global keyboard hook is unavailable');
+    p.advance(1000);
+    const attempt = startHotkeyCapture();
+    p.down(99);
+    await expect(attempt).rejects.toThrow('Global keyboard hook is unavailable');
+
+    p.session('resume');
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    p.up(3675);
+    p.up(29);
+    expect(p.events).toEqual([['quick', 2014, 2000], ['release', 2014]]);
+
+    const capture = startHotkeyCapture();
+    p.down(100);
+    await expect(capture).resolves.toMatchObject({ hotkey: { keycode: 100 } });
+  } finally {
+    p.close();
+  }
+});
+
+test('the scheduled retry restores hotkeys without waiting for a wake', () => {
+  startFailures = 1;
+  const p = recordDispatches();
+  try {
+    p.advance(1000);
+    p.down(29);
+    p.down(3675);
+    p.advance(14);
+    expect(p.events).toEqual([['quick', 2014, 2000]]);
+  } finally {
+    p.close();
+  }
+});
+
+test('Electron lock and wake still recover if the native session watcher exits', () => {
+  const p = recordDispatches();
+  try {
+    session.emit('close');
+    p.down(42);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    p.advance(1);
+    p.down(29, { shiftKey: true });
+    p.down(3675, { shiftKey: true });
+    p.advance(14);
+    expect(p.events).toEqual([['quick', 1015, 1001]]);
   } finally {
     p.close();
   }
@@ -487,10 +670,7 @@ test.each(['quick', 'long'])('power transitions keep an active %s toggle recordi
   try {
     press();
     expect(p.events).toEqual([`start ${mode}`]);
-    powerMonitor.emit('lock-screen');
-    powerMonitor.emit('suspend');
-    powerMonitor.emit('resume');
-    powerMonitor.emit('unlock-screen');
+    for (const event of ['lock', 'suspend', 'resume', 'unlock']) p.session(event);
     p.advance(1);
     p.up(3675);
     if (mode === 'long') p.up(42);
@@ -559,8 +739,8 @@ test('each hotkey callback receives the hook timestamp of its own keydown', () =
     onLongShortcut: (_hotkeyAt, keydownTick) => { ticks.push(['long', keydownTick]); return true; },
   });
   // KBDLLHOOKSTRUCT.time is a 32-bit GetTickCount value, so it may sit near the wrap.
-  const down = (code: number, time: number) => currentHook.emit('keydown', { ...keyEvent(code), time });
-  const up = (code: number) => currentHook.emit('keyup', keyEvent(code));
+  const down = (code: number, time: number) => currentHook?.emit('keydown', { ...keyEvent(code), time });
+  const up = (code: number) => currentHook?.emit('keyup', keyEvent(code));
   let nowMs = 1000;
   const clock = spyOn(Date, 'now').mockImplementation(() => nowMs);
   try {

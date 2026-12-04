@@ -5,9 +5,14 @@ import { resolvePasteHelperPath } from './paste-helper.js';
 
 const log = createLogger('Hotkey');
 
-// Electron exposes WTS lock/unlock on Windows, while console and Remote Desktop
-// connection changes come from the native helper's session notifications.
-export function watchSessionConnection(onConnection: (connected: boolean) => void): () => void {
+export type HotkeySessionEvent = 'lock' | 'unlock' | 'suspend' | 'resume' | 'disconnect' | 'connect';
+
+// The native helper stamps Windows session and power notifications before they
+// reach JS, on the same clock as uiohook's key events.
+export function watchHotkeySession(
+  onEvent: (event: HotkeySessionEvent, tick: number) => void,
+  onReady: (ready: boolean) => void,
+): () => void {
   if (process.platform !== 'win32') return () => {};
 
   const helper = spawn(resolvePasteHelperPath(), ['hotkey-session'], {
@@ -16,20 +21,25 @@ export function watchSessionConnection(onConnection: (connected: boolean) => voi
   });
   const messages = createInterface({ input: helper.stdout });
   let stopping = false;
-  let connected = true;
   messages.on('line', line => {
-    if (stopping || (line !== 'connected' && line !== 'disconnected')) return;
-    const next = line === 'connected';
-    if (connected === next) return;
-    connected = next;
-    onConnection(connected);
+    if (stopping) return;
+    if (line === 'ready') {
+      onReady(true);
+      return;
+    }
+    const match = /^(lock|unlock|suspend|resume|disconnect|connect) ([0-9]{1,16})$/.exec(line);
+    if (!match) return;
+    const tick = Number(match[2]);
+    if (!Number.isSafeInteger(tick)) return;
+    onReady(true);
+    onEvent(match[1] as HotkeySessionEvent, tick);
   });
   helper.stdin.on('error', () => {});
   helper.on('error', () => {}); // The close event also follows a spawn failure.
   helper.on('close', () => {
     if (stopping) return;
     log.warn('Windows session connection monitor stopped');
-    if (!connected) onConnection(true);
+    onReady(false);
   });
 
   return () => {
