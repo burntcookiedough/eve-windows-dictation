@@ -27,11 +27,11 @@ def _signed_wrapper_fixture() -> bytes:
 
 
 def _write_release_fixture(
-    directory: Path, *, include_manifest: bool = True
+    directory: Path, *, include_manifest: bool = True, version: str = "1.2.3"
 ) -> tuple[str, str]:
     binary_files = {
-        "Eve.Web.Setup.1.2.3.exe": _signed_wrapper_fixture(),
-        "murmur-1.2.3-x64.nsis.7z": b"payload fixture",
+        f"Eve.Web.Setup.{version}.exe": _signed_wrapper_fixture(),
+        f"murmur-{version}-x64.nsis.7z": b"payload fixture",
     }
     for name, content in binary_files.items():
         (directory / name).write_bytes(content)
@@ -597,26 +597,27 @@ def test_release_workflow_risk_gate_lets_betas_publish_as_latest(
 
 
 @pytest.mark.parametrize(
-    ("publish_prerelease", "expected_flags"),
+    ("tag", "publish_prerelease", "expected_flags"),
     [
-        ("true", "-F draft=false -F prerelease=true -f make_latest=false"),
-        ("false", "-F draft=false -F prerelease=false -f make_latest=true"),
+        ("v1.2.3-beta.1", "true", "-F draft=false -F prerelease=true -f make_latest=false"),
+        ("v1.2.3-beta.1", "false", "-F draft=false -F prerelease=false -f make_latest=true"),
+        ("v1.2.3", "false", "-F draft=false -F prerelease=false -f make_latest=true"),
     ],
 )
 def test_release_workflow_publish_step_updates_by_id_and_verifies(
-    tmp_path: Path, publish_prerelease: str, expected_flags: str
+    tmp_path: Path, tag: str, publish_prerelease: str, expected_flags: str
 ) -> None:
     workdir = tmp_path / "work"
     release_assets = workdir / "release-assets"
     release_assets.mkdir(parents=True)
-    _write_release_fixture(release_assets, include_manifest=False)
+    _write_release_fixture(release_assets, include_manifest=False, version=tag[1:])
     assets_payload = _release_assets_payload(release_assets)
 
     published_release = {
         "id": 464500468,
         "draft": False,
         "prerelease": publish_prerelease == "true",
-        "tag_name": "v1.2.3",
+        "tag_name": tag,
         "target_commitish": RELEASE_COMMIT,
         "assets": assets_payload,
     }
@@ -626,7 +627,7 @@ def test_release_workflow_publish_step_updates_by_id_and_verifies(
         workdir=workdir,
         script=script,
         env_vars={
-            "TAG": "v1.2.3",
+            "TAG": tag,
             "EXPECTED_COMMIT": RELEASE_COMMIT,
             "EXPECTED_RELEASE_ID": "464500468",
             "PUBLISH_PRERELEASE": publish_prerelease,

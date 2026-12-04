@@ -7,13 +7,14 @@
 2. Run the single authorized final-head package and full lifecycle validation; stop on failure.
 3. Generate the three-asset checksum set (`SHA256SUMS.txt`) and CI manifest (`eve-v<version>-artifact-manifest.json`) and rehash them independently.
 4. Create the exact annotated tag only after acceptance; tag pushes do not trigger a workflow.
-5. Manually create a draft release with prerelease state matching the semantic-version
-   tag and upload exactly the three release assets: the web installer (`Eve.Web.Setup.<version>.exe`),
+5. Manually create a draft release with the intended prerelease state and upload exactly the three release assets: the web installer (`Eve.Web.Setup.<version>.exe`),
    app payload (`murmur-<version>-x64.nsis.7z`), and `SHA256SUMS.txt`.
 6. Record the draft's immutable numeric REST release ID, then dispatch the verifier from
    `trunk` with that release ID, exact tag, release commit, expected `SHA256SUMS.txt` SHA-256
    (`expected_sha256sums_sha256`), `allow_unsigned=true`, `accepted_name_risk=true`, and
-   prerelease intent matching the tag. The immutable dispatch
+   `publish_prerelease` matching the draft. Stable tags use `false`. Until `v1.0.0`
+   ships, betas also use `false` so they show as the latest release; see the
+   [release operations](../development/agent-workflow.md#release-operations). The immutable dispatch
    `github.sha` supplies the reviewed control-plane scripts; the release tag and draft
    `targetCommitish` must independently identify the accepted release commit, and the
    staged `SHA256SUMS.txt` hash must match the provenance-bound checksum digest. The

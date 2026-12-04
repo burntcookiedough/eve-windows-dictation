@@ -59,10 +59,12 @@ work. `<tag>` must use `vMAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`,
   `--tag`, `--target`, `--title` or `--notes`, blocks the command, as does
   reading notes from standard input (`-`).
 
-Betas publish as the latest GitHub release (owner decision, 2026-12-04). Create
-the beta draft without `--prerelease` and dispatch `release.yml` with
-`publish_prerelease=false`. The app still treats a hyphenated tag as a
-pre-release, so stable installs never see beta update notices.
+Until `v1.0.0` ships, betas publish as the latest GitHub release (owner decision,
+2026-12-04). Create the beta draft without `--prerelease` and dispatch `release.yml`
+with `publish_prerelease=false`. The app still treats a hyphenated tag as a
+pre-release, so stable installs never see beta update notices. After `v1.0.0`,
+publish betas as prereleases again: stable installs read only the latest release,
+so a beta marked latest would hide a newer stable update from them.
 
 Release commands always target the current checkout: `--repo`, `-R`, and
 `GH_REPO` are blocked, and Git release commands take no `-C`, `--git-dir`, or
