@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4"><img src="https://img.shields.io/badge/v0.9.0-beta.4-orange?style=flat-square&amp;label=v0.9.0%20pre-release" alt="v0.9.0-beta.4 pre-release"></a>
+  <a href="docs/architecture/eve-beta5-release-plan.md"><img src="https://img.shields.io/badge/v0.9.0-beta.5-orange?style=flat-square&amp;label=source%20version" alt="v0.9.0-beta.5"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-111111?style=flat-square" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT License"></a>
 </p>

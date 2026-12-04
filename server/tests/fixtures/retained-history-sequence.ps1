@@ -44,7 +44,7 @@ $script:CandidateArtifactDir = Join-Path $Root 'candidate'
 $script:BaselineArtifactDir = Join-Path $Root 'baseline'
 $script:RetainedArtifactDir = Join-Path $Root 'retained'
 $script:BaselineVersion = ''
-$script:CandidateVersion = '0.9.0-beta.4'
+$script:CandidateVersion = '0.9.0-beta.5'
 $Candidate = @{ CandidateVersion = $script:CandidateVersion }
 $script:ExpectedCommit = 'b557f7dd772923d35612bde5d32bf8d9103ef42d'
 $script:RepoRoot = $Root
@@ -234,17 +234,22 @@ $evidence = if (Test-Path -LiteralPath $evidencePath) {
 } else { $null }
 
 $expectedEvents = @(
-    'staging', 'download-baseline:alpha5', 'download-baseline:beta3',
+    'staging', 'download-baseline:alpha5', 'download-baseline:beta3', 'download-baseline:beta4',
     'settings', 'sentinels',
     'install:baseline:alpha5:0.8.2-alpha.5', 'observe:alpha5_baseline_initialize', 'seed', 'observe:alpha5_baseline_read',
-    'staging', 'install:candidate:0.9.0-beta.4', 'observe:alpha5_candidate_upgrade_read_mutate',
-    'observe:alpha5_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.4',
+    'staging', 'install:candidate:0.9.0-beta.5', 'observe:alpha5_candidate_upgrade_read_mutate',
+    'observe:alpha5_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.5',
     'install:baseline:alpha5:0.8.2-alpha.5', 'observe:alpha5_baseline_rollback_read', 'uninstall:baseline:0.8.2-alpha.5',
     'settings', 'sentinels',
     'install:baseline:beta3:0.9.0-beta.3', 'observe:beta3_baseline_initialize', 'seed', 'observe:beta3_baseline_read',
-    'staging', 'install:candidate:0.9.0-beta.4', 'observe:beta3_candidate_upgrade_read_mutate',
-    'observe:beta3_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.4',
+    'staging', 'install:candidate:0.9.0-beta.5', 'observe:beta3_candidate_upgrade_read_mutate',
+    'observe:beta3_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.5',
     'install:baseline:beta3:0.9.0-beta.3', 'observe:beta3_baseline_rollback_read', 'uninstall:baseline:0.9.0-beta.3',
+    'settings', 'sentinels',
+    'install:baseline:beta4:0.9.0-beta.4', 'observe:beta4_baseline_initialize', 'seed', 'observe:beta4_baseline_read',
+    'staging', 'install:candidate:0.9.0-beta.5', 'observe:beta4_candidate_upgrade_read_mutate',
+    'observe:beta4_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.5',
+    'install:baseline:beta4:0.9.0-beta.4', 'observe:beta4_baseline_rollback_read', 'uninstall:baseline:0.9.0-beta.4',
     'staging'
 )
 foreach ($call in $script:StagingCalls) {
@@ -262,7 +267,7 @@ foreach ($call in $script:ObservationCalls) {
     }
 }
 foreach ($call in $script:InitializerCalls) {
-    if ($call.UserDataDir -notin @((Join-Path $Root 'profile-alpha5\Eve'), (Join-Path $Root 'profile-beta3\Eve')) -or
+    if ($call.UserDataDir -notin @((Join-Path $Root 'profile-alpha5\Eve'), (Join-Path $Root 'profile-beta3\Eve'), (Join-Path $Root 'profile-beta4\Eve')) -or
         ($call.Kind -eq 'sentinels' -and ($call.CacheRoot -cne (Join-Path $Root 'hf') -or $call.GpuPackRoot -cne (Join-Path $Root 'gpu-packs')))) {
         throw 'Initialization must use the owned profile, cache, and GPU-pack directories.'
     }
@@ -270,11 +275,12 @@ foreach ($call in $script:InitializerCalls) {
 if ($Mode -eq 'success') {
     if ($failure) { throw "Expected success but got failure: $failure" }
     if (-not $script:Stopped) { throw 'Cleanup was not called in finally block.' }
-    if ($script:InstallDirs.Count -ne 6) {
-        throw "Expected 6 installations across two baselines, got $($script:InstallDirs.Count)."
+    if ($script:InstallDirs.Count -ne 9) {
+        throw "Expected 9 installations across three baselines, got $($script:InstallDirs.Count)."
     }
     $expectedCandidate = Join-Path $script:CandidateArtifactDir "Eve.Web.Setup.$script:CandidateVersion.exe"
-    if ($script:InstallerPaths[1] -cne $expectedCandidate -or $script:InstallerPaths[4] -cne $expectedCandidate) {
+    if ($script:InstallerPaths[1] -cne $expectedCandidate -or $script:InstallerPaths[4] -cne $expectedCandidate -or
+        $script:InstallerPaths[7] -cne $expectedCandidate) {
         throw 'Every candidate installation must use the staged candidate artifact.'
     }
     if (($script:Events -join '|') -cne ($expectedEvents -join '|')) {
@@ -309,7 +315,7 @@ if ($Mode -eq 'success') {
     } elseif ($Mode -in @('settings-failure', 'sentinels-failure')) {
         $expectedPhase = 'alpha5_qa_profile_setup'
         $expectedFailure = if ($Mode -eq 'settings-failure') { 'Synthetic settings initialization failure.' } else { 'Synthetic sentinel initialization failure.' }
-        $expectedPrefix = if ($Mode -eq 'settings-failure') { $expectedEvents[0..2] } else { $expectedEvents[0..3] }
+        $expectedPrefix = if ($Mode -eq 'settings-failure') { $expectedEvents[0..3] } else { $expectedEvents[0..4] }
         if ($evidence.phases['baseline_download'].status -cne 'passed') { throw 'Setup failure changed the download outcome.' }
     } elseif ($Mode -eq 'cleanup-failure') {
         $expectedPhase = 'candidate_final_binding'

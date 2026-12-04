@@ -115,7 +115,7 @@ describe('Settings server and diagnostics contracts', () => {
         const sharedServerState: ServerStatePayload = {
           status: 'running',
           managed: true,
-          runtime: { app_build: '0.9.0-beta.4', server_build: '0.9.0-beta.4', pack_id: null, effective_device: 'cpu' },
+          runtime: { app_build: '0.9.0-beta.5', server_build: '0.9.0-beta.5', pack_id: null, effective_device: 'cpu' },
           engineStatus: { current: 'whisper', status: 'ready' },
           diagnostics: {
             generated_at: '2026-12-02T00:00:00Z',
@@ -144,7 +144,7 @@ describe('Settings server and diagnostics contracts', () => {
       const fallbackState: ServerStatePayload = {
         status: 'running',
         managed: true,
-        runtime: { app_build: '0.9.0-beta.4', server_build: '0.9.0-beta.4', pack_id: null, effective_device: 'cpu' },
+        runtime: { app_build: '0.9.0-beta.5', server_build: '0.9.0-beta.5', pack_id: null, effective_device: 'cpu' },
         engineStatus: { current: 'whisper', status: 'ready' },
         diagnostics: {
           generated_at: '2026-12-02T00:00:00Z',

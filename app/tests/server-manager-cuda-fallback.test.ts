@@ -22,7 +22,7 @@ afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
 mock.module('electron', () => ({
   app: {
     getPath: () => userDataDir,
-    getVersion: () => '0.9.0-beta.4',
+    getVersion: () => '0.9.0-beta.5',
     isPackaged: true,
   },
   BrowserWindow: class {},
@@ -131,7 +131,7 @@ describe('ServerManager GPU startup deadline (#308)', () => {
       events.push('release GPU lease');
       return releaseGpuLease?.();
     });
-    const version = '0.9.0-beta.4';
+    const version = '0.9.0-beta.5';
     let now = 0;
     let polls = 0;
     let healthResponseMs = 0;
@@ -399,7 +399,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     const deps: ServerManagerDeps = {
       isPackaged: true,
-      appVersion: '0.9.0-beta.4',
+      appVersion: '0.9.0-beta.5',
       healthPollIntervalMs: 10,
       isProcessAlive: (pid) => alive.has(pid),
       isOwnedServerProcess: async () => true,
@@ -430,10 +430,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         if (port === 9601) {
           return {
             healthy: true,
-            version: '0.9.0-beta.4',
+            version: '0.9.0-beta.5',
             runtime: {
-              app_build: '0.9.0-beta.4',
-              server_build: '0.9.0-beta.4',
+              app_build: '0.9.0-beta.5',
+              server_build: '0.9.0-beta.5',
               pack_id: 'pack-dll-err',
               effective_device: null,
             },
@@ -447,10 +447,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         }
         return {
           healthy: true,
-          version: '0.9.0-beta.4',
+          version: '0.9.0-beta.5',
           runtime: {
-            app_build: '0.9.0-beta.4',
-            server_build: '0.9.0-beta.4',
+            app_build: '0.9.0-beta.5',
+            server_build: '0.9.0-beta.5',
             pack_id: null,
             effective_device: 'cpu',
           },
@@ -459,10 +459,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       },
       getHealthState: async (): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: null,
           effective_device: 'cpu',
         },
@@ -543,8 +543,8 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       waitForHealth: async () => ({
         healthy: true,
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: gpuPack.runtime.packId,
           effective_device: 'cuda',
         },
@@ -581,7 +581,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     const manager = new ServerManager(gpuPack.manager, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.4',
+      appVersion: '0.9.0-beta.5',
       healthPollIntervalMs: 10,
       isProcessAlive: (pid) => alive.has(pid),
       isOwnedServerProcess: async () => true,
@@ -610,10 +610,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       }),
       waitForHealth: async (port): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: port === 9701 ? 'pack-polled-err' : null,
           effective_device: port === 9701 ? 'cuda' : 'cpu',
         },
@@ -638,10 +638,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         if (port === 9701) {
           return {
             healthy: true,
-            version: '0.9.0-beta.4',
+            version: '0.9.0-beta.5',
             runtime: {
-              app_build: '0.9.0-beta.4',
-              server_build: '0.9.0-beta.4',
+              app_build: '0.9.0-beta.5',
+              server_build: '0.9.0-beta.5',
               pack_id: 'pack-polled-err',
               effective_device: null,
             },
@@ -655,10 +655,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         }
         return {
           healthy: true,
-          version: '0.9.0-beta.4',
+          version: '0.9.0-beta.5',
           runtime: {
-            app_build: '0.9.0-beta.4',
-            server_build: '0.9.0-beta.4',
+            app_build: '0.9.0-beta.5',
+            server_build: '0.9.0-beta.5',
             pack_id: null,
             effective_device: 'cpu',
           },
@@ -700,7 +700,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     const manager = new ServerManager(gpuPack.manager, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.4',
+      appVersion: '0.9.0-beta.5',
       healthPollIntervalMs: 10,
       isProcessAlive: (pid) => alive.has(pid),
       isOwnedServerProcess: async () => true,
@@ -721,10 +721,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       }),
       waitForHealth: async (port): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: port === 9801 ? 'pack-no-loop' : null,
           effective_device: null,
         },
@@ -739,10 +739,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       }),
       getHealthState: async (): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: null,
           effective_device: null,
         },
@@ -769,7 +769,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
     const cpuOnlyChild = new MockChildProcess(33010);
     const cpuOnlyManager = new ServerManager(undefined, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.4',
+      appVersion: '0.9.0-beta.5',
       healthPollIntervalMs: 10,
       isProcessAlive: (pid) => pid === 33010,
       isOwnedServerProcess: async () => true,
@@ -789,10 +789,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       waitForPidFile: async () => ({ pid: 33010, port: 9810, startedAt: Date.now() }),
       waitForHealth: async (): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: null,
           effective_device: null,
         },
@@ -805,10 +805,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       }),
       getHealthState: async (): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: null,
           effective_device: null,
         },
@@ -837,7 +837,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     const makeDeps = (errorCode: string): ServerManagerDeps => ({
       isPackaged: true,
-      appVersion: '0.9.0-beta.4',
+      appVersion: '0.9.0-beta.5',
       healthPollIntervalMs: 5000,
       isProcessAlive: (pid) => pid === 34001,
       isOwnedServerProcess: async () => true,
@@ -857,10 +857,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       waitForPidFile: async () => ({ pid: 34001, port: 9901, startedAt: Date.now() }),
       waitForHealth: async (): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: gpuPack.runtime.packId,
           effective_device: null,
         },
@@ -980,7 +980,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     const manager = new ServerManager(gpuPack, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.4',
+      appVersion: '0.9.0-beta.5',
       healthPollIntervalMs: 5000,
       isProcessAlive: (pid) => alive.has(pid),
       isOwnedServerProcess: async () => true,
@@ -1012,10 +1012,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       }),
       waitForHealth: async (port): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: port === 9951 ? runtime.packId : null,
           effective_device: port === 9951 ? null : 'cpu',
         },
@@ -1084,7 +1084,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
     const manager = new ServerManager(gpuPack, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.4',
+      appVersion: '0.9.0-beta.5',
       healthPollIntervalMs: 5000,
       isProcessAlive: (pid) => alive.has(pid),
       isOwnedServerProcess: async () => true,
@@ -1115,10 +1115,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       }),
       waitForHealth: async (port): Promise<HealthState> => ({
         healthy: true,
-        version: '0.9.0-beta.4',
+        version: '0.9.0-beta.5',
         runtime: {
-          app_build: '0.9.0-beta.4',
-          server_build: '0.9.0-beta.4',
+          app_build: '0.9.0-beta.5',
+          server_build: '0.9.0-beta.5',
           pack_id: port === 9971 ? runtime.packId : null,
           effective_device: port === 9971 ? null : 'cpu',
         },
@@ -1172,7 +1172,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
 
       const manager = new ServerManager(gpuPack.manager, {
         isPackaged: true,
-        appVersion: '0.9.0-beta.4',
+        appVersion: '0.9.0-beta.5',
         healthPollIntervalMs: 5000,
         isProcessAlive: (pid) => alive.has(pid),
         isOwnedServerProcess: async () => true,
@@ -1201,10 +1201,10 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
         }),
         waitForHealth: async (port): Promise<HealthState> => ({
           healthy: true,
-          version: '0.9.0-beta.4',
+          version: '0.9.0-beta.5',
           runtime: {
-            app_build: '0.9.0-beta.4',
-            server_build: '0.9.0-beta.4',
+            app_build: '0.9.0-beta.5',
+            server_build: '0.9.0-beta.5',
             pack_id: port === 9961 ? 'pack-env-case' : null,
             effective_device: port === 9961 ? null : 'cpu',
           },

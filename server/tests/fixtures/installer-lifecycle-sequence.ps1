@@ -24,7 +24,7 @@ $script:CacheRoot = Join-Path $Root 'cache'
 $script:GpuPackRoot = Join-Path $Root 'gpu-packs'
 $script:InstallDir = Join-Path $Root 'install'
 $script:CurrentInstallDir = $script:InstallDir
-$script:CandidateVersion = '0.9.0-beta.4'
+$script:CandidateVersion = '0.9.0-beta.5'
 $script:CandidateArtifactDir = Join-Path $Root 'candidate'
 $script:BaselineArtifactDir = Join-Path $Root 'baseline'
 $script:RetainedArtifactDir = Join-Path $Root 'retained'
@@ -56,7 +56,7 @@ function Assert-CandidateBinding {
 function Assert-NoNvidiaDriver {}
 function Move-And-CleanBuildOutput {
     param($CandidateDir)
-    foreach ($name in @('Eve.Web.Setup.0.9.0-beta.4.exe', 'murmur-0.9.0-beta.4-x64.nsis.7z')) { Set-Content (Join-Path $CandidateDir $name) 'synthetic' }
+    foreach ($name in @('Eve.Web.Setup.0.9.0-beta.5.exe', 'murmur-0.9.0-beta.5-x64.nsis.7z')) { Set-Content (Join-Path $CandidateDir $name) 'synthetic' }
 }
 function Download-VerifiedBaseline {
     param($Baseline, $Destination)
@@ -153,7 +153,9 @@ if ($Mode -notin @('earlier-profile-removed', 'earlier-profile-changed', 'baseli
 }
 if ($Mode -eq 'success') {
     if ($failure) { throw $failure }
-    if (($script:downloadedBaselines -join ',') -ne 'v0.8.2-alpha.5,v0.9.0-beta.3') { throw "Expected both pinned baselines to download, got: $($script:downloadedBaselines -join ',')" }
+    if (($script:downloadedBaselines -join ',') -ne 'v0.8.2-alpha.5,v0.9.0-beta.3,v0.9.0-beta.4') {
+        throw "Expected all three pinned baselines to download, got: $($script:downloadedBaselines -join ',')"
+    }
     if (-not ($script:cleanLaunch -and $script:cleanInference -and $script:cleanRemoval)) { throw 'Candidate clean install, launch, inference and removal were not all exercised.' }
     if ($script:ProfileRoot -ne (Join-Path $Root 'clean-profile')) { throw 'Candidate did not receive a fresh profile.' }
     if ($phaseData.overallStatus -ne 'passed' -or $phaseData.phases.overall.status -ne 'passed') { throw 'Candidate overall status was not passed.' }
@@ -166,8 +168,8 @@ if ($Mode -eq 'success') {
     }
     $candidateInstalls = @(for ($i = 0; $i -lt $script:events.Count; $i++) { if ($script:events[$i] -eq 'install:candidate') { $i } })
     if ($candidateInstalls.Count -ne ($expectedBaselines.Count + 1)) { throw 'Expected one candidate install per baseline plus the clean install.' }
-    $expectedInstaller = Join-Path $script:CandidateArtifactDir 'Eve.Web.Setup.0.9.0-beta.4.exe'
-    $expectedPayload = Join-Path $script:CandidateArtifactDir 'murmur-0.9.0-beta.4-x64.nsis.7z'
+    $expectedInstaller = Join-Path $script:CandidateArtifactDir 'Eve.Web.Setup.0.9.0-beta.5.exe'
+    $expectedPayload = Join-Path $script:CandidateArtifactDir 'murmur-0.9.0-beta.5-x64.nsis.7z'
     $expectedBinding = "binding|$expectedInstaller|$expectedPayload"
     foreach ($i in $candidateInstalls) {
         if ($i -eq 0 -or $script:events[$i - 1] -ne $expectedBinding) { throw 'Candidate installer ran without an immediately preceding binding check for the candidate installer and payload.' }

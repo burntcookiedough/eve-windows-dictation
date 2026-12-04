@@ -1,6 +1,6 @@
 # Eve installer dependencies
 
-> Current dependency reference for the v0.9.0-beta.4 source baseline. Component sizes
+> Current dependency reference for the v0.9.0-beta.5 source baseline. Component sizes
 > in section 1 are September 2026 candidate figures. Published download and unpacked sizes
 > are in [release sizes](releases/release-sizes.md).
 

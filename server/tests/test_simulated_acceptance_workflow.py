@@ -9,9 +9,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-TAG = "v0.9.0-beta.3"
-COMMIT = "23f123f7a2823e07e409013cdaa2312ec5e8c25b"
-DIGEST = "4acb96288432d01e7d601085e1dbccb8872b932659552e63855b83c73cd6d450"
+TAG = "v0.9.0-beta.4"
 
 
 def workflow():
@@ -22,17 +20,13 @@ def workflow():
 def test_pr_uses_release_pins_and_dispatch_keeps_retained_pins():
     candidate = next(step for step in workflow()["jobs"]["acceptance"]["steps"] if step.get("id") == "candidate")
     assert candidate["env"]["RELEASE_TAG"] == TAG
-    assert candidate["env"]["CANDIDATE_COMMIT"] == (
-        "${{ github.event_name == 'pull_request' && '" + COMMIT + "' || inputs.candidate_commit }}"
-    )
-    assert candidate["env"]["MANIFEST_SHA256"] == (
-        "${{ github.event_name == 'pull_request' && '" + DIGEST + "' || inputs.manifest_sha256 }}"
-    )
+    assert candidate["env"]["CANDIDATE_COMMIT"] == "${{ inputs.candidate_commit }}"
+    assert candidate["env"]["MANIFEST_SHA256"] == "${{ inputs.manifest_sha256 }}"
     assert candidate["env"]["CANDIDATE_RUN_ID"] == "${{ inputs.candidate_run_id }}"
     assert candidate["env"]["ARTIFACT_ID"] == "${{ inputs.artifact_id }}"
-    assert "$pins.ReleaseTag = $env:RELEASE_TAG" in candidate["run"]
-    assert "$pins.RunId = $env:CANDIDATE_RUN_ID" in candidate["run"]
-    assert "$pins.ArtifactId = $env:ARTIFACT_ID" in candidate["run"]
+    assert "-ReleaseTag $env:RELEASE_TAG" in candidate["run"]
+    assert "-RunId $env:CANDIDATE_RUN_ID -ArtifactId $env:ARTIFACT_ID" in candidate["run"]
+    assert "-Commit $env:CANDIDATE_COMMIT -ManifestSha256 $env:MANIFEST_SHA256" in candidate["run"]
     acceptance = next(step for step in workflow()["jobs"]["acceptance"]["steps"]
                       if step.get("name") == "Run isolated acceptance")
     assert acceptance["env"]["VERIFIED_VERSION"] == "${{ steps.candidate.outputs.version }}"
@@ -78,7 +72,7 @@ def test_trunk_push_warms_smoke_corpus_cache_key_and_verifies_digest():
 
 
 @pytest.mark.skipif(os.name != "nt", reason="PowerShell release verification runs on Windows")
-def test_published_candidate_rejects_bad_manifest_before_extracting(tmp_path):
+def test_published_candidate_requires_verification_before_extracting(tmp_path):
     script = r"""
 $ErrorActionPreference = 'Stop'
 $script:RepoRoot = $PWD.Path
@@ -95,29 +89,28 @@ $download = $ast.Find({
 if (-not $download) { throw 'Published release verification is missing' }
 Invoke-Expression $download.Extent.Text
 
-function gh {
-    $directory = $args[$args.IndexOf('--dir') + 1]
-    foreach ($asset in @('Eve.Web.Setup.0.9.0-beta.3.exe', 'murmur-0.9.0-beta.3-x64.nsis.7z',
-        'latest.yml', 'eve-v0.9.0-beta.3-artifact-manifest.json', 'SHA256SUMS.txt',
-        'SHA512SUMS.txt', 'THIRD_PARTY_NOTICES.txt')) {
-        Set-Content -LiteralPath (Join-Path $directory $asset) -Value 'synthetic tampered release'
+. (Join-Path $script:RepoRoot 'scripts/installer-candidate-artifacts.ps1')
+function Download-VerifiedBaseline {
+    param($Baseline, $Destination)
+    if ($Baseline.Tag -cne $env:SIM_TEST_RELEASE_TAG -or -not (Test-Path -LiteralPath $Destination -PathType Container)) {
+        throw 'Incorrect release verification inputs.'
     }
-    $global:LASTEXITCODE = 0
+    throw 'Synthetic checksum verification failure.'
 }
 function Resolve-SevenZip { throw 'Reached archive extraction before digest verification' }
 $root = $env:SIM_VERIFICATION_FIXTURE
+$baseline = Get-UpgradeBaselines | Where-Object Tag -CEQ $env:SIM_TEST_RELEASE_TAG
 try {
-    Initialize-PublishedSimCandidate (Join-Path $root 'bundle') $root 'example/repo' $env:SIM_TEST_RELEASE_TAG $env:SIM_TEST_RELEASE_COMMIT $env:SIM_TEST_RELEASE_DIGEST
+    Initialize-PublishedSimCandidate (Join-Path $root 'bundle') $root $baseline
 } catch {
-    if ($_.Exception.Message -cne 'Manifest SHA-256 mismatch.') { throw }
+    if ($_.Exception.Message -cne 'Synthetic checksum verification failure.') { throw }
     exit 0
 }
-throw 'Tampered manifest was accepted'
+throw 'Release was accepted after failed verification'
 """
     result = subprocess.run(
         ["pwsh", "-NoProfile", "-Command", script],
         cwd=ROOT, capture_output=True, text=True, timeout=20,
-        env={**os.environ, "SIM_VERIFICATION_FIXTURE": str(tmp_path), "SIM_TEST_RELEASE_TAG": TAG,
-             "SIM_TEST_RELEASE_COMMIT": COMMIT, "SIM_TEST_RELEASE_DIGEST": DIGEST},
+        env={**os.environ, "SIM_VERIFICATION_FIXTURE": str(tmp_path), "SIM_TEST_RELEASE_TAG": TAG},
     )
     assert result.returncode == 0, result.stdout + result.stderr

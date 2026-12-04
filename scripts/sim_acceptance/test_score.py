@@ -73,6 +73,20 @@ class AcceptanceScoreTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Lifecycle run must match"):
                     score.main()
 
+    def test_cli_binds_three_asset_release_evidence_to_the_checksums_file(self):
+        candidate = {"release_tag": "v0.9.0-beta.4", "commit": "ab" * 20, "checksums_sha256": "cd" * 32}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            evidence, report = root / "evidence.json", root / "report.md"
+            evidence.write_text(json.dumps({"candidate": candidate, "config": "close-quiet"}), encoding="utf-8")
+            args = ["score.py", "--output", str(report), str(evidence)]
+            with patch("sys.argv", [*args, "--published-checksums-candidate", *candidate.values()]):
+                self.assertEqual(score.main(), 2)
+            self.assertIn("SHA256SUMS.txt SHA-256 `" + candidate["checksums_sha256"], report.read_text(encoding="utf-8"))
+            with patch("sys.argv", [*args, "--published-candidate", *candidate.values()]):
+                with self.assertRaisesRegex(ValueError, "Every evidence file"):
+                    score.main()
+
     def test_rejects_evidence_that_does_not_match_the_exact_expected_tuple(self):
         evidence = {"candidate": NEW_CANDIDATE, "config": "close-quiet"}
         with self.assertRaisesRegex(ValueError, "Every evidence file"):

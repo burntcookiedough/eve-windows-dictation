@@ -424,11 +424,15 @@ def render(all_evidence, lifecycle, history, *, expected_candidate=CANDIDATE):
                         if "release_tag" in expected_candidate
                         else f"retained run {expected_candidate['run_id']}, artifact {expected_candidate['artifact_id']}")
     title = f"Eve {expected_candidate['release_tag'][1:]}" if "release_tag" in expected_candidate else "Eve candidate"
+    if "checksums_sha256" in expected_candidate:
+        digest_label, digest = "SHA256SUMS.txt SHA-256", expected_candidate["checksums_sha256"]
+    else:
+        digest_label, digest = "Manifest SHA-256", expected_candidate["manifest_sha256"]
     out = [
         f"# {title} simulated acceptance", "",
         f"**{statuses['PASS']} pass · {statuses['FAIL']} fail · {statuses['OPEN']} open**", "",
         (f"Candidate commit `{expected_candidate['commit']}`, {candidate_source}. "
-         f"Manifest SHA-256 `{expected_candidate['manifest_sha256']}`."),
+         f"{digest_label} `{digest}`."),
         "Entity gate applies ≥ 85% to the method shown in each row. Whisper-normalized scores use "
         "`whisper-normalization==1.0.0` with the literal score disclosed alongside them.",
         "",
@@ -474,19 +478,22 @@ def main():
     add_candidate_argument(candidate_options)
     candidate_options.add_argument("--published-candidate", nargs=3, metavar=("TAG", "COMMIT", "MANIFEST_SHA256"),
                                    help=f"Expected pins for a verified published release (default: {CANDIDATE['release_tag']})")
+    candidate_options.add_argument("--published-checksums-candidate", nargs=3, metavar=("TAG", "COMMIT", "CHECKSUMS_SHA256"),
+                                   help="Expected pins for a verified three-asset published release")
     parser.add_argument("--lifecycle-run")
     parser.add_argument("--history-run")
     parser.add_argument("--history-evidence", type=Path, help="Original retained History artifact ZIP")
     parser.add_argument("--history-metadata", type=Path, help="GitHub API metadata for the ZIP")
     args = parser.parse_args()
-    if args.published_candidate:
-        tag, commit, manifest_sha256 = args.published_candidate
+    published_pins = args.published_candidate or args.published_checksums_candidate
+    if published_pins:
+        tag, commit, digest = published_pins
         if not (re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag)
                 and re.fullmatch(r"[0-9a-fA-F]{40}", commit)
-                and re.fullmatch(r"[0-9a-fA-F]{64}", manifest_sha256)):
-            parser.error("--published-candidate requires a release tag, a 40-hex commit and a 64-hex manifest digest")
-        expected_candidate = {"release_tag": tag, "commit": commit.lower(),
-                              "manifest_sha256": manifest_sha256.lower()}
+                and re.fullmatch(r"[0-9a-fA-F]{64}", digest)):
+            parser.error("Published candidate pins require a release tag, a 40-hex commit and a 64-hex digest")
+        digest_field = "manifest_sha256" if args.published_candidate else "checksums_sha256"
+        expected_candidate = {"release_tag": tag, "commit": commit.lower(), digest_field: digest.lower()}
     else:
         expected_candidate = resolve_candidate(parser, args.candidate)
     history_inputs = (args.history_run, args.history_evidence, args.history_metadata)

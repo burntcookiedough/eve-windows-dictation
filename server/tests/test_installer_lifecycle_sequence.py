@@ -49,7 +49,7 @@ def test_collision_proof_rejects_an_unrelated_failure(tmp_path, mode):
     assert 'Expected collision rejection' in result.stderr
 
 
-def test_upgrade_baselines_pin_alpha5_and_beta3():
+def test_upgrade_baselines_pin_alpha5_beta3_and_beta4():
     command = (
         f"$ErrorActionPreference='Stop'; . {ps_literal(ROOT / 'scripts/installer-candidate-artifacts.ps1')}; "
         "Get-UpgradeBaselines | ConvertTo-Json -Depth 6"
@@ -58,7 +58,7 @@ def test_upgrade_baselines_pin_alpha5_and_beta3():
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     baselines = json.loads(result.stdout)
-    assert [b['Tag'] for b in baselines] == ['v0.8.2-alpha.5', 'v0.9.0-beta.3']
+    assert [b['Tag'] for b in baselines] == ['v0.8.2-alpha.5', 'v0.9.0-beta.3', 'v0.9.0-beta.4']
     beta3 = baselines[1]
     assert beta3['ReleaseId'] == '464495873'
     assert beta3['Commit'] == '23f123f7a2823e07e409013cdaa2312ec5e8c25b'
@@ -69,24 +69,42 @@ def test_upgrade_baselines_pin_alpha5_and_beta3():
     assert by_name['murmur-0.9.0-beta.3-x64.nsis.7z']['Digest'] == (
         'sha256:a4bbefae3912e0e44da88334b0cd40b0faac92d6faad3d921c4fa0c91691740f'
     )
+    beta4 = baselines[2]
+    assert beta4['ReleaseId'] == '467023568'
+    assert beta4['Commit'] == 'd5f2f33477f3d2fb53dfebdfada1a1188cb8076e'
+    assert beta4['ManifestName'] == ''
+    assert {a['Name']: (a['Id'], a['Bytes'], a['Digest']) for a in beta4['Assets']} == {
+        'Eve.Web.Setup.0.9.0-beta.4.exe': (
+            '824550806', 683199, 'sha256:e8b7b189be128c80c6989f8fe0109411d26775e13fb29b1e3b176a098aa155a8',
+        ),
+        'murmur-0.9.0-beta.4-x64.nsis.7z': (
+            '824550779', 212344307, 'sha256:99bbdfae32d468dd044b6c96dcc9eb0e3ea220bcb0c55c33cf924a06423d049b',
+        ),
+        'SHA256SUMS.txt': (
+            '824550821', 197, 'sha256:4718e17985e6627414123c681dab4b7691de3fac5f27cbd81c695eb64a11c263',
+        ),
+    }
 
 
-@pytest.mark.parametrize('defect,expected', [
-    (None, 'DOWNLOAD_VERIFIED'),
-    ('commit', 'tag commit differs from the pinned baseline'),
-    ('digest', 'asset metadata differs from its pin'),
-    ('tamper', 'failed size or digest validation'),
-    ('checksum', 'checksum does not agree with the manifest'),
-    ('missing-manifest', 'missing ManifestName'),
+@pytest.mark.parametrize('checksums_only,defect,expected', [
+    (False, None, 'DOWNLOAD_VERIFIED'),
+    (False, 'commit', 'tag commit differs from the pinned baseline'),
+    (False, 'digest', 'asset metadata differs from its pin'),
+    (False, 'tamper', 'failed size or digest validation'),
+    (False, 'checksum', 'checksum does not agree with the manifest'),
+    (False, 'missing-manifest', 'missing ManifestName'),
+    (True, None, 'DOWNLOAD_VERIFIED'),
+    (True, 'checksum', 'SHA256 checksum mismatch: Eve.Web.Setup.0.9.0-beta.4.exe'),
+    (True, 'tamper', 'failed size or digest validation'),
 ])
-def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, defect, expected):
-    version = '0.9.0-beta.4'
+def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, checksums_only, defect, expected):
+    version = '0.9.0-beta.4' if checksums_only else '0.9.0-beta.3'
     tag = f'v{version}'
     commit = 'b' * 40
     repo = 'burntcookiedough/eve-windows-dictation'
     installer_name = f'Eve.Web.Setup.{version}.exe'
     payload_name = f'murmur-{version}-x64.nsis.7z'
-    manifest_name = '' if defect == 'missing-manifest' else f'eve-{tag}-artifact-manifest.json'
+    manifest_name = '' if checksums_only or defect == 'missing-manifest' else f'eve-{tag}-artifact-manifest.json'
 
     fixtures = {
         installer_name: b'fictional-installer-bytes',
@@ -126,9 +144,9 @@ def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, defect
         })
 
     baseline_pin = {
-        'Id': 'beta4', 'Tag': tag, 'Version': version, 'Commit': commit,
+        'Id': 'test', 'Tag': tag, 'Version': version, 'Commit': commit,
         'ReleaseId': '999999', 'Prerelease': True,
-        'ManifestName': manifest_name, 'ManifestAssetCount': 3 if manifest_name else 0,
+        'ManifestName': manifest_name, 'ManifestAssetCount': 0 if checksums_only else 3,
         'Assets': assets_pin,
     }
     pin_path = tmp_path / 'pin.json'
@@ -146,13 +164,9 @@ def test_download_verified_baseline_enforces_pins_and_checksums(tmp_path, defect
     command = f"""
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$ast = [System.Management.Automation.Language.Parser]::ParseFile({ps_literal(ROOT / 'scripts/installer-lifecycle-ci.ps1')}, [ref]$null, [ref]$null)
-foreach ($fnName in @('Write-Step', 'Invoke-GhJson', 'Resolve-TagCommit', 'Download-VerifiedBaseline')) {{
-    $fn = $ast.Find({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }}, $true)
-    Invoke-Expression $fn.Extent.Text
-}}
-$script:Repository = '{repo}'
+. {ps_literal(ROOT / 'scripts/installer-candidate-artifacts.ps1')}
 $env:GH_TOKEN = 'fixture-token'
+function Get-AuthenticodeSignature {{ [pscustomobject]@{{ Status = 'NotSigned' }} }}
 function gh {{
     $global:LASTEXITCODE = 0
     switch ($args[1]) {{
