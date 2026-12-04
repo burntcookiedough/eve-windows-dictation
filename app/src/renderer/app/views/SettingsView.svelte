@@ -1297,7 +1297,8 @@
                   {#if engineFailure}
                     <span>{engineFailure.formatted}</span>
                   {:else if sharedEngineStatus.pending && sharedEngineStatus.pending.status !== 'error'}
-                    <span>{formatReadinessMessage(getReadinessMessage(currentServerSnapshot?.modelDownload?.phase === 'downloading' ? 'downloading' : 'loading', { percent: currentServerSnapshot?.modelDownload?.progress_percent }))}</span>
+                    {@const download = currentServerSnapshot?.modelDownload}
+                    <span>{formatReadinessMessage(getReadinessMessage(getModelProgressPhase(download) ?? 'loading', { percent: download?.progress_percent }))}</span>
                   {/if}
                   {#if sharedEngineStatus.info}
                     {#if sharedEngineStatus.info.gpu_vram_gb != null}
