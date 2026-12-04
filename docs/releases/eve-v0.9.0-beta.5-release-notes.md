@@ -1,8 +1,8 @@
 # Eve v0.9.0-beta.5 release notes
 
-Draft for the Windows beta pre-release. Verification results are pending.
+**Channel:** Published Windows beta pre-release.
 
-After publication, get the [Windows web installer](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.5/Eve.Web.Setup.0.9.0-beta.5.exe) from the [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5).
+Get the [Windows web installer](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.5/Eve.Web.Setup.0.9.0-beta.5.exe) from the [GitHub pre-release](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5).
 
 ## What's new
 
@@ -25,17 +25,18 @@ The installer is unsigned. Check it with `Get-FileHash -Algorithm SHA256 -Litera
 
 ## Verification
 
-- Installer lifecycle run `<LC_RUN>` on commit `<CAND_SHA>` passed `<PHASES_PASSED>/<PHASES_TOTAL>` phases. The gate covers upgrade, removal, and rollback from alpha.5, beta.3, and beta.4.
-- History retention run `<HIST_RUN>` on the same candidate bytes reported `<RESULT>`.
-- Simulated acceptance run `<SIM_RUN>` reported `<PASS>` pass / `<FAIL>` fail / `<OPEN>` open (54/4/34 in beta.4). Across four configurations it measured `<INSERTED>/<TOTAL>` insertions, `<RESTORED>/<TOTAL>` clipboard restores, and median paste overhead of `<RANGE_MS>` ms.
-- Cold-start paste worked on the first attempt in `<CONFIGS_PASSED>/4` configurations. Helper ready in `<RANGE_MS>` ms on hosted runners.
-- Installer and payload hash verification reported `<HASH_VERIFICATION_RESULT>`. The candidate provenance binds the `SHA256SUMS.txt` digest `<SUMS_SHA>` to `<CAND_SHA>`. The tampered-payload check reported `<TAMPER_TEST_RESULT>`.
-- The `<PAIRS>` two-sentence CPU replays had `<DROPPED>` dropped, `<DOUBLED>` doubled, and `<FAILED>` failed.
-- The installer measured `<WRAPPER_BYTES>` bytes, the payload `<PAYLOAD_BYTES>` bytes, and the unpacked app `<UNPACKED_BYTES>` bytes.
+- Installer lifecycle run 47252025732 on commit 93e5483: all 24 phases passed, including upgrade, removal and rollback from v0.8.2-alpha.5, v0.9.0-beta.3 and v0.9.0-beta.4.
+- History retention run 47264109955 on the same candidate bytes: passed.
+- Simulated acceptance run 47264114309: 58 pass / 4 fail / 30 open (beta.4: 54/4/34), with no row going from pass to fail. 84/84 inserted exactly once and 84/84 clipboard restores across 4 configs; paste overhead median 150–156 ms (beta.4 145–160 ms).
+- Cold-start paste worked on the first attempt in 4/4 configs; helper ready in 1.7–2.6 s on hosted runners (beta.4 1.8–2.5 s).
+- Installer and payload hashes verified against `SHA256SUMS.txt`. Its SHA-256 8009d500dde9ff1038eff4002e6b5fd1c80d27b04ec91b9b747d032c39b2f88d is bound to commit 93e5483 by the candidate provenance; a tampered payload was rejected.
+- Text integrity: 38 two-sentence replays on CPU with 0 dropped, 0 doubled and 0 failed.
+- Sizes: installer 683,651 bytes, payload 211,984,864 bytes, unpacked app 760,273,726 bytes (beta.4: 683,199 / 212,344,307 / 762,119,746).
 
 ## Known limitations
 
-- CPU Quick stop-to-insert p50 remains an open miss against the 1.5 s target (#157). Hosted runner measurements are pending.
+- CPU Quick stop-to-insert p50 remains an open miss against the 1.5 s target (#157). Hosted runners measured p50 1.68–3.31 s across the 4 configs (beta.4: 1.58–3.23 s); which config is slowest changes between runs.
 - Clipboard restore still has a race when another app changes the clipboard at the same time. Native clipboard compare-and-write is tracked in #179.
 - Holding modifier keys across screen lock or sleep can leave dictation hotkeys out of sync. The fix is tracked for beta.6 (#305).
-- Simulated acceptance uses test audio and hosted runner desktops. Real microphones and third-party apps are outside that check.
+- Some memory rows were not measurable in three configs (peak memory 1.07–1.11 GiB against a 2.5 GiB limit).
+- Simulated speech and runner desktops only; no real microphones or third-party apps.

@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4"><strong>Download for Windows</strong></a> ·
+  <a href="https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5"><strong>Download for Windows</strong></a> ·
   <a href="https://burntcookiedough.github.io/eve-windows-dictation/">Website</a> ·
   <a href="docs/README.md">Docs</a>
 </p>
@@ -43,7 +43,7 @@ once-a-day update check you can turn off. The fine print is in [PRIVACY.md](PRIV
 
 ## Install
 
-1. Download [`Eve.Web.Setup.0.9.0-beta.4.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.4/Eve.Web.Setup.0.9.0-beta.4.exe).
+1. Download [`Eve.Web.Setup.0.9.0-beta.5.exe`](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.5/Eve.Web.Setup.0.9.0-beta.5.exe).
 2. Run it. If SmartScreen says it protected your PC, click **More info**, then **Run anyway**.
 3. Grab a coffee while the small `nsis-web` installer downloads about 200 MB.
 4. Open Eve, let it fetch its speech model, and start talking.
@@ -58,7 +58,7 @@ Upgrading and uninstalling keep your settings and History. To reset Eve, use **S
 - Got an NVIDIA GPU? Add the optional GPU pack in Settings for faster results.
 - This beta isn't code-signed yet, which is why SmartScreen complains. Each release ships `SHA256SUMS.txt`.
 
-See what changed in the [v0.9.0-beta.4 release notes](docs/releases/eve-v0.9.0-beta.4-release-notes.md).
+See what changed in the [v0.9.0-beta.5 release notes](docs/releases/eve-v0.9.0-beta.5-release-notes.md).
 
 ## Build it yourself
 

@@ -1,12 +1,13 @@
 # Eve v0.9.0-beta.5 release plan
 
-This plan covers the unsigned Windows `nsis-web` beta candidate. The three public
-assets will be `Eve.Web.Setup.0.9.0-beta.5.exe`, `murmur-0.9.0-beta.5-x64.nsis.7z`,
+Published 2026-12-04 as GitHub release `468731231`, first as a prerelease by steps 14–16 below; the owner then marked it Latest
+([v0.9.0-beta.5](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5)).
+The three public assets are `Eve.Web.Setup.0.9.0-beta.5.exe`, `murmur-0.9.0-beta.5-x64.nsis.7z`,
 and `SHA256SUMS.txt`.
 [`release.yml`](../../.github/workflows/release.yml) verifies the published asset
 set against `expected_sha256sums_sha256`. The beta reuses the optional NVIDIA
 GPU pack, and the exact-tag version check verifies the CTranslate2 wheel pin.
-See the [draft release notes](../releases/eve-v0.9.0-beta.5-release-notes.md)
+See the [published release notes](../releases/eve-v0.9.0-beta.5-release-notes.md)
 and the [beta.4 verification results](../releases/eve-v0.9.0-beta.4-release-notes.md).
 
 ## Pre-gate checks
