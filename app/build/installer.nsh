@@ -276,6 +276,7 @@ Function eveStyleDownload
     Pop $R8
     Pop $R7
     Pop $R6
+    ShowWindow $evePage ${SW_SHOWNA}
     ${StdUtils.TimerDestroy} $1 $eveDownloadTimer
     StrCpy $eveDownloadTimer ""
   ${EndIf}
@@ -288,6 +289,9 @@ Function eveBeginDownload
   Push $0
   !insertmacro EVE_HIDE $evePage 1004
   !insertmacro EVE_HIDE $evePage 1006
+  ; Inetc finds the page even while hidden. Its child cannot paint on screen
+  ; until the first style pass shows the page again.
+  ShowWindow $evePage ${SW_HIDE}
   ${StdUtils.TimerCreate} $eveDownloadTimer eveStyleDownload 100
   Pop $0
 FunctionEnd
@@ -303,6 +307,8 @@ Function eveEndDownload
   ShowWindow $0 ${SW_SHOWNA}
   GetDlgItem $0 $evePage 1004
   ShowWindow $0 ${SW_SHOWNA}
+  ; Also restore the page if the call returned before the styling timer ran.
+  ShowWindow $evePage ${SW_SHOWNA}
   Pop $0
 FunctionEnd
 !macroend
