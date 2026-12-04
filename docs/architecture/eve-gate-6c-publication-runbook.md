@@ -23,8 +23,9 @@
    GitHub requires `contents: write` on this otherwise read/download/verify-only job to
    access an existing draft release; checkout credentials remain disabled.
 7. A configured `production-release` environment reviewer approves the promotion job.
-   The job re-downloads and re-verifies, then publishes a hyphenated semantic-version
-   tag with `prerelease=true` and `latest=false`; a stable tag is published with
-   `prerelease=false` and marked latest.
+   The job re-downloads and re-verifies, then publishes by the dispatch input:
+   `publish_prerelease=true` gives `prerelease=true` and `latest=false`;
+   `publish_prerelease=false` gives `prerelease=false` and marks the release latest.
+   Only a hyphenated tag may use `true`.
 8. Download public assets and compare hashes. On any mismatch stop: never move the tag or
    replace assets. Preserve evidence and follow the incident withdrawal procedure.
