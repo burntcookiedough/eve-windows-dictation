@@ -10,11 +10,12 @@ not included.
 | [v0.9.0-beta.2](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.2) | 654,608 bytes (0.65 MB) | 212,329,965 bytes (212 MB) | 762,087,989 bytes (762 MB) | 5,229 | +517 bytes (under 0.01%) / +4,391 bytes (under 0.01%) |
 | [v0.9.0-beta.3](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.3) | 654,634 bytes (0.65 MB) | 212,350,370 bytes (212 MB) | 762,177,017 bytes (762 MB) | 5,229 | +20,405 bytes (under 0.01%) / +89,028 bytes (about 0.01%) |
 | [v0.9.0-beta.4](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4) | 683,199 bytes (0.68 MB) | 212,344,307 bytes (212 MB) | 762,119,746 bytes (762 MB) | 5,230 | -6,063 bytes (under 0.01%) / -57,271 bytes (under 0.01%) |
+| [v0.9.0-beta.5](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5) | 683,651 bytes (0.68 MB) | 211,984,864 bytes (212 MB) | 760,273,726 bytes (760 MB) | 5,190 | −359,443 bytes (about −0.17%) / −1,846,020 bytes (about −0.24%) |
 
 The README, website, and installer dependency reference quote the latest
 published row.
 
-The unpacked figure is the sum of the file sizes in the extracted app payload. It
+The unpacked figure is the sum of the uncompressed file sizes in the app payload. It
 is not a measurement of an installed copy: it leaves out anything setup creates,
 cluster overhead, temporary space used during setup, and user data.
 
@@ -35,8 +36,10 @@ request. This is a manual check; no CI job enforces it.
 ## How these were measured
 
 The published assets were downloaded and never run. The `.exe` and `.7z` files
-matched each release's `SHA256SUMS.txt`. Each payload was extracted with 7-Zip
-25.01 into a new, empty folder. 7-Zip warns that the payload has data after the
+matched each release's `SHA256SUMS.txt`. For beta.5, the unpacked size and file
+count come from summing file sizes and counting files in `7z l -slt` output for
+`murmur-0.9.0-beta.5-x64.nsis.7z`. For the earlier rows, each payload was extracted
+with 7-Zip 25.01 into a new, empty folder. 7-Zip warns that the payload has data after the
 end of the archive; extraction succeeded, and for beta.2 and beta.3 `7z t`
 reported `Everything is Ok` with the same file count and unpacked size.
 
@@ -45,7 +48,7 @@ then summed the files. It only reads file sizes; it does not install or launch
 anything. From Windows PowerShell at the repository root:
 
 ```powershell
-$tag = "v0.9.0-beta.4"
+$tag = "v0.9.0-beta.5"
 $work = Join-Path $env:TEMP "eve-size-$tag"
 if (Test-Path -LiteralPath $work) { throw "Use a new, empty folder: $work" }
 $assets = New-Item -ItemType Directory (Join-Path $work "assets")

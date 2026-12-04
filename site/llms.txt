@@ -15,7 +15,7 @@
 
 ## Install
 
-1. Download Eve.Web.Setup.<version>.exe from GitHub Releases.
+1. Download [Eve.Web.Setup.0.9.0-beta.5.exe](https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.5/Eve.Web.Setup.0.9.0-beta.5.exe) from GitHub Releases.
 2. Run it. It is a small nsis-web installer that downloads the app during setup, so it needs an internet connection. It is unsigned, so Windows SmartScreen may ask you to confirm.
 3. Open Eve. On first launch it downloads the speech model from Hugging Face. When it is ready, hold Ctrl+Win.
 
@@ -37,7 +37,7 @@ Each release publishes SHA256SUMS.txt.
 
 - Windows 10 or 11, x86-64.
 - RAM: 4 GB minimum; 8 GB or more recommended.
-- Download and disk, measured for v0.9.0-beta.4: a 212 MB app download that unpacks to 762 MB, plus a 0.68 MB web installer. Allow more for speech models and the optional GPU pack.
+- Download and disk, measured for v0.9.0-beta.5: a 212 MB app download that unpacks to 760 MB, plus a 0.68 MB web installer. Allow more for speech models and the optional GPU pack.
 - Internet for the web installer payload and the first model download.
 - Microsoft Visual C++ Redistributable. Eve links to the official installer when it is missing.
 - No GPU needed.
@@ -59,16 +59,16 @@ Each release publishes SHA256SUMS.txt.
 
 ## Release status
 
-Eve is pre-release software, so expect rough edges. The current published pre-release is [v0.9.0-beta.4](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.4). Read its [release notes](https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/docs/releases/eve-v0.9.0-beta.4-release-notes.md) to see what has and has not been verified.
+Eve is pre-release software, so expect rough edges. The current published pre-release is [v0.9.0-beta.5](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5). Read its [release notes](https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/docs/releases/eve-v0.9.0-beta.5-release-notes.md) to see what has and has not been verified.
 
-No everyday accuracy or latency figures are claimed. In simulated tests of the v0.9.0-beta.4 installer (small model on CPU, recorded public speech instead of a live microphone), 88.4-92.6% of names, numbers, and terms matched after Whisper text normalization (78.9-82.1% literal) across four setups; the target was 85%. We have not tested Eve side by side with Windows voice typing (Win+H) and do not claim it is more accurate.
+No everyday accuracy or latency figures are claimed. In simulated tests of the v0.9.0-beta.5 installer (small model on CPU, recorded public speech instead of a live microphone), 58 checks passed, 4 failed, and 30 remained open across four setups. Eve inserted text exactly once and restored the clipboard in all 84 attempts. Median stop-to-insert time for Quick dictation on CPU was 1.68–3.31 s, with median paste overhead of 150–156 ms. We have not tested Eve side by side with Windows voice typing (Win+H) and do not claim it is more accurate.
 
 ## Links
 
 - [Website](https://burntcookiedough.github.io/eve-windows-dictation/): overview and FAQ
 - [Full text for language models](https://burntcookiedough.github.io/eve-windows-dictation/llms-full.txt): README, privacy boundaries, and feature status
-- [Download (GitHub Releases)](https://github.com/burntcookiedough/eve-windows-dictation/releases): installers and checksums
-- [Latest release and release notes](https://github.com/burntcookiedough/eve-windows-dictation/releases)
+- [Download (GitHub Releases)](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5): installers and checksums
+- [Latest release and release notes](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5)
 - [CPU first-run model decision](https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/docs/architecture/eve-cpu-first-run-decision.md)
 - [Source code](https://github.com/burntcookiedough/eve-windows-dictation)
 - [Privacy boundaries](https://github.com/burntcookiedough/eve-windows-dictation/blob/trunk/PRIVACY.md)

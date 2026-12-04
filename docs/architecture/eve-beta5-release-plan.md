@@ -1,12 +1,13 @@
 # Eve v0.9.0-beta.5 release plan
 
-This plan covers the unsigned Windows `nsis-web` beta candidate. The three public
-assets will be `Eve.Web.Setup.0.9.0-beta.5.exe`, `murmur-0.9.0-beta.5-x64.nsis.7z`,
+Published 2026-12-04 as the Latest release on GitHub, release `468731231`
+([v0.9.0-beta.5](https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5)).
+The three public assets are `Eve.Web.Setup.0.9.0-beta.5.exe`, `murmur-0.9.0-beta.5-x64.nsis.7z`,
 and `SHA256SUMS.txt`.
 [`release.yml`](../../.github/workflows/release.yml) verifies the published asset
 set against `expected_sha256sums_sha256`. The beta reuses the optional NVIDIA
 GPU pack, and the exact-tag version check verifies the CTranslate2 wheel pin.
-See the [draft release notes](../releases/eve-v0.9.0-beta.5-release-notes.md)
+See the [published release notes](../releases/eve-v0.9.0-beta.5-release-notes.md)
 and the [beta.4 verification results](../releases/eve-v0.9.0-beta.4-release-notes.md).
 
 ## Pre-gate checks
@@ -38,9 +39,9 @@ Run the commands from the repository clone root. Replace placeholders with their
 11. **Text-integrity replay (#312).** Follow the [manual sentence-pair gate](../../scripts/sim_acceptance/README.md#local-headless-sentence-pair-gate) to start a CPU dev server with the `small` model at `<CAND_SHA>`. Once ready, run `python scripts/sim_acceptance/replay.py --sentence-pairs <port> --manifest '<corpus-manifest>' --output '<scratch>/sentence-pairs.json'`. Require exit 0 and verify `pairs == 38` and zero `dropped`, `doubled`, and `failed` in the JSON summary. Record the JSON counts in the beta.5 release notes.
 12. **Ship decision.** Apply the acceptance criteria below and record the owner's decision.
 13. **Final notes.** Fill the [beta.5 release notes](../releases/eve-v0.9.0-beta.5-release-notes.md) with the verified measurements.
-14. **Tag and draft.** After owner approval, create and verify annotated tag `v0.9.0-beta.5` at `<CAND_SHA>`. Create one prerelease draft targeting that commit with the three staged files. Verify its tag, target, prerelease flag, and asset list, then record `<RELEASE_ID>`. Follow the [release operation rules](../development/agent-workflow.md#release-operations).
-15. **Promote.** Dispatch `release.yml` on trunk with `tag=v0.9.0-beta.5`, `expected_commit=<CAND_SHA>`, `expected_sha256sums_sha256=<SUMS_SHA>`, `expected_release_id=<RELEASE_ID>`, `allow_unsigned=true`, `accepted_name_risk=true`, and `publish_prerelease=true`. Approve the `production-release` job after the draft verification passes.
-16. **Verify public bytes.** Confirm the same release ID is public and marked as a prerelease with three assets. Download them into a fresh directory, rerun `-Mode VerifyRelease` with `<SUMS_SHA>`, and compare each file hash with the staged copy. Confirm `v0.7.0` remains the latest stable release.
+14. **Tag and draft.** After owner approval, create and verify annotated tag `v0.9.0-beta.5` at `<CAND_SHA>`. Create one draft targeting that commit with the three staged files and the GitHub prerelease flag off. Verify its tag, target, prerelease flag, and asset list, then record `<RELEASE_ID>`. Follow the [release operation rules](../development/agent-workflow.md#release-operations).
+15. **Promote.** Dispatch `release.yml` on trunk with `tag=v0.9.0-beta.5`, `expected_commit=<CAND_SHA>`, `expected_sha256sums_sha256=<SUMS_SHA>`, `expected_release_id=<RELEASE_ID>`, `allow_unsigned=true`, `accepted_name_risk=true`, and `publish_prerelease=false`. Approve the `production-release` job after the draft verification passes.
+16. **Verify public bytes.** Confirm the same release ID is public and marked Latest with three assets. Download them into a fresh directory, rerun `-Mode VerifyRelease` with `<SUMS_SHA>`, and compare each file hash with the staged copy.
 
 ## Acceptance criteria
 

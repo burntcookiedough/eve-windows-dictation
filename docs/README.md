@@ -1,6 +1,6 @@
 # Eve documentation
 
-Eve is a local Windows push-to-talk dictation assistant built with Electron and Faster-Whisper. The current published pre-release is [v0.9.0-beta.4](releases/eve-v0.9.0-beta.4-release-notes.md). The previous pre-release was [v0.9.0-beta.3](releases/eve-v0.9.0-beta.3-release-notes.md).
+Eve is a local Windows push-to-talk dictation assistant built with Electron and Faster-Whisper. The current published pre-release is [v0.9.0-beta.5](releases/eve-v0.9.0-beta.5-release-notes.md). The previous pre-release was [v0.9.0-beta.4](releases/eve-v0.9.0-beta.4-release-notes.md).
 
 ## Start here
 
@@ -30,9 +30,9 @@ Eve is a local Windows push-to-talk dictation assistant built with Electron and 
 - [Microphone validation protocol](development/microphone-validation-protocol.md): Consented physical microphone testing procedure, prompt cards, and offline scoring harness.
 - [GPU lifecycle validation](development/gpu-pack-lifecycle-validation.md): Repeatable Windows source checks and exact-candidate acceptance exercises.
 - [Release sizes](releases/release-sizes.md): Measured download and unpacked sizes per release, and the 5% growth review.
-- [Beta.5 release plan](architecture/eve-beta5-release-plan.md) and [draft release notes](releases/eve-v0.9.0-beta.5-release-notes.md) for the next Windows beta.
-- [Beta.4 release plan](architecture/eve-beta4-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.4-release-notes.md): Current published pre-release.
-- [Beta.3 release plan](architecture/eve-beta3-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.3-release-notes.md): Previous published pre-release.
+- [Beta.5 release plan](architecture/eve-beta5-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.5-release-notes.md) for the current Windows beta.
+- [Beta.4 release plan](architecture/eve-beta4-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.4-release-notes.md) for the previous Windows beta.
+- [Beta.3 release plan](architecture/eve-beta3-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.3-release-notes.md) for an earlier Windows beta.
 - [Beta.2 release plan](architecture/eve-beta2-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.2-release-notes.md): Earlier published pre-release.
 - [Beta.1 release plan](architecture/eve-beta1-release-plan.md) and [published release notes](releases/eve-v0.9.0-beta.1-release-notes.md): Earlier published pre-release.
 - [v0.8.2-alpha.9 release notes](releases/eve-v0.8.2-alpha.9-release-notes.md): Earlier published pre-release.

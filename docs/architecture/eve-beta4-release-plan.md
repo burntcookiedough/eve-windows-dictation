@@ -44,7 +44,7 @@ Run one command per step from the repository clone root with literal values (no 
 13. **Final notes.** Fill the [beta.4 release notes](../releases/eve-v0.9.0-beta.4-release-notes.md) with the verified measurements.
 14. **Tag and draft.** After owner approval, create and verify annotated tag `v0.9.0-beta.4` at `<CAND_SHA>`. Create one prerelease draft targeting that commit with the three staged files. Verify its tag, target, prerelease flag, and asset list, then record `<RELEASE_ID>`. Follow the [release operation rules](../development/agent-workflow.md#release-operations).
 15. **Promote.** Dispatch `release.yml` on trunk with `tag=v0.9.0-beta.4`, `expected_commit=<CAND_SHA>`, `expected_sha256sums_sha256=<SUMS_SHA>`, `expected_release_id=<RELEASE_ID>`, `allow_unsigned=true`, `accepted_name_risk=true`, and `publish_prerelease=true`. Approve the `production-release` job after the draft verification passes.
-16. **Verify public bytes.** Confirm the same release ID is public and marked as a prerelease with three assets. Download them into a fresh directory, rerun `-Mode VerifyRelease` with `<SUMS_SHA>`, and compare each file hash with the staged copy. Confirm `v0.7.0` remains the latest stable release.
+16. **Verify public bytes.** Confirm the same release ID is public and marked as a prerelease with three assets. Download them into a fresh directory, rerun `-Mode VerifyRelease` with `<SUMS_SHA>`, and compare each file hash with the staged copy.
 
 ## Acceptance criteria
 

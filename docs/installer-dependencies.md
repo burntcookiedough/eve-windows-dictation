@@ -54,7 +54,7 @@ The installer does not contain:
 | Requirement | Details |
 | --- | --- |
 | Windows | Windows 10/11, x86_64 |
-| Disk | v0.9.0-beta.4: 762,119,746 bytes unpacked from a 212,344,307-byte payload ([release sizes](releases/release-sizes.md)); allow separate space for model weights and an optional GPU pack |
+| Disk | v0.9.0-beta.5 unpacks to 760,273,726 bytes from a 211,984,864-byte payload ([release sizes](releases/release-sizes.md)). Allow separate space for model weights and an optional GPU pack. |
 | RAM | 4 GB minimum; 8 GB or more recommended |
 | Internet | Required for `nsis-web` payloads and first-use model download |
 | Visual C++ Redistributable | Required by Electron native modules and Python extensions; Eve links to the official installer when missing |
