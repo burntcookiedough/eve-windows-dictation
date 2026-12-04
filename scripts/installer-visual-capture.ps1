@@ -18,6 +18,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
 [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hWnd);
 [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, System.Text.StringBuilder text, uint flags, uint timeout, out IntPtr result);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
@@ -67,6 +68,28 @@ function Assert-DownloadBackground([IntPtr]$Handle, [IntPtr]$Dialog, [string]$Pa
             throw 'The download dialog background did not match the Eve page.'
         }
     } finally { $bitmap.Dispose() }
+}
+
+function Assert-DownloadPresentation([IntPtr]$Bar, [IntPtr]$Dialog) {
+    $page = [EveVisual.Win32]::GetParent($Dialog)
+    $setupBar = [EveVisual.Win32]::GetDlgItem($page, 1004)
+    $downloadRect = [EveVisual.Win32+RECT]::new()
+    $setupRect = [EveVisual.Win32+RECT]::new()
+    if (-not [EveVisual.Win32]::GetWindowRect($Bar, [ref]$downloadRect) -or
+        -not [EveVisual.Win32]::GetWindowRect($setupBar, [ref]$setupRect) -or
+        -not $downloadRect.Equals($setupRect)) {
+        throw 'The download bar did not match the native setup bar rectangle.'
+    }
+
+    $status = [EveVisual.Win32]::GetDlgItem($Dialog, 1001)
+    $text = [System.Text.StringBuilder]::new(256)
+    $result = [IntPtr]::Zero
+    # WM_GETTEXT reads a control owned by the installer process.
+    $read = [EveVisual.Win32]::SendMessageTimeout($status, 0x000D, $text.Capacity, $text, 2, 1000, [ref]$result)
+    if ($read -eq [IntPtr]::Zero -or $text.ToString() -cnotmatch '^Downloading Eve · \d+ kB \(\d+%\) · about \d+ (second|minute|hour)s? left$') {
+        throw "Unexpected download status: '$text'."
+    }
+    Write-Host "Download and setup bar rectangles match. Captured status: $text"
 }
 
 function Stop-EveProcesses([string]$Dir) {
@@ -121,6 +144,7 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
                         $track = [EveVisual.Win32]::SendMessage($bar, 0x040E, 0, 0).ToInt32() # PBM_GETBKCOLOR
                         if ($fill -ne 0x0025272B -or $track -ne 0x00CFDCE6) { throw 'Download bar did not use the Eve palette.' }
                         Assert-DownloadBackground $handle $dialog $path
+                        Assert-DownloadPresentation $bar $dialog
                         # Deliver the visible button's BN_CLICKED command to its dialog.
                         if (-not [EveVisual.Win32]::PostMessage($dialog, 0x0111, 2, $cancel) -or -not $installer.WaitForExit(10000)) {
                             throw 'Download Cancel did not close the installer.'

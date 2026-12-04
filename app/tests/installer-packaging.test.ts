@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
@@ -104,6 +105,43 @@ test('nsis-web computes the GitHub payload URL without writing latest.yml', asyn
 const appDir = join(import.meta.dir, '..');
 const templatesDir = join(appDir, 'node_modules/app-builder-lib/templates/nsis');
 const readText = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+
+test('web packaging translates both interactive downloads and preserves the upstream silent calls', async () => {
+  const stockTemplate = readFileSync(join(import.meta.dir, 'fixtures/electron-builder/webPackage.nsh'));
+  expect(createHash('sha256').update(stockTemplate).digest('hex')).toBe(hook.WEB_PACKAGE_TEMPLATE_SHA256);
+
+  const scratch = mkdtempSync(join(tmpdir(), 'eve-web-package-'));
+  const previous = process.env.ELECTRON_BUILDER_7Z_FILTER;
+  try {
+    const dependency = join(scratch, 'node_modules/app-builder-lib');
+    const templateDir = join(dependency, 'templates/nsis/include');
+    const template = join(templateDir, 'webPackage.nsh');
+    mkdirSync(templateDir, { recursive: true });
+    writeFileSync(join(dependency, 'package.json'), '{}');
+    writeFileSync(template, stockTemplate);
+    copyFileSync(join(appDir, 'scripts/before-pack.cjs'), join(scratch, 'before-pack.cjs'));
+    const beforePack = require(join(scratch, 'before-pack.cjs'));
+    const stockCalls = [...readText(template).matchAll(/^\s*(inetc::get .+)$/gm)].map((match) => match[1]);
+    const context = { electronPlatformName: 'win32', targets: [{ name: 'nsis-web' }] };
+
+    await beforePack(context);
+
+    const wrapped = readText(template);
+    const downloads = [...wrapped.matchAll(/\$\{If\} \$\{Silent\}\n\s*(inetc::get .+)\n\s*\$\{Else\}\n\s*Call eveBeginDownload\n\s*(inetc::get .+)\n\s*Call eveEndDownload\n\s*\$\{EndIf\}/g)];
+    expect(downloads).toHaveLength(2);
+    expect(downloads.map((match) => match[1])).toEqual(stockCalls);
+    for (const [, , interactive] of downloads) {
+      expect(interactive).toContain('/TRANSLATE "Downloading Eve" "Connecting to download Eve…" second minute hour s "Downloading Eve · %d kB (%d%%)" " · about %d %s%s left"');
+    }
+
+    await beforePack(context);
+    expect(readText(template)).toBe(wrapped);
+  } finally {
+    if (previous === undefined) delete process.env.ELECTRON_BUILDER_7Z_FILTER;
+    else process.env.ELECTRON_BUILDER_7Z_FILTER = previous;
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
 
 test('installer include is installer-only and keeps the default app-running check', () => {
   const script = readText(join(appDir, 'build/installer.nsh'));

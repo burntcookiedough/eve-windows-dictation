@@ -47,6 +47,8 @@ ManifestDPIAware true
 !define EVE_PAGE_H 122
 !define EVE_BAR_Y 6
 !define EVE_BAR_H 8
+!define EVE_STATUS_Y 30
+!define EVE_STATUS_H 23
 
 !define EVE_SS_TEXT 0x50000080 ; WS_CHILD|WS_VISIBLE|SS_NOPREFIX
 !define EVE_SS_BITMAP 0x5000000E ; WS_CHILD|WS_VISIBLE|SS_BITMAP
@@ -240,7 +242,7 @@ Function eveInstFilesShow
   System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i 0, i 0, i 0x34)'
 
   ; Native status line for the setup and extraction phases.
-  !insertmacro EVE_PLACE $evePage 1006 0 30 ${EVE_COL_W} 23
+  !insertmacro EVE_PLACE $evePage 1006 0 ${EVE_STATUS_Y} ${EVE_COL_W} ${EVE_STATUS_H}
   SendMessage $0 ${WM_SETFONT} $R1 0
   SetCtlColors $0 ${EVE_INK} ${EVE_BG}
   SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
@@ -259,6 +261,21 @@ Function eveStyleDownload
   ${If} $2 <> 0
   ${AndIf} $0 <> 0
     !insertmacro EVE_STYLE_PROGRESS
+    ; Inetc centers its child dialog by default. Give it the page's origin
+    ; and the transfer bar the same pixel rectangle as the native setup bar.
+    ${EveScale} $1 ${EVE_PAGE_H}
+    System::Call 'user32::SetWindowPos(p r2, p 0, i 0, i 0, i $eveBarW, i r1, i 0x14)'
+    System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i $eveBarW, i $eveBarH, i 0x14)'
+    Push $R6
+    Push $R7
+    Push $R8
+    Push $R9
+    !insertmacro EVE_PLACE $2 1001 0 ${EVE_STATUS_Y} ${EVE_COL_W} ${EVE_STATUS_H} ; IDC_STATIC1
+    !insertmacro EVE_PLACE $2 2 272 72 112 28 ; IDCANCEL
+    Pop $R9
+    Pop $R8
+    Pop $R7
+    Pop $R6
     ${StdUtils.TimerDestroy} $1 $eveDownloadTimer
     StrCpy $eveDownloadTimer ""
   ${EndIf}
