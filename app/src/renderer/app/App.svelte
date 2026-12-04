@@ -76,7 +76,7 @@
   }
 
   async function openSetup(): Promise<void> {
-    if (openingSetup || setupVisitId !== null) return;
+    if (appLifetime.signal.aborted || openingSetup || setupVisitId !== null) return;
     openingSetup = true;
     try {
       const visitId = await window.murmurMain.enterSetup();

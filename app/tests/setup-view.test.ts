@@ -77,9 +77,10 @@ test('App waits for main to protect the visit before showing Setup', async () =>
   const open = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'openSetup');
   const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(open!.getText(source));
   const entered = Promise.withResolvers<number>();
+  let entryRequests = 0;
   const context = {
     activeView: 'settings', setupVisitId: null, openingSetup: false, appLifetime: new AbortController(),
-    window: { murmurMain: { enterSetup: () => entered.promise } },
+    window: { murmurMain: { enterSetup: () => { entryRequests++; return entered.promise; } } },
   };
   const opening = runInNewContext(`${js}\nopenSetup();`, context);
   expect(context.activeView).toBe('settings');
@@ -87,6 +88,10 @@ test('App waits for main to protect the visit before showing Setup', async () =>
   await opening;
   expect(context.activeView).toBe('setup');
   expect(context.setupVisitId).toBe(42);
+  context.setupVisitId = null;
+  context.appLifetime.abort();
+  await runInNewContext('openSetup();', context);
+  expect(entryRequests).toBe(1);
 });
 
 test('speech setup failures render a direct recovery button', async () => {
