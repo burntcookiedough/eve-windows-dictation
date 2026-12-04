@@ -489,6 +489,8 @@ public static class PasteHelperProgram {
           return RunPasteLoop();
         case "snapshot":
           return RunSnapshotLoop();
+        case "hotkey-session":
+          return RunHotkeySessionMonitor();
         case "send-input":
           return RunSendInput(args);
         default:
@@ -499,6 +501,29 @@ public static class PasteHelperProgram {
       Console.Error.WriteLine(ex.GetBaseException().Message);
       return 1;
     }
+  }
+
+  private static int RunHotkeySessionMonitor() {
+    Microsoft.Win32.SessionSwitchEventHandler onSwitch = (sender, change) => {
+      switch (change.Reason) {
+        case Microsoft.Win32.SessionSwitchReason.ConsoleConnect:
+        case Microsoft.Win32.SessionSwitchReason.RemoteConnect:
+          Console.WriteLine("connected");
+          break;
+        case Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect:
+        case Microsoft.Win32.SessionSwitchReason.RemoteDisconnect:
+          Console.WriteLine("disconnected");
+          break;
+      }
+    };
+    Microsoft.Win32.SystemEvents.SessionSwitch += onSwitch;
+    try {
+      // The parent keeps stdin open for the lifetime of the keyboard hook.
+      while (Console.ReadLine() != null) {}
+    } finally {
+      Microsoft.Win32.SystemEvents.SessionSwitch -= onSwitch;
+    }
+    return 0;
   }
 
   private static int RunSendInput(string[] args) {

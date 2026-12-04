@@ -1,16 +1,9 @@
-import { uIOhook } from 'uiohook-napi';
+import { UiohookKey, uIOhook } from 'uiohook-napi';
 import type { UiohookKeyboardEvent } from 'uiohook-napi';
 import { app, powerMonitor } from 'electron';
 import type { Hotkey } from '../../shared/types.js';
 import { getSetting } from './settings.js';
-import {
-  formatHotkey,
-  isAltKeycode,
-  isCtrlKeycode,
-  isMetaKeycode,
-  isModifierKey,
-  isShiftKeycode,
-} from './keycodes.js';
+import { formatHotkey, isModifierKey } from './keycodes.js';
 import {
   captureModifierChord,
   getRequiredModifiers,
@@ -21,6 +14,7 @@ import {
 import type { KeyEventSnapshot, ModifierState } from './hotkey-gesture.js';
 import { createLogger } from '../lib/logger.js';
 import { isPerfTraceEnabled } from './perf-trace.js';
+import { watchSessionConnection } from './hotkey-session.js';
 
 const log = createLogger('Hotkey');
 
@@ -38,11 +32,12 @@ interface HotkeyCallbacks {
 }
 
 let callbacks: HotkeyCallbacks | null = null;
-let isStarted = false;
-let heldCtrl = false;
-let heldAlt = false;
-let heldShift = false;
-let heldMeta = false;
+let activeHook: typeof uIOhook | null = null;
+let stopWatchingSession: (() => void) | null = null;
+type Interruption = 'lock' | 'sleep' | 'disconnect';
+const interruptions = new Set<Interruption>();
+const downKeys = new Map<number, 'active' | 'carried'>();
+let edgesOnly = false;
 const quickRecognizer = new HotkeyGestureRecognizer();
 const longRecognizer = new HotkeyGestureRecognizer();
 let pendingQuick: { timer: ReturnType<typeof setTimeout>; dispatch: () => void } | null = null;
@@ -67,161 +62,188 @@ function getCurrentLongHotkey(): Hotkey {
   return getSetting('longHotkey');
 }
 
-function updateHeldModifiers(e: UiohookKeyboardEvent, isDown: boolean): void {
-  if (isCtrlKeycode(e.keycode)) heldCtrl = isDown;
-  if (isAltKeycode(e.keycode)) heldAlt = isDown;
-  if (isShiftKeycode(e.keycode)) heldShift = isDown;
-  if (isMetaKeycode(e.keycode)) heldMeta = isDown;
-}
-
-function currentModifiers(e: UiohookKeyboardEvent): ModifierState {
+function heldModifiers(flags?: UiohookKeyboardEvent): ModifierState {
+  const active = (keycode: number) => downKeys.get(keycode) === 'active';
   return {
-    ctrl: heldCtrl || e.ctrlKey,
-    alt: heldAlt || e.altKey,
-    shift: heldShift || e.shiftKey,
-    meta: heldMeta || e.metaKey,
+    ctrl: active(UiohookKey.Ctrl) || active(UiohookKey.CtrlRight) || flags?.ctrlKey === true,
+    alt: active(UiohookKey.Alt) || active(UiohookKey.AltRight) || flags?.altKey === true,
+    shift: active(UiohookKey.Shift) || active(UiohookKey.ShiftRight) || flags?.shiftKey === true,
+    meta: active(UiohookKey.Meta) || active(UiohookKey.MetaRight) || flags?.metaKey === true,
   };
 }
 
-function heldModifiers(): ModifierState {
-  return {
-    ctrl: heldCtrl,
-    alt: heldAlt,
-    shift: heldShift,
-    meta: heldMeta,
-  };
-}
-
-function eventSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
+function eventSnapshot(e: UiohookKeyboardEvent, flags?: UiohookKeyboardEvent): KeyEventSnapshot {
   return {
     keycode: e.keycode,
-    modifiers: currentModifiers(e),
+    modifiers: heldModifiers(flags),
     nowMs: Date.now(),
   };
 }
 
-function keyUpSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
-  return {
-    keycode: e.keycode,
-    modifiers: heldModifiers(),
-    nowMs: Date.now(),
+function dispatchKeyDown(e: UiohookKeyboardEvent, snapshot: KeyEventSnapshot): void {
+  const hotkeyAt = isPerfTraceEnabled() ? performance.now() : undefined;
+  const keydownTick = e.time;
+  const longHotkey = getCurrentLongHotkey();
+  const longAction = longRecognizer.keyDown(snapshot, longHotkey);
+  if (longAction === 'hold-start' || longAction === 'double-tap') {
+    if (pendingQuick) {
+      cancelPendingQuick();
+      quickRecognizer.rejectActivePress();
+    } else {
+      quickRecognizer.reset();
+    }
+    log.debug('Long hotkey', { keycode: e.keycode });
+    if (callbacks?.onLongShortcut(hotkeyAt, keydownTick) === false) longRecognizer.rejectActivePress();
+    return;
+  }
+
+  if (pendingQuick) {
+    if (!isModifierKey(e.keycode) || !includesModifiers(getRequiredModifiers(longHotkey), snapshot.modifiers)) {
+      dispatchPendingQuick();
+    }
+    return;
+  }
+
+  const quickHotkey = getCurrentHotkey();
+  const action = quickRecognizer.keyDown(snapshot, quickHotkey);
+  if (action !== 'hold-start' && action !== 'double-tap') return;
+
+  // Keep the original input time for tap detection, tracing and foreground verification.
+  const dispatch = () => {
+    const isHold = action === 'hold-start';
+    log.debug(isHold ? 'Hotkey hold start' : 'Hotkey double tap', { keycode: snapshot.keycode });
+    const accepted = isHold ? callbacks?.onHoldStart(hotkeyAt, keydownTick) : callbacks?.onDoubleTap(hotkeyAt, keydownTick);
+    if (accepted === false) quickRecognizer.rejectActivePress();
   };
+  if (isHotkeyPrefix(quickHotkey, longHotkey)) {
+    pendingQuick = { timer: setTimeout(dispatchPendingQuick, CHORD_GRACE_MS), dispatch };
+  } else {
+    dispatch();
+  }
 }
+
+function onKeyUp(e: UiohookKeyboardEvent): void {
+  const previous = downKeys.get(e.keycode);
+  downKeys.delete(e.keycode);
+  if (interruptions.size || (edgesOnly && previous !== 'active')) return;
+  const snapshot = eventSnapshot(e);
+  dispatchPendingQuick();
+  longRecognizer.keyUp(snapshot);
+  const action = quickRecognizer.keyUp(snapshot);
+  if (action === 'hold-end') {
+    log.debug('Hotkey hold end', { keycode: e.keycode });
+    callbacks?.onHoldEnd();
+  }
+}
+
+function onKeyDown(e: UiohookKeyboardEvent): void {
+  if (interruptions.size) {
+    downKeys.set(e.keycode, 'carried');
+    return;
+  }
+  if (edgesOnly && downKeys.has(e.keycode)) return;
+  downKeys.set(e.keycode, 'active');
+  const snapshot = eventSnapshot(e, edgesOnly ? undefined : e);
+  dispatchKeyDown(e, snapshot);
+  captureKeyDown(snapshot);
+}
+
+function startHook(): void {
+  // uiohook-napi binds each native start to this instance's emitter. A callback
+  // already queued by an earlier start still targets its original instance.
+  const Hook = uIOhook.constructor as new () => typeof uIOhook;
+  const hook = new Hook();
+  hook.on('keydown', e => {
+    if (activeHook === hook) onKeyDown(e);
+  });
+  hook.on('keyup', e => {
+    if (activeHook === hook) onKeyUp(e);
+  });
+  hook.start();
+  activeHook = hook;
+}
+
+const onLock = () => interrupt('lock');
+const onSuspend = () => interrupt('sleep');
+const onUnlock = () => recover('lock');
+const onResume = () => recover('sleep');
 
 export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
   callbacks = hotkeyCallbacks;
-
-  uIOhook.on('keydown', (e) => {
-    if (!isStarted) return;
-    const hotkeyAt = isPerfTraceEnabled() ? performance.now() : undefined;
-    const keydownTick = e.time;
-    updateHeldModifiers(e, true);
-    const snapshot = eventSnapshot(e);
-    const longHotkey = getCurrentLongHotkey();
-    const longAction = longRecognizer.keyDown(snapshot, longHotkey);
-    if (longAction === 'hold-start' || longAction === 'double-tap') {
-      if (pendingQuick) {
-        cancelPendingQuick();
-        quickRecognizer.rejectActivePress();
-      } else {
-        quickRecognizer.reset();
-      }
-      log.debug('Long hotkey', { keycode: e.keycode });
-      if (callbacks?.onLongShortcut(hotkeyAt, keydownTick) === false) longRecognizer.rejectActivePress();
-      return;
-    }
-
-    if (pendingQuick) {
-      if (!isModifierKey(e.keycode) || !includesModifiers(getRequiredModifiers(longHotkey), snapshot.modifiers)) {
-        dispatchPendingQuick();
-      }
-      return;
-    }
-
-    const quickHotkey = getCurrentHotkey();
-    const action = quickRecognizer.keyDown(snapshot, quickHotkey);
-    if (action !== 'hold-start' && action !== 'double-tap') return;
-
-    // Keep the original input time for tap detection, tracing and foreground verification.
-    const dispatch = () => {
-      const isHold = action === 'hold-start';
-      log.debug(isHold ? 'Hotkey hold start' : 'Hotkey double tap', { keycode: snapshot.keycode });
-      const accepted = isHold ? callbacks?.onHoldStart(hotkeyAt, keydownTick) : callbacks?.onDoubleTap(hotkeyAt, keydownTick);
-      if (accepted === false) quickRecognizer.rejectActivePress();
-    };
-    if (isHotkeyPrefix(quickHotkey, longHotkey)) {
-      pendingQuick = { timer: setTimeout(dispatchPendingQuick, CHORD_GRACE_MS), dispatch };
-    } else {
-      dispatch();
-    }
-  });
-
-  uIOhook.on('keyup', (e) => {
-    if (!isStarted) return;
-    updateHeldModifiers(e, false);
-    const snapshot = keyUpSnapshot(e);
-    dispatchPendingQuick();
-    longRecognizer.keyUp(snapshot);
-    const action = quickRecognizer.keyUp(snapshot);
-    if (action === 'hold-end') {
-      log.debug('Hotkey hold end', { keycode: e.keycode });
-      callbacks?.onHoldEnd();
-    }
-  });
-
-  // Start the hook
-  uIOhook.start();
-  isStarted = true;
+  startHook();
   const hotkey = getCurrentHotkey();
   log.info('Global keyboard hook started', { keycode: hotkey.keycode });
 
-  powerMonitor.on('lock-screen', resetSessionKeyState);
-  powerMonitor.on('suspend', resetSessionKeyState);
-  powerMonitor.on('unlock-screen', resetSessionKeyState);
-  powerMonitor.on('resume', resetSessionKeyState);
-
-  // Clean up on app quit
-  app.on('will-quit', () => {
-    unregisterHotkey();
+  powerMonitor.on('lock-screen', onLock);
+  powerMonitor.on('suspend', onSuspend);
+  powerMonitor.on('unlock-screen', onUnlock);
+  powerMonitor.on('resume', onResume);
+  stopWatchingSession = watchSessionConnection(connected => {
+    if (connected) recover('disconnect');
+    else interrupt('disconnect');
   });
+  app.once('will-quit', unregisterHotkey);
 }
 
-function resetSessionKeyState(): void {
+function discardInterruptedGestures(): void {
   const endHold = !pendingQuick && quickRecognizer.isHolding;
-  resetKeyState({ keepRejectedPresses: true });
+  for (const key of downKeys.keys()) downKeys.set(key, 'carried');
+  resetKeyState();
   if (endHold) callbacks?.onHoldEnd();
 }
 
+function interrupt(reason: Interruption): void {
+  interruptions.add(reason);
+  discardInterruptedGestures();
+}
+
+function recover(reason: Interruption): void {
+  const wasInterrupted = interruptions.delete(reason);
+  if (interruptions.size || (!wasInterrupted && edgesOnly && activeHook)) return;
+  edgesOnly = true;
+  discardInterruptedGestures();
+
+  // Install a new queue synchronously at the first observed wake. Comparing
+  // hook timestamps cannot separate pre-wake and fresh events in one tick.
+  try {
+    activeHook?.removeAllListeners();
+    activeHook?.stop();
+    activeHook = null;
+    startHook();
+  } catch {
+    log.error('Could not restart the keyboard hook after session recovery');
+  }
+}
+
 export function unregisterHotkey(): void {
-  powerMonitor.off('lock-screen', resetSessionKeyState);
-  powerMonitor.off('suspend', resetSessionKeyState);
-  powerMonitor.off('unlock-screen', resetSessionKeyState);
-  powerMonitor.off('resume', resetSessionKeyState);
+  app.off('will-quit', unregisterHotkey);
+  powerMonitor.off('lock-screen', onLock);
+  powerMonitor.off('suspend', onSuspend);
+  powerMonitor.off('unlock-screen', onUnlock);
+  powerMonitor.off('resume', onResume);
+  stopWatchingSession?.();
+  stopWatchingSession = null;
+  cancelHotkeyCapture();
   resetKeyState();
-  if (isStarted) {
-    isStarted = false;
-    uIOhook.stop();
+  downKeys.clear();
+  interruptions.clear();
+  edgesOnly = false;
+  callbacks = null;
+  if (activeHook) {
+    const hook = activeHook;
+    activeHook = null;
+    hook.stop();
     log.info('Global keyboard hook stopped');
   }
 }
 
 /**
- * Reset the key state (useful when hotkey changes while key is held)
+ * Discard pending gestures while keeping the observed key transitions.
  */
-export function resetKeyState(options: { keepRejectedPresses?: boolean } = {}): void {
+export function resetKeyState(): void {
   cancelPendingQuick();
-  if (options.keepRejectedPresses) {
-    // Lock/resume: a rejected press must not restart on auto-repeat while still held.
-    quickRecognizer.resetKeepingRejectedPress();
-    longRecognizer.resetKeepingRejectedPress();
-  } else {
-    quickRecognizer.reset();
-    longRecognizer.reset();
-  }
-  heldCtrl = false;
-  heldAlt = false;
-  heldShift = false;
-  heldMeta = false;
+  quickRecognizer.reset();
+  longRecognizer.reset();
 }
 
 // --- Hotkey Capture ---
@@ -229,7 +251,6 @@ export function resetKeyState(options: { keepRejectedPresses?: boolean } = {}): 
 type HotkeyCaptureResult = { hotkey: Hotkey; displayName: string };
 
 interface HotkeyCapture {
-  listener: (e: UiohookKeyboardEvent) => void;
   resolve: (value: HotkeyCaptureResult) => void;
   reject: (reason?: unknown) => void;
 }
@@ -237,85 +258,42 @@ interface HotkeyCapture {
 let activeCapture: HotkeyCapture | null = null;
 
 /**
- * Start capturing a hotkey. The next non-modifier key press will be captured.
+ * Capture the next non-modifier press or supported modifier chord.
  * Returns a promise that resolves with the captured hotkey and its display name.
  */
 export function startHotkeyCapture(): Promise<HotkeyCaptureResult> {
-  if (activeCapture) {
-    rejectCapturedHotkey(activeCapture, 'replaced');
-  }
+  activeCapture?.reject(new Error('Hotkey capture replaced'));
 
   return new Promise((resolve, reject) => {
-    const capture: HotkeyCapture = {
-      listener: () => undefined,
-      resolve,
-      reject,
-    };
-
-    capture.listener = (e: UiohookKeyboardEvent) => {
-      // A key event already queued for an older request must not affect a newer one.
-      if (activeCapture !== capture) {
-        return;
-      }
-
-      if (isModifierKey(e.keycode)) {
-        const modifierHotkey = captureModifierChord(eventSnapshot(e));
-        if (!modifierHotkey) {
-          return;
-        }
-
-        resolveCapturedHotkey(capture, modifierHotkey);
-        return;
-      }
-
-      const hotkey: Hotkey = {
-        keycode: e.keycode,
-        ctrlKey: e.ctrlKey,
-        altKey: e.altKey,
-        shiftKey: e.shiftKey,
-        metaKey: e.metaKey,
-      };
-
-      resolveCapturedHotkey(capture, hotkey);
-    };
-
-    activeCapture = capture;
-    uIOhook.on('keydown', capture.listener);
+    activeCapture = { resolve, reject };
   });
 }
 
-function resolveCapturedHotkey(
-  capture: HotkeyCapture,
-  hotkey: Hotkey,
-): void {
-  if (activeCapture !== capture) {
-    return;
-  }
-
+function captureKeyDown(snapshot: KeyEventSnapshot): void {
+  const capture = activeCapture;
+  if (!capture) return;
+  const { keycode, modifiers } = snapshot;
+  const hotkey = isModifierKey(keycode) ? captureModifierChord(snapshot) : {
+    keycode,
+    ctrlKey: modifiers.ctrl,
+    altKey: modifiers.alt,
+    shiftKey: modifiers.shift,
+    metaKey: modifiers.meta,
+  };
+  if (!hotkey) return;
   const displayName = formatHotkey(hotkey);
-
-  uIOhook.off('keydown', capture.listener);
   activeCapture = null;
-
-  resetKeyState();
+  // An already-dispatched hold still needs its corresponding release.
+  if (pendingQuick || !quickRecognizer.isHolding) quickRecognizer.reset();
+  cancelPendingQuick();
+  longRecognizer.reset();
   capture.resolve({ hotkey, displayName });
-}
-
-function rejectCapturedHotkey(capture: HotkeyCapture, reason: 'cancelled' | 'replaced'): void {
-  if (activeCapture !== capture) {
-    return;
-  }
-
-  uIOhook.off('keydown', capture.listener);
-  activeCapture = null;
-  capture.reject(new Error(`Hotkey capture ${reason}`));
 }
 
 /**
  * Cancel an in-progress hotkey capture
  */
 export function cancelHotkeyCapture(): void {
-  if (activeCapture) {
-    rejectCapturedHotkey(activeCapture, 'cancelled');
-  }
+  activeCapture?.reject(new Error('Hotkey capture cancelled'));
+  activeCapture = null;
 }
