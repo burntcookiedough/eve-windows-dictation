@@ -70,11 +70,6 @@
     appearance = settings.appearance;
   }
 
-  function closeSetup(completed: boolean): void {
-    if (completed && appSettings) appSettings.firstRunCompleted = true;
-    selectView('home');
-  }
-
   function completeIntro(): void {
     introVisible = false;
     introReplayed = false;
@@ -203,7 +198,7 @@
     <main id="main-content" class="app-pages" tabindex="-1">
       {#if activeView === 'setup' && appSettings && !introVisible}
         <div class="app-page-layer app-page-layer--active">
-          <SetupView settings={appSettings} onClose={closeSetup} />
+          <SetupView settings={appSettings} onClose={() => selectView('home')} />
         </div>
       {/if}
 
@@ -247,7 +242,7 @@
           aria-hidden={activeView !== 'settings'}
           inert={activeView !== 'settings'}
         >
-          <SettingsView onReplayIntro={replayIntro} onRunSetup={() => { activeView = 'setup'; }} />
+          <SettingsView onReplayIntro={replayIntro} onRunSetup={appSettings ? () => { activeView = 'setup'; } : undefined} />
         </div>
       {/if}
 

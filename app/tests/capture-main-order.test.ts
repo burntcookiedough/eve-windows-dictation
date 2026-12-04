@@ -197,6 +197,7 @@ test('recording keeps the destination selected at keydown, including private set
     const practiceAtKeydown = queued ? (isPractice ? 'setupPractice' : 'null') : 'getFocusedSetupPractice()';
     const recordingSource = source === 'lab' ? 'lab' : 'normal';
     await runInNewContext(script + `\nstartRecording('${recordingSource}', '${queued ? 'long' : 'quick'}', undefined, 777, ${target}, ${practiceAtKeydown});`, context);
+    expect(context.recordingSource).toBe(isPractice ? 'setup' : recordingSource);
     const shouldCapture = source === 'normal' && initial && !queued;
     expect(events).toEqual(shouldCapture
       ? ['foreground', 'settings', 'overlay']

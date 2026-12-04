@@ -54,7 +54,7 @@ let historyService: HistoryService | null = null;
 let serverManager: ServerManager | null = null;
 let gpuPackManager: ReturnType<typeof createAppGpuPackManager> | null = null;
 let isRecording = false;
-let recordingSource: 'lab' | 'normal' | null = null;
+let recordingSource: 'lab' | 'normal' | 'setup' | null = null;
 let recordingSessionMode: DictationSessionMode = 'quick';
 let isStopping = false;
 let quitCleanupStarted = false;
@@ -287,7 +287,7 @@ async function startRecording(
 
   isRecording = true;
   recordingTerminalOverride = null;
-  recordingSource = source;
+  recordingSource = practice ? 'setup' : source;
   recordingSessionMode = sessionMode;
   const { hotwordsEnabled, hotwordsCsl } = getSettings();
   latestTranscription = null;
@@ -636,6 +636,7 @@ function setupMainWindowHandlers() {
         contents.removeListener('did-start-loading', close);
         contents.removeListener('render-process-gone', close);
         contents.removeListener('destroyed', close);
+        if (recordingSource === 'setup' && !quitCleanupStarted) void stopRecording();
       };
       setupPractice = practice;
       closeSetupPractice = close;

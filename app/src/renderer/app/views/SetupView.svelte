@@ -9,7 +9,7 @@
   import { serverStatusState } from '../server-status';
   import { checkSetupMicrophone } from '../setup-microphone';
 
-  let { settings, onClose }: { settings: Settings; onClose: (completed: boolean) => void } = $props();
+  let { settings, onClose }: { settings: Settings; onClose: () => void } = $props();
   let micController = $state<AbortController | null>(null);
   let micStatus = $state<'idle' | 'opening' | 'checking' | 'heard' | 'quiet'>('idle');
   let micLevel = $state(0);
@@ -88,7 +88,7 @@
     actionError = '';
     try {
       await window.murmurMain.setupAction(completed ? 'complete' : 'leave');
-      onClose(completed);
+      onClose();
     } catch {
       actionError = completed ? 'Eve couldn’t save setup. Choose Done to try again.' : 'Eve couldn’t close setup. Try again.';
     } finally {
