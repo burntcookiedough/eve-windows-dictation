@@ -25,6 +25,7 @@
 
 !include "LogicLib.nsh"
 !include "WinMessages.nsh"
+!include "nsDialogs.nsh"
 
 ; Lay out in physical pixels so text and the hero art stay sharp at 125-200%.
 ManifestDPIAware true
@@ -52,6 +53,7 @@ ManifestDPIAware true
 
 !define EVE_SS_TEXT 0x50000080 ; WS_CHILD|WS_VISIBLE|SS_NOPREFIX
 !define EVE_SS_BITMAP 0x5000000E ; WS_CHILD|WS_VISIBLE|SS_BITMAP
+!define EVE_DOWNLOAD_STYLE_MS 100
 
 Var evePage
 Var eveDpi
@@ -63,7 +65,7 @@ Var eveWinX
 Var eveWinY
 Var eveWinW
 Var eveWinH
-Var eveDownloadTimer
+Var eveDownloadTimerHost
 
 !macro EVE_SCALE OUT VALUE
   IntOp ${OUT} ${VALUE} * $eveDpi
@@ -251,7 +253,7 @@ FunctionEnd
 
 ; Expand from customHeader so electron-builder has registered its plugin directory.
 !macro EVE_DOWNLOAD_UI
-; Inetc pumps messages on the install thread, where the StdUtils timer runs.
+; Inetc pumps messages on the install thread, which owns the nsDialogs timer.
 Function eveStyleDownload
   Push $0
   Push $1
@@ -276,9 +278,8 @@ Function eveStyleDownload
     Pop $R8
     Pop $R7
     Pop $R6
+    ${NSD_KillTimer} eveStyleDownload
     ShowWindow $evePage ${SW_SHOWNA}
-    ${StdUtils.TimerDestroy} $1 $eveDownloadTimer
-    StrCpy $eveDownloadTimer ""
   ${EndIf}
   Pop $2
   Pop $1
@@ -287,23 +288,46 @@ FunctionEnd
 
 Function eveBeginDownload
   Push $0
+  Push $1
   !insertmacro EVE_HIDE $evePage 1004
   !insertmacro EVE_HIDE $evePage 1006
-  ${StdUtils.TimerCreate} $eveDownloadTimer eveStyleDownload 100
-  ; Inetc finds the page even while hidden. Its child cannot paint on screen
-  ; until the first style pass shows the page again. Without a timer, keep the
-  ; page visible so the unstyled Inetc bar still shows progress.
-  ${If} $eveDownloadTimer != "error"
-    ShowWindow $evePage ${SW_HIDE}
+  ; The INSTFILES page is not an nsDialogs page. Create a private timer host
+  ; without displaying it or leaving nsDialogs in charge of the wizard.
+  System::Call 'user32::GetWindowLongW(p $HWNDPARENT, i 4) p .r1' ; DWLP_DLGPROC on x86
+  nsDialogs::Create 1018
+  Pop $eveDownloadTimerHost
+  ${If} $eveDownloadTimerHost == "error"
+    StrCpy $eveDownloadTimerHost 0
+  ${Else}
+    System::Call 'user32::SetWindowLongW(p $HWNDPARENT, i 4, p r1)'
+    ; Use a message-only host so INetC still discovers the real INSTFILES page.
+    System::Call 'user32::SetParent(p $eveDownloadTimerHost, p -3) p .r0' ; HWND_MESSAGE
+    ${If} $0 <> 0
+      ; nsDialogs replaces the timer on this same window and ID with its
+      ; callback, but reports no result. Check the initial allocation ourselves.
+      GetFunctionAddress $0 eveStyleDownload
+      System::Call 'user32::SetTimer(p $eveDownloadTimerHost, p r0, i ${EVE_DOWNLOAD_STYLE_MS}, p 0) p .r0'
+    ${EndIf}
+    ${If} $0 <> 0
+      ${NSD_CreateTimer} eveStyleDownload ${EVE_DOWNLOAD_STYLE_MS}
+      ; The transfer dialog cannot paint while its parent is hidden.
+      ShowWindow $evePage ${SW_HIDE}
+    ${Else}
+      ; Keep INetC's progress and Cancel usable if timer setup fails.
+      System::Call 'user32::DestroyWindow(p $eveDownloadTimerHost)'
+      StrCpy $eveDownloadTimerHost 0
+    ${EndIf}
   ${EndIf}
+  Pop $1
   Pop $0
 FunctionEnd
 
 Function eveEndDownload
   Push $0
-  ${If} $eveDownloadTimer != ""
-  ${AndIf} $eveDownloadTimer != "error"
-    ${StdUtils.TimerDestroy} $0 $eveDownloadTimer
+  ${If} $eveDownloadTimerHost <> 0
+    ${NSD_KillTimer} eveStyleDownload
+    System::Call 'user32::DestroyWindow(p $eveDownloadTimerHost)'
+    StrCpy $eveDownloadTimerHost 0
   ${EndIf}
   GetDlgItem $0 $evePage 1006
   SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
