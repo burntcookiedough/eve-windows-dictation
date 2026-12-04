@@ -27,7 +27,7 @@ from transcription.contracts import (
     Stopping,
     WhisperConfig,
 )
-from transcription.errors import CudaLoadError, iter_exception_chain
+from transcription.errors import CudaLoadError, ModelLoadError, iter_exception_chain
 
 logger = logging.getLogger(__name__)
 _SnapshotValue = TypeVar("_SnapshotValue")
@@ -581,6 +581,9 @@ def _public_error(exc: BaseException) -> PublicModelError:
             code=cuda_error.code,
             message=str(cuda_error),
         )
+    load_error = next((item for item in chain if isinstance(item, ModelLoadError)), None)
+    if load_error is not None:
+        return PublicModelError(code="model_load_failed", message=str(load_error))
     text = "\n".join(str(item).lower() for item in chain)
     if any(marker in text for marker in ("401", "unauthorized", "invalid token", "oauth token")):
         return PublicModelError(
