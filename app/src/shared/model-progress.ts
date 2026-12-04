@@ -1,5 +1,5 @@
 import type { ModelDownloadState } from './types.js';
-import { getReadinessMessage } from './readiness-messages.js';
+import { getModelProgressPhase, getReadinessMessage } from './readiness-messages.js';
 
 export interface ModelProgressView {
   phase: 'checking' | 'downloading' | 'loading';
@@ -29,24 +29,15 @@ export function formatProgressDuration(seconds: number): string {
   return remainingMinutes > 0 ? `${hours} hr ${remainingMinutes} min` : `${hours} hr`;
 }
 
-function activePhase(
-  state: ModelDownloadState
-): ModelProgressView['phase'] | null {
-  if (state.phase === 'checking' || state.phase === 'downloading' || state.phase === 'loading') {
-    return state.phase;
-  }
-  return state.status === 'downloading' ? 'downloading' : null;
-}
-
 export function shouldShowModelProgress(state?: ModelDownloadState): boolean {
-  return state !== undefined && activePhase(state) !== null;
+  return getModelProgressPhase(state) !== null;
 }
 
 export function getModelProgressView(
   state?: ModelDownloadState
 ): ModelProgressView | null {
   if (!state) return null;
-  const phase = activePhase(state);
+  const phase = getModelProgressPhase(state);
   if (!phase) return null;
 
   const rawPercent = state.progress_percent;
