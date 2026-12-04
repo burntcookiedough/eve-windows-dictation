@@ -14,7 +14,6 @@ $ErrorActionPreference = 'Stop'
 $script:ProductGuid = '0204d005-75b3-5b31-b1f6-ef2831e2b204'
 $script:BaselineVersion = ''
 $script:CandidateVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../app/package.json') -Raw | ConvertFrom-Json).version
-$script:Repository = 'burntcookiedough/eve-windows-dictation'
 $script:OwnedAppPid = $null
 $script:OwnedServerPid = $null
 $script:CurrentInstallDir = $null
@@ -55,121 +54,6 @@ function Assert-CiHost {
     } elseif (-not $isBranchQa -and $env:GITHUB_REF -notin @('refs/heads/codex/eve-alpha7-candidate', 'refs/heads/trunk')) {
         throw "Unexpected ref for installer execution: $env:GITHUB_REF"
     }
-}
-
-function Invoke-GhJson {
-    param([Parameter(Mandatory)][string]$Endpoint)
-    $output = & gh api $Endpoint
-    if ($LASTEXITCODE -ne 0) { throw "GitHub API request failed: $Endpoint" }
-    return ($output | Out-String | ConvertFrom-Json -Depth 30)
-}
-
-function Resolve-TagCommit {
-    param([Parameter(Mandatory)][string]$Tag)
-    $ref = Invoke-GhJson -Endpoint "repos/$script:Repository/git/ref/tags/$Tag"
-    $target = $ref.object
-    $depth = 0
-    while ($target.type -eq 'tag') {
-        $depth++
-        if ($depth -gt 4) { throw 'Baseline tag indirection exceeded the supported bound.' }
-        $tagData = Invoke-GhJson -Endpoint "repos/$script:Repository/git/tags/$($target.sha)"
-        $target = $tagData.object
-    }
-    if ($target.type -ne 'commit') { throw "Published baseline tag $Tag does not resolve to a commit." }
-    return [string]$target.sha
-}
-
-function Download-VerifiedBaseline {
-    param(
-        [Parameter(Mandatory)]$Baseline,
-        [Parameter(Mandatory)][string]$Destination
-    )
-
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue) -or -not (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
-        throw 'The hosted runner must provide gh and curl.exe for authenticated release asset verification.'
-    }
-    $tag = [string]$Baseline.Tag
-    $version = [string]$Baseline.Version
-    $resolvedTagCommit = Resolve-TagCommit -Tag $tag
-    if ($resolvedTagCommit -ne $Baseline.Commit) {
-        throw "Published $tag tag commit differs from the pinned baseline."
-    }
-
-    $release = Invoke-GhJson -Endpoint "repos/$script:Repository/releases/$($Baseline.ReleaseId)"
-    if ([string]$release.id -ne $Baseline.ReleaseId -or $release.draft -ne $false -or [bool]$release.prerelease -ne [bool]$Baseline.Prerelease -or
-        $release.tag_name -ne $tag -or $release.target_commitish -ne $resolvedTagCommit) {
-        throw "The published $tag release identity or state differs from the pinned baseline."
-    }
-
-    $pins = @($Baseline.Assets)
-    $assets = @($release.assets)
-    if ($assets.Count -ne $pins.Count) { throw "Published $tag asset count differs from the pinned baseline." }
-    $expectedNames = @($pins.Name | Sort-Object) -join "`n"
-    $actualNames = @($assets.name | Sort-Object) -join "`n"
-    if ($actualNames -ne $expectedNames) { throw "Published $tag asset allowlist differs from the pinned baseline." }
-
-    foreach ($pin in $pins) {
-        $asset = @($assets | Where-Object { $_.name -eq $pin.Name })
-        if ($asset.Count -ne 1 -or [string]$asset[0].id -ne $pin.Id -or [int64]$asset[0].size -ne $pin.Bytes -or
-            [string]$asset[0].digest -ne $pin.Digest -or $asset[0].state -ne 'uploaded' -or
-            [string]$asset[0].url -ne "https://api.github.com/repos/$script:Repository/releases/assets/$($pin.Id)") {
-            throw "Published $tag asset metadata differs from its pin: $($pin.Name)"
-        }
-    }
-
-    $installerName = "Eve.Web.Setup.$version.exe"
-    $payloadName = "murmur-$version-x64.nsis.7z"
-    $manifestName = [string]$Baseline.ManifestName
-    if (-not $manifestName) { throw "Pinned baseline $tag is missing ManifestName." }
-    $downloadNames = @($installerName, $payloadName, 'SHA256SUMS.txt', $manifestName)
-
-    foreach ($pin in $pins | Where-Object { $_.Name -in $downloadNames }) {
-        $asset = @($assets | Where-Object { $_.name -eq $pin.Name })[0]
-        $targetPath = Join-Path $Destination $pin.Name
-        Write-Step "Downloading pinned $tag asset $($pin.Name) ($($pin.Bytes) bytes)"
-        & curl.exe --silent --show-error --fail --location --retry 3 --retry-all-errors `
-            --header "Authorization: Bearer $env:GH_TOKEN" `
-            --header 'Accept: application/octet-stream' `
-            --output $targetPath `
-            $asset.url
-        if ($LASTEXITCODE -ne 0) { throw "Authenticated download failed for $($pin.Name)." }
-        $file = Get-Item -LiteralPath $targetPath
-        $digest = 'sha256:' + (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($file.Length -ne $pin.Bytes -or $digest -ne $pin.Digest) { throw "Downloaded $tag asset failed size or digest validation: $($pin.Name)" }
-    }
-
-    $checksumLines = Get-Content -LiteralPath (Join-Path $Destination 'SHA256SUMS.txt')
-    $seenChecksums = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-
-    $manifestPath = Join-Path $Destination $manifestName
-    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -Depth 20
-    if ($manifest.schema -ne 1 -or $manifest.tag -ne $tag -or $manifest.version -ne $version -or
-        $manifest.commit -ne $resolvedTagCommit -or @($manifest.assets).Count -ne [int]$Baseline.ManifestAssetCount) {
-        throw "Published $tag artifact manifest identity or schema is invalid."
-    }
-    foreach ($entry in @($manifest.assets)) {
-        $pin = @($pins | Where-Object { $_.Name -eq $entry.name })
-        if ($pin.Count -ne 1 -or [int64]$entry.bytes -ne $pin[0].Bytes -or [string]$entry.sha256 -notmatch '^[0-9a-f]{64}$' -or [string]$entry.sha512 -notmatch '^[0-9a-f]{128}$' -or ('sha256:' + [string]$entry.sha256) -ne $pin[0].Digest) {
-            throw "Published $tag manifest entry is malformed: $($entry.name)"
-        }
-    }
-    foreach ($line in $checksumLines) {
-        if ($line -notmatch '^([0-9a-fA-F]{64}) \*?(.+)$') { throw "Published $tag SHA256SUMS.txt contains a malformed entry." }
-        $name = $Matches[2]
-        $entry = @($manifest.assets | Where-Object { $_.name -eq $name })
-        if (-not $seenChecksums.Add($name) -or $entry.Count -ne 1 -or $Matches[1].ToLowerInvariant() -ne $entry[0].sha256) {
-            throw "Published $tag checksum does not agree with the manifest: $name"
-        }
-    }
-    foreach ($name in @($installerName, $payloadName)) {
-        if (-not $seenChecksums.Contains($name)) { throw "Published $tag SHA256SUMS.txt is missing required entry: $name" }
-        $entry = @($manifest.assets | Where-Object { $_.name -eq $name })[0]
-        $file = Get-Item -LiteralPath (Join-Path $Destination $name)
-        if ($file.Length -ne [int64]$entry.bytes -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA512).Hash.ToLowerInvariant() -ne $entry.sha512) {
-            throw "Published $tag artifact does not match its SHA-512 manifest entry: $name"
-        }
-    }
-    Write-Step "Verified published $tag release assets against release ID $($Baseline.ReleaseId) and its manifest."
 }
 
 function Assert-NoNvidiaDriver {

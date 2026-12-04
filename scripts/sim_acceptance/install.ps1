@@ -3,8 +3,8 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Retained')][ValidatePattern('\A[1-9][0-9]*\z')][string]$RunId,
     [Parameter(Mandatory, ParameterSetName = 'Retained')][ValidatePattern('\A[1-9][0-9]*\z')][string]$ArtifactId,
     [Parameter(Mandatory, ParameterSetName = 'Published')][ValidatePattern('\Av\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\z')][string]$ReleaseTag,
-    [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Commit,
-    [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ManifestSha256
+    [Parameter(Mandatory, ParameterSetName = 'Retained')][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Commit,
+    [Parameter(Mandatory, ParameterSetName = 'Retained')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ManifestSha256
 )
 
 Set-StrictMode -Version Latest
@@ -31,42 +31,16 @@ $script:RepoRoot = $repo
 . (Join-Path $repo 'scripts/retained-history-ci.ps1')
 
 function Initialize-PublishedSimCandidate {
-    param([string]$Bundle, [string]$Root, [string]$Repository, [string]$Tag,
-          [string]$ExpectedCommit, [string]$ExpectedManifestSha256)
+    param([string]$Bundle, [string]$Root, $Baseline)
 
     New-Item -ItemType Directory -Path $Bundle | Out-Null
-    & gh release download $Tag --repo $Repository --dir $Bundle --pattern '*' | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Could not download the pinned published release.' }
-    # Legacy 7-asset verifier for beta.1-beta.3; delete when the PR smoke test repins off beta.3.
-    $version = $Tag.Substring(1)
-    $manifestPath = Join-Path $Bundle "eve-$Tag-artifact-manifest.json"
-    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Manifest is missing.' }
-    if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ne $ExpectedManifestSha256.ToUpperInvariant()) {
-        throw 'Manifest SHA-256 mismatch.'
-    }
-    $data = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    if ($data.schema -ne 1 -or $data.tag -cne $Tag -or $data.commit -cne $ExpectedCommit -or $data.version -cne $version) {
-        throw 'Manifest schema, format, tag, commit, or version mismatch.'
-    }
-    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($entry in @($data.assets)) {
-        if (-not $seen.Add([string]$entry.name) -or [string]$entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or [int64]$entry.bytes -lt 0) {
-            throw 'Manifest asset entry is malformed.'
-        }
-        $assetFile = Get-Item -LiteralPath (Join-Path $Bundle $entry.name) -ErrorAction Stop
-        if ($assetFile.Length -ne [int64]$entry.bytes -or (Get-FileHash -LiteralPath $assetFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne [string]$entry.sha256) {
-            throw "Hash or byte mismatch: $($entry.name)"
-        }
-    }
-    foreach ($requiredName in @("Eve.Web.Setup.$version.exe", "murmur-$version-x64.nsis.7z", 'SHA256SUMS.txt')) {
-        if (-not $seen.Contains($requiredName)) { throw "Manifest missing required asset: $requiredName" }
-    }
+    Download-VerifiedBaseline -Baseline $Baseline -Destination $Bundle
 
     # Derive installed-file expectations from the already verified payload archive.
     $sevenZip = Resolve-SevenZip -ExplicitPath (Join-Path $env:ProgramFiles '7-Zip/7z.exe')
     $extract = Join-Path $Root 'verified-payload'
     $manifest = Join-Path $Root 'candidate-payload-manifest.json'
-    & $sevenZip x (Join-Path $Bundle "murmur-$($Tag.Substring(1))-x64.nsis.7z") "-o$extract" -y | Out-Null
+    & $sevenZip x (Join-Path $Bundle "murmur-$($Baseline.Version)-x64.nsis.7z") "-o$extract" -y | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not extract the verified release payload.' }
     New-InstalledPayloadManifest -SourceDir $extract -OutputFile $manifest
     return $manifest
@@ -77,21 +51,20 @@ $root = Join-Path $env:RUNNER_TEMP "eve-sim-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_A
 if (Test-Path -LiteralPath $root) { throw 'Hosted scratch directory already exists.' }
 New-Item -ItemType Directory -Path $root | Out-Null
 $bundle = Join-Path $root 'candidate'
-$commit = $Commit.ToLowerInvariant()
-$identity = @{ commit = $commit }
 try {
     if ($PSCmdlet.ParameterSetName -eq 'Published') {
-        $digest = $ManifestSha256.ToLowerInvariant()
-        $pins = @{
-            Bundle = $bundle; Root = $root; Repository = $env:GITHUB_REPOSITORY
-            Tag = $ReleaseTag; ExpectedCommit = $commit; ExpectedManifestSha256 = $digest
-        }
-        $manifest = Initialize-PublishedSimCandidate @pins
+        $baseline = Get-UpgradeBaselines | Where-Object { $_.Tag -ceq $ReleaseTag -and $_.ManifestAssetCount -eq 0 }
+        if (-not $baseline) { throw "No checksums-only release pins for $ReleaseTag." }
+        $manifest = Initialize-PublishedSimCandidate -Bundle $bundle -Root $root -Baseline $baseline
         $stage = $bundle
-        $tag = $ReleaseTag
-        $identity.release_tag = $tag
-        $identity.manifest_sha256 = $digest
+        $tag = $baseline.Tag
+        $identity = @{
+            commit = $baseline.Commit
+            release_tag = $tag
+            checksums_sha256 = (Get-FileHash -LiteralPath (Join-Path $bundle 'SHA256SUMS.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
     } else {
+        $commit = $Commit.ToLowerInvariant()
         $digest = $ManifestSha256.ToLowerInvariant()
         $version = (Get-Content -LiteralPath (Join-Path $repo 'app/package.json') -Raw | ConvertFrom-Json).version
         $tag = "v$version"
@@ -106,9 +79,12 @@ try {
         function Write-Step { param([string]$Message) Write-Host $Message }
         Assert-RetainedCandidateStaging -RetainedDir $bundle -CandidateArtifactDir $stage -Candidate $candidate -Stage
         $manifest = Join-Path $stage 'candidate-payload-manifest.json'
-        $identity.manifest_sha256 = $digest
-        $identity.run_id = $candidate.RunId
-        $identity.artifact_id = $candidate.ArtifactId
+        $identity = @{
+            commit = $commit
+            manifest_sha256 = $digest
+            run_id = $candidate.RunId
+            artifact_id = $candidate.ArtifactId
+        }
     }
 } finally {
     $env:GH_TOKEN = $null

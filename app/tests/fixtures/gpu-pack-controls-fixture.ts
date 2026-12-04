@@ -513,7 +513,7 @@ describe('B6 GPU Pack Controls & Server Runtime Lease', () => {
     });
 
     test('Wrapper PID difference does not release lease or clear server state while server is still alive', async () => {
-      const appVersion = '0.9.0-beta.4';
+      const appVersion = '0.9.0-beta.5';
       const mockWrapperChild = new MockChildProcess(1001);
       let leaseReleased = false;
       let spawnedEnv: NodeJS.ProcessEnv | undefined;

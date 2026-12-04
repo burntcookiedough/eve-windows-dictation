@@ -11,13 +11,12 @@ four-job matrix. Same-repository pull requests targeting trunk run the smoke
 when this workflow or its harness changes. Apply the sim-full label once the
 smoke passes to run the full matrix. Keep the lane off the required checks.
 
-Pull request runs download the published `v0.9.0-beta.3` assets. They verify
-commit `23f123f7a2823e07e409013cdaa2312ec5e8c25b`, manifest SHA-256
-`4acb96288432d01e7d601085e1dbccb8872b932659552e63855b83c73cd6d450`, and
-each release asset before installation. The verified payload archive supplies
+Pull request runs download the three published `v0.9.0-beta.4` assets. They
+use the installer upgrade-baseline pins to verify the tag commit, release ID,
+asset metadata, and SHA-256 of `SHA256SUMS.txt` and both binaries before
+installation. The verified payload archive supplies
 the manifest used to check installed files. All candidates must report settled
 paste readiness and insert on the first attempt in both smoke and full runs.
-The offline scorer uses these published pins by default.
 
 For a new candidate, dispatch `installer-lifecycle-ci.yml` on `trunk` with
 `expected_commit` set to the full trunk commit and `retain_candidate=true`.
@@ -27,9 +26,9 @@ on `trunk` from Windows PowerShell.
 ```powershell
 @{
   candidate_run_id = '<successful lifecycle run ID>'
-  artifact_id = '<ID of eve-v0.9.0-beta.3-unsigned-candidate-qa-RUN_ID>'
+  artifact_id = '<ID of eve-v0.9.0-beta.5-unsigned-candidate-qa-RUN_ID>'
   candidate_commit = '<40-character commit SHA from the lifecycle run>'
-  manifest_sha256 = '<SHA-256 of eve-v0.9.0-beta.3-artifact-manifest.json>'
+  manifest_sha256 = '<SHA-256 of eve-v0.9.0-beta.5-artifact-manifest.json>'
   smoke_only = $false
 } | ConvertTo-Json -Compress | gh workflow run simulated-acceptance.yml --ref trunk --json
 ```
@@ -158,11 +157,13 @@ Clear `MURMUR_GPU_RUNTIME_DIR` and `MURMUR_GPU_PACK_ID` in that shell.
 
 ## Offline scoring
 
-Use `score.py --output <report.md> <cpu/gpu evidence files>` to
-render the frozen gate table for published `v0.9.0-beta.3` evidence. Use
-`--published-candidate <tag> <commit> <manifest-sha256>` to score a different
-published release. For a retained candidate, pass the same four pins you
-supplied to the hosted dispatch. Every evidence file must match the full tuple.
+Use `score.py --output <report.md> <cpu/gpu evidence files>` to render the
+frozen gate table. For beta.4 PR evidence, use
+`--published-checksums-candidate <tag> <commit> <checksums-sha256>`. Published
+`v0.9.0-beta.3` remains the default for historical evidence. For other
+manifest-based releases, use `--published-candidate <tag> <commit> <manifest-sha256>`.
+For a retained candidate, pass the same four pins you supplied to the hosted
+dispatch. Every evidence file must match the full tuple.
 
 ```powershell
 python scripts/sim_acceptance/score.py --output acceptance.md `

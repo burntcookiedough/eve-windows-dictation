@@ -15,7 +15,7 @@ function runSettingsSession<T>(userDataDir: string, actionCode: string): T {
     const electronMock = {
       app: {
         getPath: () => userDataDir,
-        getVersion: () => '0.9.0-beta.4',
+        getVersion: () => '0.9.0-beta.5',
       },
       ipcMain: {
         on: () => {},
