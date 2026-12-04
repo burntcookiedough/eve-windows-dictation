@@ -245,7 +245,7 @@ def test_release_workflow_is_manual_and_never_builds_or_uploads() -> None:
     assert "default: false" in name_block
     assert "draft=false" in workflow
     assert "PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}" in risk_gate_step
-    assert "Prerelease intent must match the semantic-version tag." in risk_gate_step
+    assert "A stable tag cannot be published as a prerelease." in risk_gate_step
 
 
 def test_release_asset_contract_and_notice_generator_are_tracked() -> None:
@@ -558,6 +558,42 @@ def _run_release_step_with_gh_stub(
     )
     calls = [line for line in calls_file.read_text(encoding="utf-8").splitlines() if line]
     return result, calls
+
+
+@pytest.mark.parametrize(
+    ("tag", "publish_prerelease", "expected_error"),
+    [
+        ("v0.9.0-beta.6", "false", None),
+        ("v0.9.0-beta.6", "true", None),
+        ("v1.0.0", "false", None),
+        ("v1.0.0", "true", "A stable tag cannot be published as a prerelease."),
+    ],
+)
+def test_release_workflow_risk_gate_lets_betas_publish_as_latest(
+    tmp_path: Path, tag: str, publish_prerelease: str, expected_error: str | None
+) -> None:
+    script = _extract_release_step_script("Require explicit risk gates")
+    result, calls = _run_release_step_with_gh_stub(
+        tmp_path,
+        workdir=tmp_path,
+        script=script,
+        env_vars={
+            "TAG": tag,
+            "EXPECTED_COMMIT": RELEASE_COMMIT,
+            "EXPECTED_RELEASE_ID": "464500468",
+            "ALLOW_UNSIGNED": "true",
+            "ACCEPTED_NAME_RISK": "true",
+            "PUBLISH_PRERELEASE": publish_prerelease,
+        },
+        gh_responses={},
+    )
+
+    assert calls == []
+    if expected_error is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert expected_error in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(

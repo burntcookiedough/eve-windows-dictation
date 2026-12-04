@@ -30,7 +30,7 @@ on:
         default: false
         type: boolean
       publish_prerelease:
-        description: Publish a hyphenated semantic-version tag as a prerelease, never latest
+        description: Publish as a GitHub prerelease, never latest. Leave false to publish as the latest release; beta tags may use either, stable tags must use false
         required: true
         default: false
         type: boolean
@@ -76,7 +76,7 @@ jobs:
           if ($env:TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or $env:EXPECTED_COMMIT -notmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_RELEASE_ID -notmatch '^[1-9][0-9]*$' -or $env:PUBLISH_PRERELEASE -notin @('true', 'false')) { throw 'Malformed release inputs.' }
           if ($env:ACCEPTED_NAME_RISK -ne 'true') { throw 'Name-risk acceptance must be explicit.' }
           $tagIsPrerelease = $env:TAG -match '-'
-          if (($env:PUBLISH_PRERELEASE -eq 'true') -ne $tagIsPrerelease) { throw 'Prerelease intent must match the semantic-version tag.' }
+          if ($env:PUBLISH_PRERELEASE -eq 'true' -and -not $tagIsPrerelease) { throw 'A stable tag cannot be published as a prerelease.' }
       - name: Download existing draft assets only
         shell: pwsh
         env:
