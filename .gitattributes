@@ -1,1 +1,3 @@
 scripts/hooks/pre-commit text eol=lf
+# The pinned installer fixture must keep its upstream line endings and indentation.
+app/tests/fixtures/electron-builder/webPackage.nsh text eol=lf whitespace=-space-before-tab

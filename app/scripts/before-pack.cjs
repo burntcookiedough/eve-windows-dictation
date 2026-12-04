@@ -58,3 +58,4 @@ module.exports = async function beforePack(context) {
     if (context.targets?.some(target => target.name === "nsis-web")) await wrapWebPackageDownloads();
   }
 };
+module.exports.WEB_PACKAGE_TEMPLATE_SHA256 = WEB_PACKAGE_TEMPLATE_SHA256;

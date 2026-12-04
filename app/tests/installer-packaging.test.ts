@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -106,6 +107,9 @@ const templatesDir = join(appDir, 'node_modules/app-builder-lib/templates/nsis')
 const readText = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 
 test('web packaging translates both interactive downloads and preserves the upstream silent calls', async () => {
+  const stockTemplate = readFileSync(join(import.meta.dir, 'fixtures/electron-builder/webPackage.nsh'));
+  expect(createHash('sha256').update(stockTemplate).digest('hex')).toBe(hook.WEB_PACKAGE_TEMPLATE_SHA256);
+
   const scratch = mkdtempSync(join(tmpdir(), 'eve-web-package-'));
   const previous = process.env.ELECTRON_BUILDER_7Z_FILTER;
   try {
@@ -114,7 +118,7 @@ test('web packaging translates both interactive downloads and preserves the upst
     const template = join(templateDir, 'webPackage.nsh');
     mkdirSync(templateDir, { recursive: true });
     writeFileSync(join(dependency, 'package.json'), '{}');
-    copyFileSync(join(templatesDir, 'include/webPackage.nsh'), template);
+    writeFileSync(template, stockTemplate);
     copyFileSync(join(appDir, 'scripts/before-pack.cjs'), join(scratch, 'before-pack.cjs'));
     const beforePack = require(join(scratch, 'before-pack.cjs'));
     const stockCalls = [...readText(template).matchAll(/^\s*(inetc::get .+)$/gm)].map((match) => match[1]);
