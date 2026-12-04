@@ -226,7 +226,8 @@ def test_named_failure_can_record_first_detailed_overall(staged):
     assert data["phases"]["overall"]["error"] == "Owned cleanup exception"
 
 
-def test_workflow_builder_uses_typed_unsigned_and_publish_never():
+@pytest.mark.parametrize("builder_fails", [False, True])
+def test_workflow_builder_uses_typed_unsigned_and_publish_never(builder_fails):
     workflow = (ROOT / ".github/workflows/installer-lifecycle-ci.yml").read_text()
     build = workflow.split("- name: Build candidate Windows web installer", 1)[1].split("- name: Run isolated", 1)[0]
     code = re.search(r'node -e "(.+)"', build).group(1)
@@ -235,34 +236,42 @@ def test_workflow_builder_uses_typed_unsigned_and_publish_never():
 const vm=require('node:vm'),assert=require('node:assert/strict');let calls=0;
 vm.runInNewContext(process.env.QA_BUILD_CODE,{require:name=>{assert.equal(name,'electron-builder');return {build:o=>{
 assert.equal(o.publish,'never');assert.equal(o.config.win.signExecutable,false);
-assert.equal(o.win.length,1);assert.equal(o.win[0],'nsis-web');calls++;return Promise.resolve();}}},console,process});
+assert.equal(o.win.length,1);assert.equal(o.win[0],'nsis-web');calls++;
+return process.env.QA_BUILD_FAILS === 'true' ? Promise.reject(new Error('fixture packaging failure')) : Promise.resolve();}}},console,process});
 assert.equal(calls,1);console.log('UNSIGNED_PUBLISH_NEVER');
 """
     # This Node probe has intermittently exceeded 15 seconds on hosted Windows.
     # Keep a bounded timeout while allowing for runner startup and scheduling delays.
-    result = subprocess.run(["node", "-e", driver], env=dict(os.environ, QA_BUILD_CODE=code),
+    env = dict(os.environ, QA_BUILD_CODE=code, QA_BUILD_FAILS=str(builder_fails).lower())
+    result = subprocess.run(["node", "-e", driver], env=env,
                             capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stderr
-    assert "UNSIGNED_PUBLISH_NEVER" in result.stdout
+    if builder_fails:
+        assert result.returncode == 1 and "fixture packaging failure" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "UNSIGNED_PUBLISH_NEVER" in result.stdout
 
 
-@pytest.mark.parametrize("expected,event_sha,ref,passes", [
-    (HEAD, HEAD, "refs/heads/trunk", True),
-    ("a" * 40, HEAD, "refs/heads/trunk", False),
-    (HEAD.upper(), HEAD, "refs/heads/trunk", False),
-    (HEAD, "a" * 40, "refs/heads/trunk", False),
-    (HEAD, HEAD, "refs/heads/unapproved", False),
-    ("", HEAD, "refs/heads/trunk", False),
+@pytest.mark.parametrize("expected,event_sha,ref,retain,passes", [
+    (HEAD, HEAD, "refs/heads/trunk", "true", True),
+    ("a" * 40, HEAD, "refs/heads/trunk", "false", False),
+    (HEAD.upper(), HEAD, "refs/heads/trunk", "false", False),
+    (HEAD, "a" * 40, "refs/heads/trunk", "false", False),
+    (HEAD, HEAD, "refs/heads/feature", "false", True),
+    (HEAD, HEAD, "refs/heads/feature", "true", False),
+    (HEAD, HEAD, "refs/tags/example", "false", False),
+    ("", HEAD, "refs/heads/trunk", "false", False),
 ])
-def test_real_workflow_preflight_before_build(expected, event_sha, ref, passes):
+def test_real_workflow_preflight_before_build(expected, event_sha, ref, retain, passes):
     workflow = (ROOT / ".github/workflows/installer-lifecycle-ci.yml").read_text()
-    block = workflow.split("- name: Require the dedicated candidate or trunk workflow context", 1)[1].split("- name: Set up uv", 1)[0]
+    block = workflow.split("- name: Require a branch dispatch pinned to the candidate commit", 1)[1].split("- name: Set up uv", 1)[0]
     command = block.split("run: |\n", 1)[1]
     command = "\n".join(line[10:] for line in command.splitlines())
     # Only the extracted preflight executes against synthetic event metadata, never
     # the hosted lifecycle entrypoint, package steps or upload.
     env = dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", OS="Windows_NT",
-               GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF=ref, GITHUB_SHA=event_sha, EXPECTED_COMMIT=expected)
+               GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF=ref, GITHUB_SHA=event_sha, EXPECTED_COMMIT=expected,
+               GITHUB_REF_TYPE="branch" if ref.startswith("refs/heads/") else "tag", RETAIN_CANDIDATE=retain)
     result = subprocess.run(["pwsh", "-NoProfile", "-Command", command], cwd=ROOT, env=env,
                             capture_output=True, text=True, timeout=15)
     assert (result.returncode == 0) == passes, result.stderr

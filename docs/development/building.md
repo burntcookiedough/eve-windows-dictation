@@ -173,11 +173,10 @@ current candidate tag and the approvals for exact-source lifecycle and retention
 
 Manual `workflow_dispatch` runs of the installer lifecycle gate require an exact
 `expected_commit` 40-character lowercase SHA matching both the workflow event and
-`git rev-parse HEAD` before runner dependencies or packaging proceed. Candidate
-artifact retention is an explicit manual boolean opt-in (`retain_candidate: true`,
-default `false`); automated pull request runs and default manual dispatches do not
-upload candidate assets. The isolated runner stages a verified set for lifecycle
-binding regardless of upload opt-in; it is otherwise discarded with the runner.
+`git rev-parse HEAD` before runner dependencies or packaging proceed. Dispatches
+can test a feature branch, and candidate artifact retention requires a `trunk`
+dispatch with `retain_candidate: true` (default `false`). The isolated runner
+stages a verified set for lifecycle binding, then discards it without retention.
 
 When opted in, the workflow retains the three release assets
 (`Eve.Web.Setup.<version>.exe`, `murmur-<version>-x64.nsis.7z`, and

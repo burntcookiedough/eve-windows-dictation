@@ -112,7 +112,7 @@ test('installer include is installer-only and keeps the default app-running chec
   expect(directives.at(-1)).toBe('!endif ; BUILD_UNINSTALLER');
   expect(script).toContain('!define MUI_PAGE_CUSTOMFUNCTION_SHOW eveInstFilesShow');
   expect(script).toMatch(
-    /!macro customHeader\n {2}!include "getProcessInfo\.nsh"\n {2}Var pid\n!macroend/,
+    /!macro customHeader\n {2}!include "getProcessInfo\.nsh"\n {2}Var pid\n/,
   );
   expect(script).toMatch(
     /!macro customCheckAppRunning\n {2}\$\{IfNot\} \$\{Silent\}\n {4}Call eveShowProgressBar\n {2}\$\{EndIf\}\n {2}!insertmacro IS_POWERSHELL_AVAILABLE\n {2}!insertmacro _CHECK_APP_RUNNING\n!macroend/,

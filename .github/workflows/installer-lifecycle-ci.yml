@@ -35,19 +35,21 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Require the dedicated candidate or trunk workflow context
+      - name: Require a branch dispatch pinned to the candidate commit
         shell: pwsh
         env:
           EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          RETAIN_CANDIDATE: ${{ inputs.retain_candidate }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:OS -ne 'Windows_NT') { throw 'This installer gate requires a disposable GitHub-hosted Windows runner.' }
           if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
             throw "Unexpected event for installer gate: $env:GITHUB_EVENT_NAME"
           }
-          if ($env:GITHUB_REF -ne 'refs/heads/trunk') {
+          if ($env:GITHUB_REF_TYPE -ne 'branch') {
             throw "Unexpected ref for installer gate: $env:GITHUB_REF"
           }
+          if ($env:RETAIN_CANDIDATE -eq 'true' -and $env:GITHUB_REF -ne 'refs/heads/trunk') { throw 'Retaining candidate artifacts requires trunk.' }
           $gitHead = (git rev-parse HEAD).Trim()
           if ($gitHead -ne $env:GITHUB_SHA) { throw 'Checkout does not match the workflow event commit.' }
           if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
@@ -95,7 +97,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Notice generation failed.' }
           bun run build
           if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
-          node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false } } }).catch(e => { console.error(e); process.exitCode=1; })"
+          node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false } } }).catch(e => { console.error(e); process.exit(1); })"
           if ($LASTEXITCODE -ne 0) { throw 'Unsigned QA packaging failed.' }
 
       - name: Run isolated baseline-to-candidate lifecycle
@@ -108,7 +110,7 @@ jobs:
 
       - name: Verify staged QA upload after lifecycle outcome
         id: qa-upload
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.retain_candidate == true && steps.lifecycle.outputs.candidate_verified == 'true'
+        if: always() && github.ref == 'refs/heads/trunk' && inputs.retain_candidate == true && steps.lifecycle.outputs.candidate_verified == 'true'
         shell: pwsh
         env:
           LIFECYCLE_OUTCOME: ${{ steps.lifecycle.outcome }}
@@ -124,7 +126,7 @@ jobs:
           'verified=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT
 
       - name: Upload candidate QA artifacts
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.retain_candidate == true && steps.qa-upload.outputs.verified == 'true'
+        if: always() && github.ref == 'refs/heads/trunk' && inputs.retain_candidate == true && steps.qa-upload.outputs.verified == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: eve-v${{ env.CANDIDATE_VERSION }}-unsigned-candidate-qa-${{ github.run_id }}

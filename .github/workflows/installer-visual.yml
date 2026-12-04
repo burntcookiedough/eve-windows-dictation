@@ -57,7 +57,7 @@ jobs:
           # QA-only override: the stub downloads its payload from the capture script's server.
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $url = "http://127.0.0.1:$env:PAYLOAD_PORT/murmur-$version-x64.nsis.7z"
-          node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false }, nsisWeb: { appPackageUrl: '$url' } } }).catch(e => { console.error(e); process.exitCode=1; })"
+          node -e "require('electron-builder').build({ win: ['nsis-web'], publish: 'never', config: { win: { signExecutable: false }, nsisWeb: { appPackageUrl: '$url' } } }).catch(e => { console.error(e); process.exit(1); })"
           if ($LASTEXITCODE -ne 0) { throw 'Unsigned QA packaging failed.' }
 
       - name: Install, capture and uninstall

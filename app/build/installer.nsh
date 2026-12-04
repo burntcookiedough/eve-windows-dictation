@@ -16,8 +16,8 @@
 ;   customCheckAppRunning, the first hook after SpiderBanner, hides the banner
 ;   dialog, restores the branded window and the native bar, and then runs the
 ;   template's own app-running check.
-; - During the download inetc writes the status line and draws its own block
-;   (a thin bar and the only working Cancel) inside the progress area.
+; - The web-package download calls are wrapped by before-pack.cjs. Inetc owns
+;   the bar, status and Cancel during the transfer, and NSIS owns extraction.
 ;
 ; The uninstaller build (BUILD_UNINSTALLER) skips this whole file.
 
@@ -29,10 +29,11 @@
 ; Lay out in physical pixels so text and the hero art stay sharp at 125-200%.
 ManifestDPIAware true
 
-!define EVE_BG 0xF6F2EC
-!define EVE_INK 0x2B2725
+!define EVE_BG_RGB F6F2EC
+!define EVE_INK_RGB 2B2725
+!define EVE_BG 0x${EVE_BG_RGB}
+!define EVE_INK 0x${EVE_INK_RGB}
 !define EVE_MUTED 0x6B635D
-!define EVE_SOFT 0x8C837C
 ; Progress colors are COLORREF values (0x00BBGGRR).
 !define EVE_BAR_COLORREF 0x0025272B
 !define EVE_TRACK_COLORREF 0x00CFDCE6
@@ -48,7 +49,6 @@ ManifestDPIAware true
 !define EVE_BAR_H 8
 
 !define EVE_SS_TEXT 0x50000080 ; WS_CHILD|WS_VISIBLE|SS_NOPREFIX
-!define EVE_SS_TEXT_VCENTER 0x50000280 ; plus SS_CENTERIMAGE
 !define EVE_SS_BITMAP 0x5000000E ; WS_CHILD|WS_VISIBLE|SS_BITMAP
 
 Var evePage
@@ -61,6 +61,7 @@ Var eveWinX
 Var eveWinY
 Var eveWinW
 Var eveWinH
+Var eveDownloadTimer
 
 !macro EVE_SCALE OUT VALUE
   IntOp ${OUT} ${VALUE} * $eveDpi
@@ -84,14 +85,28 @@ Var eveWinH
 !macroend
 
 ; Creates a static text control at a logical rect and leaves its handle in $0.
-!macro EVE_LABEL PARENT TEXT X Y W H FONT COLOR STYLE
+!macro EVE_LABEL PARENT TEXT X Y W H FONT COLOR
   ${EveScale} $R6 ${X}
   ${EveScale} $R7 ${Y}
   ${EveScale} $R8 ${W}
   ${EveScale} $R9 ${H}
-  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "${TEXT}", i ${STYLE}, i R6, i R7, i R8, i R9, p ${PARENT}, p 0, p 0, p 0) p .r0'
+  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "${TEXT}", i ${EVE_SS_TEXT}, i R6, i R7, i R8, i R9, p ${PARENT}, p 0, p 0, p 0) p .r0'
   SendMessage $0 ${WM_SETFONT} ${FONT} 0
   SetCtlColors $0 ${COLOR} ${EVE_BG}
+!macroend
+
+; Flat dark bar on a light track. Takes the HWND in $0 and uses $1 as scratch.
+!macro EVE_STYLE_PROGRESS
+  System::Call 'uxtheme::SetWindowTheme(p r0, w " ", w " ")'
+  System::Call 'user32::GetWindowLongW(p r0, i -16) i .r1'
+  IntOp $1 $1 & 0xFF7FFFFF ; clear WS_BORDER
+  IntOp $1 $1 | 0x00000001 ; PBS_SMOOTH
+  System::Call 'user32::SetWindowLongW(p r0, i -16, i r1)'
+  System::Call 'user32::GetWindowLongW(p r0, i -20) i .r1'
+  IntOp $1 $1 & 0xFFFDFDFF ; clear WS_EX_CLIENTEDGE and WS_EX_STATICEDGE
+  System::Call 'user32::SetWindowLongW(p r0, i -20, i r1)'
+  SendMessage $0 0x0409 0 ${EVE_BAR_COLORREF} ; PBM_SETBARCOLOR
+  SendMessage $0 0x2001 0 ${EVE_TRACK_COLORREF} ; PBM_SETBKCOLOR
 !macroend
 
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW eveInstFilesShow
@@ -198,9 +213,9 @@ Function eveInstFilesShow
   System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i ${EVE_SS_BITMAP}, i R6, i R7, i R8, i R9, p $HWNDPARENT, p 0, p 0, p 0) p .r0'
   SendMessage $0 0x0172 0 $1 ; STM_SETIMAGE, IMAGE_BITMAP
 
-  !insertmacro EVE_LABEL $HWNDPARENT "Installing Eve" ${EVE_COL_X} 108 ${EVE_COL_W} 52 $R0 ${EVE_INK} ${EVE_SS_TEXT}
-  !insertmacro EVE_LABEL $HWNDPARENT "Preparing your local transcription engine" ${EVE_COL_X} 164 ${EVE_COL_W} 26 $R1 ${EVE_MUTED} ${EVE_SS_TEXT}
-  !insertmacro EVE_LABEL $HWNDPARENT "Private by design   ·   Runs locally   ·   No account required" 40 398 520 22 $R2 ${EVE_MUTED} ${EVE_SS_TEXT}
+  !insertmacro EVE_LABEL $HWNDPARENT "Installing Eve" ${EVE_COL_X} 108 ${EVE_COL_W} 52 $R0 ${EVE_INK}
+  !insertmacro EVE_LABEL $HWNDPARENT "Preparing your local transcription engine" ${EVE_COL_X} 164 ${EVE_COL_W} 26 $R1 ${EVE_MUTED}
+  !insertmacro EVE_LABEL $HWNDPARENT "Private by design   ·   Runs locally   ·   No account required" 40 398 520 22 $R2 ${EVE_MUTED}
 
   ; Progress area: the INSTFILES page itself, moved under the subtitle.
   ${EveScale} $R6 ${EVE_COL_X}
@@ -215,18 +230,8 @@ Function eveInstFilesShow
   !insertmacro EVE_HIDE $evePage 1027
   !insertmacro EVE_PLACE $evePage 1027 0 0 0 0
 
-  ; Flat dark bar on a light track: classic (unthemed) smooth bar, no border.
   GetDlgItem $0 $evePage 1004
-  System::Call 'uxtheme::SetWindowTheme(p r0, w " ", w " ")'
-  System::Call 'user32::GetWindowLongW(p r0, i -16) i .r1'
-  IntOp $1 $1 & 0xFF7FFFFF ; clear WS_BORDER
-  IntOp $1 $1 | 0x00000001 ; PBS_SMOOTH
-  System::Call 'user32::SetWindowLongW(p r0, i -16, i r1)'
-  System::Call 'user32::GetWindowLongW(p r0, i -20) i .r1'
-  IntOp $1 $1 & 0xFFFDFDFF ; clear WS_EX_CLIENTEDGE and WS_EX_STATICEDGE
-  System::Call 'user32::SetWindowLongW(p r0, i -20, i r1)'
-  SendMessage $0 0x0409 0 ${EVE_BAR_COLORREF} ; PBM_SETBARCOLOR
-  SendMessage $0 0x2001 0 ${EVE_TRACK_COLORREF} ; PBM_SETBKCOLOR
+  !insertmacro EVE_STYLE_PROGRESS
   ${EveScale} $eveBarX 0
   ${EveScale} $eveBarY ${EVE_BAR_Y}
   ${EveScale} $eveBarW ${EVE_COL_W}
@@ -234,20 +239,56 @@ Function eveInstFilesShow
   ; Zero size until customCheckAppRunning; SpiderBanner copies this rect.
   System::Call 'user32::SetWindowPos(p r0, p 0, i $eveBarX, i $eveBarY, i 0, i 0, i 0x34)'
 
-  ; Native status line under the bar, plus a quiet hint. During the download
-  ; inetc drives the bar and the status line itself and draws its own block
-  ; inside this page: a second progress bar under the status line and its
-  ; Cancel button. The hint is tall and vertically centred so it covers that
-  ; second bar; the area is tall enough to show inetc's working Cancel.
+  ; Native status line for the setup and extraction phases.
   !insertmacro EVE_PLACE $evePage 1006 0 30 ${EVE_COL_W} 23
   SendMessage $0 ${WM_SETFONT} $R1 0
   SetCtlColors $0 ${EVE_INK} ${EVE_BG}
   SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
-  !insertmacro EVE_LABEL $evePage "This may take a minute." 0 53 ${EVE_COL_W} 27 $R2 ${EVE_SOFT} ${EVE_SS_TEXT_VCENTER}
-
-
   System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x0585)'
 FunctionEnd
+
+; Expand from customHeader so electron-builder has registered its plugin directory.
+!macro EVE_DOWNLOAD_UI
+; Inetc pumps messages on the install thread, where the StdUtils timer runs.
+Function eveStyleDownload
+  Push $0
+  Push $1
+  Push $2
+  FindWindow $2 "#32770" "" $evePage
+  FindWindow $0 "msctls_progress32" "" $2
+  ${If} $2 <> 0
+  ${AndIf} $0 <> 0
+    !insertmacro EVE_STYLE_PROGRESS
+    ${StdUtils.TimerDestroy} $1 $eveDownloadTimer
+    StrCpy $eveDownloadTimer ""
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+Function eveBeginDownload
+  Push $0
+  !insertmacro EVE_HIDE $evePage 1004
+  !insertmacro EVE_HIDE $evePage 1006
+  ${StdUtils.TimerCreate} $eveDownloadTimer eveStyleDownload 100
+  Pop $0
+FunctionEnd
+
+Function eveEndDownload
+  Push $0
+  ${If} $eveDownloadTimer != ""
+  ${AndIf} $eveDownloadTimer != "error"
+    ${StdUtils.TimerDestroy} $0 $eveDownloadTimer
+  ${EndIf}
+  GetDlgItem $0 $evePage 1006
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
+  ShowWindow $0 ${SW_SHOWNA}
+  GetDlgItem $0 $evePage 1004
+  ShowWindow $0 ${SW_SHOWNA}
+  Pop $0
+FunctionEnd
+!macroend
 
 ; Runs right after SpiderBanner::Show on the install thread. Hides SpiderBanner's
 ; banner dialog and puts the branded page back.
@@ -282,6 +323,7 @@ FunctionEnd
 !macro customHeader
   !include "getProcessInfo.nsh"
   Var pid
+  !insertmacro EVE_DOWNLOAD_UI
 !macroend
 
 !macro customCheckAppRunning
