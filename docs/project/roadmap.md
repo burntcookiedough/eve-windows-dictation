@@ -4,7 +4,7 @@ This roadmap separates shipped behavior from research. It is not a release-date 
 
 ## Current baseline
 
-Eve `v0.9.0-beta.3` is the current published pre-release (Milestone M1 closed), and `v0.7.0` remains the latest stable release on [GitHub Releases](https://github.com/burntcookiedough/eve-windows-dictation/releases).
+Eve `v0.9.0-beta.4` is the current published pre-release (Milestone M1 closed), and `v0.7.0` remains the latest stable release on [GitHub Releases](https://github.com/burntcookiedough/eve-windows-dictation/releases).
 
 It supports Faster-Whisper through CTranslate2 with a self-contained CPU runtime,
 an opt-in NVIDIA runtime pack, and separately downloaded model weights. User-mode

@@ -13,7 +13,7 @@ After publication, get the [Windows web installer](https://github.com/burntcooki
 - Eve shows **Preparing** while the speech model loads (#342).
 - If the model downloads successfully and then fails to load, Eve reports the load failure directly (#344).
 - The README has clearer Windows installation steps (#335).
-- Under the hood, the developer Lab was excluded from packaged builds, legacy settings migration was simplified, unused runtime dependencies were removed, and tests and contributor docs were updated (#315, #316, #321, #331, #334).
+- Under the hood, the developer Lab was excluded from packaged builds, legacy settings migration was simplified, unused runtime dependencies were removed, tests and contributor docs were updated (#315, #316, #331, #334), and the project site and release docs were refreshed for beta.4 (#321).
 
 ## Upgrade from v0.9.0-beta.4
 
