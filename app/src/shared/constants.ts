@@ -30,6 +30,8 @@ export const IPC_CHANNELS = {
   DELETE_ALL_EVE_DATA: 'reset:all-eve-data',
   GET_SETTINGS: 'get:settings',
   UPDATE_SETTING: 'update:setting',
+  SETUP_ACTION: 'setup:action',
+  SETUP_PRACTICE_UPDATE: 'setup:practice-update',
   HOTWORDS_IMPORT: 'hotwords:import',
   HOTWORDS_EXPORT: 'hotwords:export',
 

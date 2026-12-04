@@ -16,7 +16,7 @@ import { processFinalTranscription } from './services/pipeline.js';
 import { recordingDelivery } from './services/delivery-status.js';
 import { cancelPendingClipboardCopies, suspendClipboardPaste } from './services/clipboard.js';
 import { isPasteWarmingUp, pasteHelper, type ForegroundSnapshot } from './services/paste-helper.js';
-import { autoPasteEnabled, deliveryMode, getReleaseCheckState, getSettings, getSetting, onAutoPasteChange, setReleaseCheckState } from './services/settings.js';
+import { autoPasteEnabled, deliveryMode, getReleaseCheckState, getSettings, getSetting, onAutoPasteChange, setReleaseCheckState, updateSetting } from './services/settings.js';
 import { createReleaseUpdateChecker } from './services/release-check.js';
 import { LOCAL_SERVER_URL } from './services/server-api-url.js';
 import type { TextFrameFinal } from '../shared/protocol.js';
@@ -40,6 +40,7 @@ import type {
 import { DEFAULT_SETTINGS, finalDelivery } from '../shared/types.js';
 import { createLogger } from './lib/logger.js';
 import { CaptureSession } from './services/capture-session.js';
+import { SetupPractice } from './services/setup-practice.js';
 import { createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument, prepareDataReset } from './data-reset.js';
 
 const log = createLogger('App');
@@ -59,7 +60,13 @@ let isStopping = false;
 let quitCleanupStarted = false;
 let dataResetDialogOpen = false;
 let dataResetRequested: readonly string[] | null = null;
-let startLongAfterStop: { hotkeyAt: number | undefined; pasteTarget: Promise<ForegroundSnapshot> | null } | null = null;
+let setupPractice: SetupPractice | null = null;
+let closeSetupPractice: (() => void) | null = null;
+let startLongAfterStop: {
+  hotkeyAt: number | undefined;
+  pasteTarget: Promise<ForegroundSnapshot> | null;
+  practice: SetupPractice | null;
+} | null = null;
 // The window that was foreground when each session stopped. A late paste may
 // bring its keydown window back only while the user is still there.
 const stopForegrounds = new WeakMap<object, Promise<number | null>>();
@@ -192,19 +199,25 @@ function getRecordingDebugState(): RecordingDebugState {
   };
 }
 
+function getFocusedSetupPractice(): SetupPractice | null {
+  return setupPractice && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() ? setupPractice : null;
+}
+
 async function startRecording(
   source: 'lab' | 'normal',
   sessionMode: DictationSessionMode = 'quick',
   hotkeyAt?: number,
   keydownTick?: number,
   queuedPasteTarget?: Promise<ForegroundSnapshot> | null,
+  practice: SetupPractice | null = null,
 ) {
   if (isRecording || isStopping || !overlayWindow || overlayWindow.isDestroyed()) return;
   const dispatchedAt = isPerfTraceEnabled() ? performance.now() : undefined;
   // The target and delivery mode are bound to the keydown that started this session.
+  if (practice && !practice.start()) return;
   const sessionDelivery = deliveryMode;
   let pasteTarget: Promise<ForegroundSnapshot> | null = null;
-  if (source === 'normal' && autoPasteEnabled) {
+  if (source === 'normal' && !practice && autoPasteEnabled) {
     pasteTarget = queuedPasteTarget === undefined ? pasteHelper.foreground(keydownTick) : queuedPasteTarget;
   }
   const autoPaste = pasteTarget !== null;
@@ -227,6 +240,7 @@ async function startRecording(
       code: readinessFailure.code,
     });
     showTransientOverlayError(readinessFailure.code, readinessFailure.formatted, sessionMode);
+    practice?.fail();
     return;
   }
 
@@ -237,6 +251,7 @@ async function startRecording(
     });
     const message = formatReadinessMessage(getReadinessMessage('connecting'));
     showTransientOverlayError('connecting', message, sessionMode);
+    practice?.fail();
     return;
   }
 
@@ -260,6 +275,7 @@ async function startRecording(
       message: engineStatus?.message,
     });
     showTransientOverlayError(code, message, sessionMode);
+    practice?.fail();
     return;
   }
 
@@ -331,7 +347,7 @@ async function startRecording(
   });
 
   service.onTranscription((payload) => {
-    if (transcriptionService !== service) return;
+    if (transcriptionService !== service || practice) return;
     updateTranscription(payload);
   });
 
@@ -355,6 +371,11 @@ async function startRecording(
     }
     if (receivedAt !== undefined) perfTraceManager.mark(serviceTraceId, 'finalReceivedAt', receivedAt);
     perfTraceManager.server(serviceTraceId, frame.perf);
+
+    if (practice) {
+      perfTraceManager.completeTrace(serviceTraceId);
+      return practice.finish(frame.text) ? undefined : 'failed';
+    }
 
     if (source !== 'normal' || !frame.text) {
       perfTraceManager.completeTrace(serviceTraceId);
@@ -397,6 +418,7 @@ async function startRecording(
     startLongAfterStop = null;
     const closedSessionMode = recordingSessionMode;
     const terminalState = recordingTerminalOverride ?? currentRecordingState.state;
+    practice?.fail();
 
     // A server-initiated close must stop the renderer's microphone capture too.
     serviceCapture?.close();
@@ -421,7 +443,7 @@ async function startRecording(
     scheduleOverlayDismiss(sessionGeneration, closedSessionMode, terminalState);
 
     if (queuedLong && !quitCleanupStarted) {
-      void startRecording('normal', 'long', queuedLong.hotkeyAt, undefined, queuedLong.pasteTarget);
+      void startRecording('normal', 'long', queuedLong.hotkeyAt, undefined, queuedLong.pasteTarget, queuedLong.practice);
     }
   });
 
@@ -435,7 +457,10 @@ async function startRecording(
     const deviceId = getSetting('selectedDeviceId');
     serviceCapture = new CaptureSession(
       sessionGeneration,
-      buffer => service.sendAudioBuffer(buffer),
+      buffer => {
+        service.sendAudioBuffer(buffer);
+        practice?.listening();
+      },
       () => overlayWindow?.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionGeneration, true),
     );
     captureSession = serviceCapture;
@@ -484,11 +509,15 @@ async function stopRecording() {
   service?.stop();
 }
 
-function queueLongRecordingAfterStop(hotkeyAt?: number, keydownTick?: number): void {
-  startLongAfterStop = { hotkeyAt, pasteTarget: autoPasteEnabled ? pasteHelper.foreground(keydownTick) : null };
+function queueLongRecordingAfterStop(hotkeyAt: number | undefined, keydownTick: number | undefined, practice: SetupPractice | null): void {
+  startLongAfterStop = {
+    hotkeyAt,
+    practice,
+    pasteTarget: !practice && autoPasteEnabled ? pasteHelper.foreground(keydownTick) : null,
+  };
 }
 
-function toggleLongRecording(hotkeyAt?: number, keydownTick?: number): boolean {
+function toggleLongRecording(hotkeyAt?: number, keydownTick?: number, practice: SetupPractice | null = null): boolean {
   if (isStopping) {
     showRecordingBusy();
     return false;
@@ -498,11 +527,11 @@ function toggleLongRecording(hotkeyAt?: number, keydownTick?: number): boolean {
     startLongAfterStop = null;
     stopRecording();
   } else if (isRecording) {
-    queueLongRecordingAfterStop(hotkeyAt, keydownTick);
+    queueLongRecordingAfterStop(hotkeyAt, keydownTick, practice);
     log.info('Long dictation queued after quick dictation stop');
     stopRecording();
   } else {
-    startRecording('normal', 'long', hotkeyAt, keydownTick);
+    startRecording('normal', 'long', hotkeyAt, keydownTick, undefined, practice);
     log.info('Long dictation started');
   }
   return true;
@@ -586,6 +615,43 @@ function setupMainWindowHandlers() {
   ipcMain.handle(IPC_CHANNELS.RECORDING_GET_STATE, (event) => {
     if (!isMainWindowSender(event.sender.id)) throw new Error('Unauthorized IPC sender');
     return getRecordingDebugState();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.SETUP_ACTION, (event, action: unknown) => {
+    if (!isMainWindowSender(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Unauthorized IPC sender');
+    }
+
+    if (action === 'start') {
+      if (!mainWindow?.isFocused() || isRecording || isStopping) throw new Error('Cannot start setup practice now');
+      if (setupPractice) return;
+      const contents = event.sender;
+      const practice = new SetupPractice(update => {
+        if (!contents.isDestroyed()) contents.send(IPC_CHANNELS.SETUP_PRACTICE_UPDATE, update);
+      });
+      const close = () => {
+        practice.cancel();
+        setupPractice = null;
+        closeSetupPractice = null;
+        contents.removeListener('did-start-loading', close);
+        contents.removeListener('render-process-gone', close);
+        contents.removeListener('destroyed', close);
+      };
+      setupPractice = practice;
+      closeSetupPractice = close;
+      contents.once('did-start-loading', close);
+      contents.once('render-process-gone', close);
+      contents.once('destroyed', close);
+    } else if (action === 'leave') {
+      closeSetupPractice?.();
+    } else if (action === 'complete' && setupPractice) {
+      setupPractice.complete(() => {
+        if (getSetting('firstRunCompleted') !== true) updateSetting('firstRunCompleted', true);
+      });
+      closeSetupPractice?.();
+    } else {
+      throw new Error('Invalid setup action');
+    }
   });
 
   ipcMain.handle(IPC_CHANNELS.DELETE_ALL_EVE_DATA, (event) => {
@@ -748,13 +814,14 @@ async function startApplication(): Promise<void> {
 
   // Register the dictation hook before the server can report Ready.
   setupHotkeyService({
-    onHoldStart: (hotkeyAt, keydownTick) => {
+    captureContext: () => getFocusedSetupPractice(),
+    onHoldStart: (hotkeyAt, keydownTick, practice) => {
       if (isStopping) {
         showRecordingBusy();
         return false;
       }
       if (!isRecording) {
-        startRecording('normal', 'quick', hotkeyAt, keydownTick);
+        startRecording('normal', 'quick', hotkeyAt, keydownTick, undefined, practice);
         log.info(getSetting('holdToTalk') ? 'Quick dictation started (hold mode)' : 'Quick dictation started (toggle mode)');
       } else if (!getSetting('holdToTalk')) {
         log.info('Quick dictation stopped (toggle mode)');
@@ -768,13 +835,13 @@ async function startApplication(): Promise<void> {
         stopRecording();
       }
     },
-    onDoubleTap: (hotkeyAt, keydownTick) => {
-      if (!toggleLongRecording(hotkeyAt, keydownTick)) return false;
+    onDoubleTap: (hotkeyAt, keydownTick, practice) => {
+      if (!toggleLongRecording(hotkeyAt, keydownTick, practice)) return false;
       log.info('Long dictation toggled (double-tap)');
       return true;
     },
-    onLongShortcut: (hotkeyAt, keydownTick) => {
-      if (!toggleLongRecording(hotkeyAt, keydownTick)) return false;
+    onLongShortcut: (hotkeyAt, keydownTick, practice) => {
+      if (!toggleLongRecording(hotkeyAt, keydownTick, practice)) return false;
       log.info('Long dictation toggled (long hotkey)');
       return true;
     },

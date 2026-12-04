@@ -9,6 +9,7 @@
   import InsightsView from './views/InsightsView.svelte';
   import SettingsView from './views/SettingsView.svelte';
   import HomeView from './views/HomeView.svelte';
+  import SetupView from './views/SetupView.svelte';
   import { disposeServerStatus, initializeServerStatus, serverStatusState } from './server-status';
   import { initializeRecordingRendererState } from './recording-renderer-state';
   import { hasVisibleNavigationBlocker } from './navigation-shortcuts';
@@ -18,7 +19,7 @@
   import type { Settings } from '$shared/types';
 
   type PrimaryView = 'home' | 'insights' | 'history' | 'settings';
-  type View = PrimaryView | 'test';
+  type View = PrimaryView | 'test' | 'setup';
 
   const loadLab = __EVE_DEV_LAB__ ? () => import('./views/TestView.svelte') : null;
 
@@ -31,6 +32,7 @@
   });
   let testVisited = $state(false);
   let appearance = $state<Settings['appearance']>('dark');
+  let appSettings = $state<Settings | null>(null);
   let releaseNotice = $state<ReleaseNotice | null>(null);
   let releaseNoticeRevision = 0;
   let introVisible = $state(shouldShowLaunchIntro());
@@ -60,6 +62,17 @@
     visited[candidate] = true;
     activeView = candidate;
     requestAnimationFrame(updateIndicator);
+  }
+
+  function applyAppSettings(settings: Settings): void {
+    if (appSettings === null && settings.firstRunCompleted === false) activeView = 'setup';
+    appSettings = settings;
+    appearance = settings.appearance;
+  }
+
+  function closeSetup(completed: boolean): void {
+    if (completed && appSettings) appSettings.firstRunCompleted = true;
+    selectView('home');
   }
 
   function completeIntro(): void {
@@ -105,6 +118,7 @@
   }
 
   function handleGlobalShortcut(event: KeyboardEvent): void {
+    if (activeView === 'setup') return;
     if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isEditableTarget(event.target) || hasOpenMenuOrDialog()) return;
 
@@ -129,7 +143,7 @@
     let settingsRevision = 0;
     const stopSettings = window.murmurMain.onSettingsChanged((settings) => {
       settingsRevision += 1;
-      appearance = settings.appearance;
+      applyAppSettings(settings);
     });
     const stopRetentionPruned = window.murmurMain.onHistoryRetentionPruned((result) => {
       if (result.deletedCount > 0) {
@@ -147,7 +161,7 @@
     requestAnimationFrame(updateIndicator);
 
     void window.murmurMain.getSettings().then((settings) => {
-      if (settingsRevision === 0) appearance = settings.appearance;
+      if (settingsRevision === 0) applyAppSettings(settings);
     }).catch(() => {
       // Dark mode is the persisted default when settings cannot be read.
     });
@@ -180,13 +194,19 @@
     />
     <ReleaseUpdateNotice
       notice={releaseNotice}
-      visible={!introVisible}
+      visible={!introVisible && activeView !== 'setup'}
       onOpenRelease={openReleasePage}
       onDismiss={dismissReleaseNotice}
     />
     <p class="sr-only" aria-live="polite" aria-atomic="true">{serverSnapshot.announcement}</p>
 
     <main id="main-content" class="app-pages" tabindex="-1">
+      {#if activeView === 'setup' && appSettings && !introVisible}
+        <div class="app-page-layer app-page-layer--active">
+          <SetupView settings={appSettings} onClose={closeSetup} />
+        </div>
+      {/if}
+
       {#if visited.home}
         <div
           class="app-page-layer"
@@ -227,7 +247,7 @@
           aria-hidden={activeView !== 'settings'}
           inert={activeView !== 'settings'}
         >
-          <SettingsView onReplayIntro={replayIntro} />
+          <SettingsView onReplayIntro={replayIntro} onRunSetup={() => { activeView = 'setup'; }} />
         </div>
       {/if}
 
@@ -245,7 +265,7 @@
       {/if}
     </main>
 
-    <nav class="app-nav" aria-label="Main navigation" bind:this={navElement}>
+    <nav class="app-nav" aria-label="Main navigation" bind:this={navElement} style:display={activeView === 'setup' ? 'none' : undefined}>
       {#each primaryTabs as tab (tab.id)}
         <button
           class="app-nav__item"

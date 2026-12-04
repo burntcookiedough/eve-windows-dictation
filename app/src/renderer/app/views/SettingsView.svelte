@@ -60,9 +60,10 @@
 
   interface Props {
     onReplayIntro?: () => void;
+    onRunSetup?: () => void;
   }
 
-  let { onReplayIntro = () => {} }: Props = $props();
+  let { onReplayIntro = () => {}, onRunSetup }: Props = $props();
 
   // Local settings state - loaded from main process on mount
   let settings = $state<Settings>({
@@ -1380,6 +1381,9 @@
         <span class="settings-mono">EVE · v{appVersion}</span>
         <button type="button" class="settings-link" onclick={copyVersionToClipboard} aria-label={'Copy Eve version ' + appVersion}>copy version</button>
         <span class="settings-footer-spacer"></span>
+        {#if onRunSetup}
+          <button type="button" class="settings-link" onclick={onRunSetup}>Run setup again</button>
+        {/if}
         <button type="button" class="settings-link" onclick={onReplayIntro}>replay intro</button>
       </footer>
     {:else}

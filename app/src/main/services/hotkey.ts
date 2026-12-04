@@ -30,14 +30,15 @@ const CHORD_GRACE_MS = 14;
 
 // keydownTick is KBDLLHOOKSTRUCT.time from the low-level hook: the GetTickCount
 // value of the keydown itself, on the same clock as foreground-change events.
-interface HotkeyCallbacks {
-  onHoldStart: (hotkeyAt: number | undefined, keydownTick: number) => boolean;
+interface HotkeyCallbacks<Context> {
+  captureContext?: () => Context;
+  onHoldStart: (hotkeyAt: number | undefined, keydownTick: number, context?: Context) => boolean;
   onHoldEnd: () => void;
-  onDoubleTap: (hotkeyAt: number | undefined, keydownTick: number) => boolean;
-  onLongShortcut: (hotkeyAt: number | undefined, keydownTick: number) => boolean;
+  onDoubleTap: (hotkeyAt: number | undefined, keydownTick: number, context?: Context) => boolean;
+  onLongShortcut: (hotkeyAt: number | undefined, keydownTick: number, context?: Context) => boolean;
 }
 
-let callbacks: HotkeyCallbacks | null = null;
+let endActiveHold: (() => void) | null = null;
 let isStarted = false;
 let heldCtrl = false;
 let heldAlt = false;
@@ -108,8 +109,8 @@ function keyUpSnapshot(e: UiohookKeyboardEvent): KeyEventSnapshot {
   };
 }
 
-export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
-  callbacks = hotkeyCallbacks;
+export function setupHotkeyService<Context>(callbacks: HotkeyCallbacks<Context>): void {
+  endActiveHold = callbacks.onHoldEnd;
 
   uIOhook.on('keydown', (e) => {
     if (!isStarted) return;
@@ -127,7 +128,7 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
         quickRecognizer.reset();
       }
       log.debug('Long hotkey', { keycode: e.keycode });
-      if (callbacks?.onLongShortcut(hotkeyAt, keydownTick) === false) longRecognizer.rejectActivePress();
+      if (callbacks.onLongShortcut(hotkeyAt, keydownTick, callbacks.captureContext?.()) === false) longRecognizer.rejectActivePress();
       return;
     }
 
@@ -142,11 +143,12 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
     const action = quickRecognizer.keyDown(snapshot, quickHotkey);
     if (action !== 'hold-start' && action !== 'double-tap') return;
 
-    // Keep the original input time for tap detection, tracing and foreground verification.
+    // Capture the destination before waiting for a possible Shift-last Long chord.
+    const context = callbacks.captureContext?.();
     const dispatch = () => {
       const isHold = action === 'hold-start';
       log.debug(isHold ? 'Hotkey hold start' : 'Hotkey double tap', { keycode: snapshot.keycode });
-      const accepted = isHold ? callbacks?.onHoldStart(hotkeyAt, keydownTick) : callbacks?.onDoubleTap(hotkeyAt, keydownTick);
+      const accepted = isHold ? callbacks.onHoldStart(hotkeyAt, keydownTick, context) : callbacks.onDoubleTap(hotkeyAt, keydownTick, context);
       if (accepted === false) quickRecognizer.rejectActivePress();
     };
     if (isHotkeyPrefix(quickHotkey, longHotkey)) {
@@ -165,7 +167,7 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
     const action = quickRecognizer.keyUp(snapshot);
     if (action === 'hold-end') {
       log.debug('Hotkey hold end', { keycode: e.keycode });
-      callbacks?.onHoldEnd();
+      callbacks.onHoldEnd();
     }
   });
 
@@ -189,7 +191,7 @@ export function setupHotkeyService(hotkeyCallbacks: HotkeyCallbacks): void {
 function resetSessionKeyState(): void {
   const endHold = !pendingQuick && quickRecognizer.isHolding;
   resetKeyState({ keepRejectedPresses: true });
-  if (endHold) callbacks?.onHoldEnd();
+  if (endHold) endActiveHold?.();
 }
 
 export function unregisterHotkey(): void {
