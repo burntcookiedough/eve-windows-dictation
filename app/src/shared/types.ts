@@ -162,6 +162,13 @@ export interface RecordingStatePayload {
   mode?: DictationSessionMode;
 }
 
+export type SetupAction = 'start' | 'pause' | 'leave' | 'complete';
+
+export type SetupPracticeUpdate =
+  | { phase: 'starting' | 'listening' | 'paused' }
+  | { phase: 'retry'; reason: 'engine' | 'audio' }
+  | { phase: 'result'; text: string };
+
 export interface ConnectionStatePayload {
   status: ConnectionState;
   error?: string;
@@ -462,6 +469,7 @@ export interface Settings {
   // Audio
   selectedDeviceId: string; // 'default' uses system default
   // Startup behavior
+  firstRunCompleted: boolean;
   launchOnBoot: boolean;
   startMinimized: boolean;
   appearance: 'dark' | 'light';
@@ -597,6 +605,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // Audio
   selectedDeviceId: 'default',
   // Startup behavior
+  firstRunCompleted: false,
   launchOnBoot: false,
   startMinimized: false,
   appearance: 'dark',

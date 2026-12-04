@@ -335,7 +335,8 @@ test.each([false, true])('the Quick close hands off to Long only outside quit cl
   const context = {
     service, transcriptionService: service, quitCleanupStarted,
     perfTraceManager: { completeTrace: () => {} }, serviceTraceId: undefined, recordingPerfTraceId: undefined,
-    startLongAfterStop: { hotkeyAt: 9, pasteTarget: null },
+    startLongAfterStop: { hotkeyAt: 9, pasteTarget: null, practice: null },
+    practice: null,
     recordingSessionMode: 'quick', recordingTerminalOverride: null, recordingSource: 'normal',
     currentRecordingState: { state: 'processing' }, updateRecordingState: () => {},
     serviceCapture: null, captureSession: null, overlayWindow: null, sessionGeneration: 1,
@@ -344,7 +345,7 @@ test.each([false, true])('the Quick close hands off to Long only outside quit cl
   };
   runInNewContext(recordingListener('onClose'), context);
   close();
-  expect(starts).toEqual(quitCleanupStarted ? [] : [['normal', 'long', 9, undefined, null]]);
+  expect(starts).toEqual(quitCleanupStarted ? [] : [['normal', 'long', 9, undefined, null, null]]);
   expect(context.startLongAfterStop).toBeNull();
 });
 
@@ -355,7 +356,7 @@ test('an accepted final still reaches the History pipeline if the overlay has cl
   let receiveFinal!: (value: typeof frame) => Promise<string>;
   const service = { onFinal: (handler: typeof receiveFinal) => { receiveFinal = handler; } };
   runInNewContext(recordingListener('onFinal'), {
-    source: 'normal', service, transcriptionService: service, recordingTerminalOverride: null,
+    source: 'normal', practice: null, service, transcriptionService: service, recordingTerminalOverride: null,
     serviceCapture: null, captureSession: null, isRecording: false, isStopping: true,
     currentRecordingState: { state: 'processing' }, serviceSessionMode: 'quick', sessionGeneration: 1,
     overlayWindow: {

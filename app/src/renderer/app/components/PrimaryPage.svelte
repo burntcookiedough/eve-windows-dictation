@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
 
-  type PrimaryPageName = 'home' | 'history' | 'insights' | 'settings';
+  type PrimaryPageName = 'home' | 'history' | 'insights' | 'settings' | 'setup';
 
   interface Props {
     page: PrimaryPageName;
