@@ -6,6 +6,10 @@ export class SetupPractice {
 
   constructor(private readonly report: (update: SetupPracticeUpdate) => void) {}
 
+  isOpen(): boolean {
+    return this.state !== 'closed';
+  }
+
   start(): boolean {
     if (this.state === 'closed') return false;
     this.state = 'starting';
@@ -23,7 +27,7 @@ export class SetupPractice {
     if (this.state !== 'starting' && this.state !== 'listening') return false;
     const sentence = text.trim();
     if (!sentence) {
-      this.fail();
+      this.fail('audio');
       return false;
     }
     this.state = 'result';
@@ -31,10 +35,11 @@ export class SetupPractice {
     return true;
   }
 
-  fail(): void {
+  /** `engine`: readiness, connection or server failure. `audio`: silence or capture failure. */
+  fail(reason: 'engine' | 'audio'): void {
     if (this.state !== 'starting' && this.state !== 'listening') return;
     this.state = 'waiting';
-    this.report({ phase: 'retry' });
+    this.report({ phase: 'retry', reason });
   }
 
   complete(persist: () => void): void {

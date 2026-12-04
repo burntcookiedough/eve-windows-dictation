@@ -76,6 +76,8 @@ let currentConnectionState: ConnectionStatePayload = { status: 'disconnected' };
 let latestTranscription: TranscriptionPayload | null = null;
 let recordingPerfTraceId: string | undefined;
 let recordingTerminalOverride: 'error' | null = null;
+// Set when the current session ended because audio capture failed or could not drain.
+let recordingAudioFailed = false;
 let overlaySessionGeneration = 0;
 let overlayExitTimer: ReturnType<typeof setTimeout> | null = null;
 let overlayHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -200,9 +202,21 @@ function getRecordingDebugState(): RecordingDebugState {
   };
 }
 
-function getFocusedSetupPractice(): SetupPractice | false | null {
-  if (!setupVisit || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused()) return null;
+// While Setup is on screen, whichever window has focus, a new dictation goes only to
+// its armed practice; without armed practice it is refused. Hiding or minimizing
+// Setup pauses practice, and ordinary dictation works again until Setup returns.
+function setupDictationTarget(): SetupPractice | false | null {
+  if (!setupVisit || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return null;
   return setupVisit.practice ?? false;
+}
+
+// Rechecks a keydown's destination when it dispatches. Undefined rejects the press,
+// so the gesture recognizer never counts a start that did not happen.
+function resolveDictationTarget(atKeydown: SetupPractice | false | null | undefined): SetupPractice | null | undefined {
+  const current = setupDictationTarget();
+  if (atKeydown === false || current === false) return undefined;
+  if (atKeydown) return atKeydown === current && atKeydown.isOpen() ? atKeydown : undefined;
+  return current === null ? null : undefined;
 }
 
 async function startRecording(
@@ -214,8 +228,8 @@ async function startRecording(
   practice: SetupPractice | null = null,
 ) {
   if (isRecording || isStopping || !overlayWindow || overlayWindow.isDestroyed()) return;
-  // A shortcut pressed just before entering Setup can dispatch after it opens.
-  if (source === 'normal' && !practice && getFocusedSetupPractice() !== null) return;
+  // A queued Long or a shortcut pressed just before Setup opened must still match Setup now.
+  if (source === 'normal' && resolveDictationTarget(practice) !== practice) return;
   const dispatchedAt = isPerfTraceEnabled() ? performance.now() : undefined;
   // The target and delivery mode are bound to the keydown that started this session.
   if (practice && !practice.start()) return;
@@ -244,7 +258,7 @@ async function startRecording(
       code: readinessFailure.code,
     });
     showTransientOverlayError(readinessFailure.code, readinessFailure.formatted, sessionMode);
-    practice?.fail();
+    practice?.fail('engine');
     return;
   }
 
@@ -255,7 +269,7 @@ async function startRecording(
     });
     const message = formatReadinessMessage(getReadinessMessage('connecting'));
     showTransientOverlayError('connecting', message, sessionMode);
-    practice?.fail();
+    practice?.fail('engine');
     return;
   }
 
@@ -279,7 +293,7 @@ async function startRecording(
       message: engineStatus?.message,
     });
     showTransientOverlayError(code, message, sessionMode);
-    practice?.fail();
+    practice?.fail('engine');
     return;
   }
 
@@ -291,6 +305,7 @@ async function startRecording(
 
   isRecording = true;
   recordingTerminalOverride = null;
+  recordingAudioFailed = false;
   recordingSource = practice ? 'setup' : source;
   recordingSessionMode = sessionMode;
   const { hotwordsEnabled, hotwordsCsl } = getSettings();
@@ -422,7 +437,8 @@ async function startRecording(
     startLongAfterStop = null;
     const closedSessionMode = recordingSessionMode;
     const terminalState = recordingTerminalOverride ?? currentRecordingState.state;
-    practice?.fail();
+    // Silence and microphone failures need mic advice; anything else is the engine.
+    practice?.fail(terminalState === 'error' && !recordingAudioFailed ? 'engine' : 'audio');
 
     // A server-initiated close must stop the renderer's microphone capture too.
     serviceCapture?.close();
@@ -502,6 +518,7 @@ async function stopRecording() {
   if (transcriptionService !== service) return;
   if (!drained) {
     recordingTerminalOverride = 'error';
+    recordingAudioFailed = true;
     service?.abort('Audio capture could not drain; available text is incomplete.');
     return;
   }
@@ -521,8 +538,7 @@ function queueLongRecordingAfterStop(hotkeyAt: number | undefined, keydownTick: 
   };
 }
 
-function toggleLongRecording(hotkeyAt?: number, keydownTick?: number, practice: SetupPractice | false | null = null): boolean {
-  if (practice === false) return false;
+function toggleLongRecording(hotkeyAt?: number, keydownTick?: number, atKeydown: SetupPractice | false | null = null): boolean {
   if (isStopping) {
     showRecordingBusy();
     return false;
@@ -531,7 +547,11 @@ function toggleLongRecording(hotkeyAt?: number, keydownTick?: number, practice: 
     log.info('Long dictation stopped');
     startLongAfterStop = null;
     stopRecording();
-  } else if (isRecording) {
+    return true;
+  }
+  const practice = resolveDictationTarget(atKeydown);
+  if (practice === undefined) return false;
+  if (isRecording) {
     queueLongRecordingAfterStop(hotkeyAt, keydownTick, practice);
     log.info('Long dictation queued after quick dictation stop');
     stopRecording();
@@ -602,6 +622,7 @@ function setupAudioHandler() {
 
       const mode = recordingSessionMode;
       recordingTerminalOverride = 'error';
+      recordingAudioFailed = true;
       overlayWindow.webContents.send(IPC_CHANNELS.STATE_WARNING, {
         code: `audio_capture_${payload.code}`,
         message: payload.message,
@@ -856,14 +877,15 @@ async function startApplication(): Promise<void> {
 
   // Register the dictation hook before the server can report Ready.
   setupHotkeyService({
-    captureContext: () => getFocusedSetupPractice(),
-    onHoldStart: (hotkeyAt, keydownTick, practice) => {
-      if (practice === false) return false;
+    captureContext: () => setupDictationTarget(),
+    onHoldStart: (hotkeyAt, keydownTick, atKeydown) => {
       if (isStopping) {
         showRecordingBusy();
         return false;
       }
       if (!isRecording) {
+        const practice = resolveDictationTarget(atKeydown);
+        if (practice === undefined) return false;
         startRecording('normal', 'quick', hotkeyAt, keydownTick, undefined, practice);
         log.info(getSetting('holdToTalk') ? 'Quick dictation started (hold mode)' : 'Quick dictation started (toggle mode)');
       } else if (!getSetting('holdToTalk')) {

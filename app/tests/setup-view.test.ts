@@ -18,16 +18,18 @@ function probeView(hotkey: string, getName: () => Promise<string>, setupAction: 
   const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(behavior.map(node => node.getText(source)).join('\n'));
   let unmount!: () => void;
   let micOpens = 0;
+  let instructionFocuses = 0;
   const context = {
     AbortController, settings: DEFAULT_SETTINGS, hotkey, visitId: 1, generation: 0, disposed: false,
     heading: { focus() {} }, document: { hasFocus: () => true },
+    tick: async () => {}, instructions: { focus() { instructionFocuses++; } },
     micController: null, micLevel: 0, micStatus: 'idle', micError: '', practice: null, pending: false, actionError: '',
     onMount: (mount: () => () => void) => { unmount = mount(); },
     checkSetupMicrophone: async () => { micOpens++; },
     window: { murmurMain: { getHotkeyDisplayName: getName, setupAction, onSetupPracticeUpdate: () => () => {} } },
   };
   const actions: { armPractice: () => Promise<void>; startMicCheck: () => Promise<void> } = runInNewContext(`${js}\n({ armPractice, startMicCheck });`, context);
-  return { ...actions, unmount, micOpens: () => micOpens, displayedHotkey: () => context.hotkey };
+  return { ...actions, unmount, micOpens: () => micOpens, instructionFocuses: () => instructionFocuses, displayedHotkey: () => context.hotkey, actionError: () => context.actionError };
 }
 
 test('leaving while shortcut formatting is pending never arms the obsolete view', async () => {
@@ -56,6 +58,14 @@ test('a late arm acknowledgement cannot update an unmounted setup screen', async
   reply.resolve();
   await arm;
   expect(view.displayedHotkey()).toBe('');
+});
+
+test('arming practice moves focus to the shortcut instructions that replace the button', async () => {
+  const view = probeView('', async () => 'Ctrl+Win', async () => {});
+  await view.armPractice();
+  expect(view.displayedHotkey()).toBe('Ctrl+Win');
+  expect(view.actionError()).toBe('');
+  expect(view.instructionFocuses()).toBe(1);
 });
 
 test('leaving while practice is being paused never opens the microphone', async () => {
@@ -114,6 +124,14 @@ test('speech setup failures render a direct recovery button', async () => {
     }
     serverStatusState.set({ state: null, phase: 'ready', announcement: '' });
     expect(render(SetupView, { props }).body).not.toContain('Open speech settings');
+    // A failed download of a replacement model keeps the error visible but does not block practice.
+    const state = { status: 'running', engineStatus: { status: 'ready' }, modelDownload: { status: 'error' } } as never;
+    serverStatusState.set({ state, phase: 'error', announcement: '' });
+    const body = render(SetupView, { props }).body;
+    expect(body).toContain('Open speech settings');
+    expect(body).toMatch(/<button type="button" class="try-button[^"]*">Try dictation<\/button>/);
+    serverStatusState.set({ state: null, phase: 'error', announcement: '' });
+    expect(render(SetupView, { props }).body).toMatch(/<button[^>]*disabled[^>]*>Try dictation<\/button>/);
   } finally {
     serverStatusState.set({ state: null, phase: 'connecting', announcement: '' });
   }

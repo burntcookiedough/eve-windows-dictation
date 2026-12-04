@@ -75,7 +75,7 @@ for (const startupAutoPaste of [true, false]) {
 test('recording keeps the destination selected at keydown, including private setup practice', async () => {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['getFocusedSetupPractice', 'startRecording', 'stopRecording'].includes(node.name?.text ?? ''));
+    && ['setupDictationTarget', 'resolveDictationTarget', 'startRecording', 'stopRecording'].includes(node.name?.text ?? ''));
   const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -97,10 +97,11 @@ test('recording keeps the destination selected at keydown, including private set
     ['normal', true, false, true, undefined, true], // Disabled before queued Long delivers.
     ['setup', true, true, true],
     ['setup-left', true, true, true],
-    ['setup', true, true, true, undefined, true], // Queued in setup, started after focus moved.
+    ['setup', true, true, true, undefined, true], // Queued in Setup, started while another window has focus.
   ] as const) {
     const isPractice = source === 'setup' || source === 'setup-left';
-    let eveFocused = isPractice && !queued;
+    // Setup stays on screen for practice even when another window has focus.
+    let setupVisible = isPractice;
     const practiceUpdates: SetupPracticeUpdate[] = [];
     const setupPractice = new SetupPractice(update => practiceUpdates.push(update));
     let autoPaste: boolean = initial;
@@ -121,7 +122,7 @@ test('recording keeps the destination selected at keydown, including private set
     const context = {
       IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
       app: { isPackaged: false }, serverManager: null,
-      mainWindow: { isDestroyed: () => false, isFocused: () => eveFocused }, setupVisit: { practice: setupPractice }, setupPractice,
+      mainWindow: { isDestroyed: () => false, isFocused: () => false, isVisible: () => setupVisible, isMinimized: () => false }, setupVisit: { practice: setupPractice }, setupPractice,
       overlayWindow: {
         isDestroyed: () => false,
         webContents: { send: (channel: string, payload: unknown) => {
@@ -194,14 +195,14 @@ test('recording keeps the destination selected at keydown, including private set
       },
     };
     const target = queued ? (isPractice ? 'null' : 'Promise.resolve({ handle: 23456 })') : 'undefined';
-    const practiceAtKeydown = queued ? (isPractice ? 'setupPractice' : 'null') : 'getFocusedSetupPractice()';
+    const practiceAtKeydown = queued ? (isPractice ? 'setupPractice' : 'null') : 'setupDictationTarget()';
     const recordingSource = source === 'lab' ? 'lab' : 'normal';
     if (source === 'normal' && initial && !queued) {
-      eveFocused = true;
+      setupVisible = true;
       await runInNewContext(script + '\nstartRecording("normal", "quick", undefined, 777);', context);
       expect(context.isRecording).toBeFalse();
       expect(events).toEqual([]);
-      eveFocused = false;
+      setupVisible = false;
     }
     await runInNewContext(script + `\nstartRecording('${recordingSource}', '${queued ? 'long' : 'quick'}', undefined, 777, ${target}, ${practiceAtKeydown});`, context);
     expect(context.recordingSource).toBe(isPractice ? 'setup' : recordingSource);
@@ -216,7 +217,7 @@ test('recording keeps the destination selected at keydown, including private set
     expect(warnings).toEqual(failure === 'warming' || (failure === 'no_outputs' && source === 'normal')
       ? [{ code: 'paste_warming_up', message: 'Paste warming up' }] : []);
     autoPaste = updated;
-    eveFocused = false;
+    setupVisible = false;
     if (source === 'setup-left') setupPractice.cancel();
     const payload = { type: 'final', text: 'Synthetic final text' } as const;
     onTranscription(payload);
@@ -297,6 +298,7 @@ test('hotkeys signal Busy during finalization and retain startup timestamps when
     stopRecording: () => events.push('stopped'),
     log: { info: () => {} },
     getSetting: () => false,
+    resolveDictationTarget: (practice: unknown) => (practice === false ? undefined : practice ?? null),
   };
 
   const rejected = runInNewContext(script + '\n[quickHotkey(10), toggleLongRecording(20)];', context);
@@ -312,12 +314,20 @@ test('hotkeys signal Busy during finalization and retain startup timestamps when
   events.length = 0;
   context.isStopping = false;
   runInNewContext(script + '\nquickHotkey(30, 301); toggleLongRecording(40, 401);', context);
-  expect(events).toEqual([['started', 'normal', 'quick', 30, 301, undefined, undefined], ['started', 'normal', 'long', 40, 401, undefined, null]]);
+  expect(events).toEqual([['started', 'normal', 'quick', 30, 301, undefined, null], ['started', 'normal', 'long', 40, 401, undefined, null]]);
 
   events.length = 0;
   context.isRecording = true;
   runInNewContext(script + '\ntoggleLongRecording(50, 501);', context);
   expect(events).toEqual([['queued', 50, 501], 'stopped']);
+
+  // Setup on screen never blocks stopping a dictation that is already running.
+  events.length = 0;
+  context.recordingSessionMode = 'long';
+  expect(runInNewContext(script + '\ntoggleLongRecording(60, 601, false);', context)).toBeTrue();
+  context.recordingSessionMode = 'quick';
+  expect(runInNewContext(script + '\nquickHotkey(70, 701, false);', context)).toBeTrue();
+  expect(events).toEqual(['stopped', 'stopped']);
 });
 
 test('a queued Long dictation uses the target sampled at its own hotkey', async () => {

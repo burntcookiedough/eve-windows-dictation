@@ -396,7 +396,8 @@ function recordingProbe(holdToTalk: boolean) {
     recordingSessionMode: 'quick',
     startLongAfterStop: null,
     setupHotkeyService: (value: HotkeyCallbacks) => { callbacks = value; },
-    getFocusedSetupPractice: () => null,
+    setupDictationTarget: () => null,
+    resolveDictationTarget: (practice: unknown) => (practice === false ? undefined : practice ?? null),
     getSetting: () => holdToTalk,
     startRecording: (_source: string, mode: string) => {
       events.push(`start ${mode}`);

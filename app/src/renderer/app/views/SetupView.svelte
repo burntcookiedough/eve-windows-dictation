@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { shouldShowModelProgress } from '$shared/model-progress';
   import { getReadinessMessage, selectReadinessFailure } from '$shared/readiness-messages';
   import type { Settings, SetupPracticeUpdate } from '$shared/types';
@@ -19,15 +19,19 @@
   let pending = $state(false);
   let actionError = $state('');
   let heading: HTMLHeadingElement;
+  let instructions = $state<HTMLDivElement | null>(null);
   let generation = 0;
   let disposed = false;
 
   let server = $derived($serverStatusState);
   let model = $derived(server.state?.modelDownload);
-  let modelReady = $derived(server.phase === 'ready' || server.phase === 'preparing');
+  // A failed download of a replacement model does not stop the working engine.
+  let modelReady = $derived(server.phase === 'ready' || server.phase === 'preparing'
+    || (server.state?.status === 'running' && server.state.engineStatus?.status === 'ready'));
   let needsSpeechSettings = $derived(
     server.phase === 'error' || server.phase === 'unavailable' || server.phase === 'missing' || server.phase === 'partial',
   );
+  let engineFailed = $derived(practice?.phase === 'retry' && practice.reason === 'engine');
   let speechStatus = $derived(server.phase === 'error'
     ? selectReadinessFailure(server.state)?.message ?? getReadinessMessage('error')
     : getReadinessMessage(modelReady ? 'ready' : server.phase, { model: model?.model }));
@@ -92,6 +96,9 @@
       await window.murmurMain.setupAction('start', id);
       if (generation !== currentGeneration) return;
       hotkey = displayName;
+      // Keyboard users land on the instructions that replaced the button.
+      await tick();
+      if (generation === currentGeneration) instructions?.focus();
     } catch {
       if (generation === currentGeneration) actionError = 'Eve couldn’t start the test. Try again when Eve is ready.';
     } finally {
@@ -152,7 +159,7 @@
       <p class="status">{speechStatus.title}</p>
       {#if speechStatus.nextStep}<p>{speechStatus.nextStep}</p>{/if}
     {/if}
-    {#if needsSpeechSettings}
+    {#if needsSpeechSettings || engineFailed}
       <button type="button" class="try-button" disabled={pending} onclick={() => onClose('settings')}>Open speech settings</button>
     {/if}
   </SettingsSection>
@@ -179,11 +186,13 @@
 
   <SettingsSection title="Try it">
     {#if hotkey}
+      <div tabindex="-1" class="instructions" bind:this={instructions}>
       {#if settings.holdToTalk}
         <p>Hold <kbd>{hotkey}</kbd> until Eve is listening, say “This is my first dictation,” then let go.</p>
       {:else}
         <p>Press <kbd>{hotkey}</kbd>, wait for Eve to listen, then say “This is my first dictation.” Press <kbd>{hotkey}</kbd> again to finish.</p>
       {/if}
+      </div>
       <div role="status" class="practice-result">
         {#if practice?.phase === 'result'}
           <p class="status">Eve heard</p>
@@ -192,6 +201,8 @@
           <p>Getting ready to listen…</p>
         {:else if practice?.phase === 'listening'}
           <p>Listening…</p>
+        {:else if practice?.phase === 'retry' && practice.reason === 'engine'}
+          <p>Eve’s speech engine couldn’t turn that into text. Open speech settings, or try the shortcut again.</p>
         {:else if practice?.phase === 'retry'}
           <p>Eve couldn’t turn that into text. Check your microphone and try the shortcut again.</p>
         {:else}

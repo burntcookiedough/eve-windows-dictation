@@ -95,6 +95,8 @@
 
   function closeSetup(destination: 'home' | 'settings'): void {
     if (destination === 'settings') engineRequest += 1;
+    // SetupView's teardown also sends leave; a repeated leave is ignored.
+    if (setupVisitId !== null) void window.murmurMain.setupAction('leave', setupVisitId).catch(() => {});
     setupVisitId = null;
     selectView(destination);
   }

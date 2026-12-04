@@ -165,7 +165,8 @@ export interface RecordingStatePayload {
 export type SetupAction = 'start' | 'pause' | 'leave' | 'complete';
 
 export type SetupPracticeUpdate =
-  | { phase: 'starting' | 'listening' | 'retry' | 'paused' }
+  | { phase: 'starting' | 'listening' | 'paused' }
+  | { phase: 'retry'; reason: 'engine' | 'audio' }
   | { phase: 'result'; text: string };
 
 export interface ConnectionStatePayload {

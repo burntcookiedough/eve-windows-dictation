@@ -19,11 +19,11 @@ test('Done becomes available only after a nonblank practice result and can retry
   expect(practice.finish('  ')).toBeFalse();
   expect(() => practice.complete(persist)).toThrow();
   expect(saved).toBeFalse();
-  expect(updates).toEqual([{ phase: 'starting' }, { phase: 'listening' }, { phase: 'retry' }]);
+  expect(updates).toEqual([{ phase: 'starting' }, { phase: 'listening' }, { phase: 'retry', reason: 'audio' }]);
 
   expect(practice.start()).toBeTrue();
   expect(practice.finish('  This is my first dictation.  ')).toBeTrue();
-  practice.fail();
+  practice.fail('engine');
   expect(updates.at(-1)).toEqual({ phase: 'result', text: 'This is my first dictation.' });
   expect(() => practice.complete(() => { throw new Error('Settings write failed'); })).toThrow('Settings write failed');
   practice.complete(persist);
@@ -44,7 +44,7 @@ test('leaving during a recording drops its late result and prevents queued pract
 function probeSetup(recordingSource: 'setup' | 'normal' = 'setup') {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['setupMainWindowHandlers', 'getFocusedSetupPractice'].includes(node.name?.text ?? ''));
+    && ['setupMainWindowHandlers', 'setupDictationTarget', 'resolveDictationTarget'].includes(node.name?.text ?? ''));
   const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const updates: SetupPracticeUpdate[] = [];
   const contents = Object.assign(new EventEmitter(), {
@@ -55,8 +55,10 @@ function probeSetup(recordingSource: 'setup' | 'normal' = 'setup') {
   let action!: (event: unknown, action: string, visitId?: number) => number;
   let stops = 0;
   let focused = true;
+  let visible = true;
+  let minimized = false;
   const mainWindow = Object.assign(new EventEmitter(), {
-    isDestroyed: () => false, isFocused: () => focused, isVisible: () => true, isMinimized: () => false, webContents: contents,
+    isDestroyed: () => false, isFocused: () => focused, isVisible: () => visible, isMinimized: () => minimized, webContents: contents,
   });
   const app = Object.assign(new EventEmitter(), { isPackaged: true });
   const context = {
@@ -71,20 +73,24 @@ function probeSetup(recordingSource: 'setup' | 'normal' = 'setup') {
   return {
     mainWindow, app, updates,
     focus: (value: boolean) => { focused = value; },
+    show: (value: boolean) => { visible = value; },
+    minimize: (value: boolean) => { minimized = value; },
     action: (name: string, id?: number) => action(event, name, id),
-    destination: (): SetupPractice | false | null => runInNewContext('getFocusedSetupPractice()', context),
+    destination: (): SetupPractice | false | null => runInNewContext('setupDictationTarget()', context),
+    resolve: (atKeydown: SetupPractice | false | null): SetupPractice | null | undefined => runInNewContext('resolveDictationTarget(atKeydown)', Object.assign(context, { atKeydown })),
     record: () => { context.isRecording = true; },
     stops: () => stops,
   };
 }
 
-test('focused setup blocks normal delivery before arming, while checking the mic, and through Done', () => {
+test('setup on screen blocks normal delivery before arming, while checking the mic, and through Done', () => {
   const probe = probeSetup();
   expect(probe.destination()).toBeNull();
   const id = probe.action('enter');
   expect(probe.destination()).toBeFalse();
+  // Focus in another window does not release Setup while it is on screen.
   probe.focus(false);
-  expect(probe.destination()).toBeNull();
+  expect(probe.destination()).toBeFalse();
   probe.focus(true);
   probe.action('start', id);
   const practice = probe.destination();
@@ -137,4 +143,46 @@ test.each(['setup', 'normal'] as const)('leaving setup stops only practice captu
   probe.record();
   probe.action('leave', id);
   expect(probe.stops()).toBe(recordingSource === 'setup' ? 1 : 0);
+});
+
+test('armed practice keeps every dictation private while another window has focus', () => {
+  const probe = probeSetup();
+  const id = probe.action('enter');
+  probe.action('start', id);
+  const practice = probe.destination() as SetupPractice;
+  probe.focus(false);
+  // A keydown in another window still goes only to practice, never to normal delivery.
+  expect(probe.destination()).toBe(practice);
+  expect(probe.resolve(probe.destination())).toBe(practice);
+  expect(probe.resolve(null)).toBeUndefined();
+  probe.action('pause', id);
+  expect(probe.resolve(probe.destination())).toBeUndefined();
+});
+
+test.each(['hidden', 'minimized'] as const)('%s Setup pauses practice and restores normal dictation until it returns', (state) => {
+  const probe = probeSetup();
+  const id = probe.action('enter');
+  probe.action('start', id);
+  const practice = probe.destination() as SetupPractice;
+  if (state === 'hidden') { probe.show(false); probe.mainWindow.emit('hide'); } else { probe.minimize(true); probe.mainWindow.emit('minimize'); }
+  expect(probe.destination()).toBeNull();
+  expect(probe.resolve(null)).toBeNull();
+  // A keydown captured while practice was armed cannot start after Setup leaves the screen.
+  expect(probe.resolve(practice)).toBeUndefined();
+  if (state === 'hidden') probe.show(true); else probe.minimize(false);
+  expect(probe.destination()).toBeFalse();
+  expect(probe.resolve(null)).toBeUndefined();
+  probe.action('leave', id);
+  expect(probe.resolve(null)).toBeNull();
+});
+
+test('a keydown armed for practice is rejected if practice was paused and rearmed before it dispatched', () => {
+  const probe = probeSetup();
+  const id = probe.action('enter');
+  probe.action('start', id);
+  const atKeydown = probe.destination() as SetupPractice;
+  probe.action('pause', id);
+  probe.action('start', id);
+  expect(probe.destination()).not.toBe(atKeydown);
+  expect(probe.resolve(atKeydown)).toBeUndefined();
 });
