@@ -412,8 +412,107 @@ print(json.dumps({
     Write-Step "Installed candidate CPU inference produced text (segments=$($report.segment_count), characters=$($report.character_count)); no cuBLAS/nvcuda modules loaded."
 }
 
+function New-SyntheticGpuPack {
+    param([Parameter(Mandatory)][string]$Root)
+    # A canonical manager-owned pack from another build. Delete all Eve data removes every owned pack.
+    $contents = [ordered]@{}
+    $files = @(foreach ($name in @('eve-synthetic-a.dll', 'eve-synthetic-b.dll')) {
+        $bytes = [System.Text.Encoding]::ASCII.GetBytes("synthetic GPU pack fixture $name")
+        $contents[$name] = $bytes
+        [ordered]@{ fileName = $name; bytes = $bytes.Length; sha256 = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant() }
+    })
+    $identity = [ordered]@{ schemaVersion = 1; appBuildId = 'eve-ci-synthetic'; ctranslate2BuildId = 'eve-ci-synthetic'; platform = 'win32-x64'; files = $files }
+    $identityBytes = [System.Text.Encoding]::UTF8.GetBytes(($identity | ConvertTo-Json -Compress -Depth 5))
+    $packId = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($identityBytes)).ToLowerInvariant()
+    $manifest = [ordered]@{ schemaVersion = 1; packId = $packId; appBuildId = $identity.appBuildId; ctranslate2BuildId = $identity.ctranslate2BuildId; platform = $identity.platform; files = $files }
+    $packDir = Join-Path $Root "gpu-pack-$packId"
+    New-Item -ItemType Directory -Path $packDir | Out-Null
+    foreach ($name in $contents.Keys) { [System.IO.File]::WriteAllBytes((Join-Path $packDir $name), $contents[$name]) }
+    [System.IO.File]::WriteAllText((Join-Path $packDir 'gpu-pack.json'), "$($manifest | ConvertTo-Json -Compress -Depth 5)`n")
+    return $packDir
+}
+
+function Assert-DataResetOutcome {
+    $reset = $script:DataReset
+    $profileDir = Join-Path $script:ProfileRoot 'Eve'
+    if (@(Get-ChildItem -LiteralPath $profileDir -Force -Filter '.delete-all-data-*').Count -ne 0) { throw 'The data reset marker remains, so the reset did not finish.' }
+    if (Test-Path -LiteralPath $reset.ProfileSentinel) { throw 'A synthetic Eve profile file survived Delete all Eve data.' }
+    foreach ($name in @('settings.json', 'history.db', 'history.db-wal')) {
+        $path = Join-Path $profileDir $name
+        if ((Test-Path -LiteralPath $path) -and [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($path)).Contains($reset.Marker)) {
+            throw "Synthetic settings or History survived Delete all Eve data in $name."
+        }
+    }
+    if (Test-Path -LiteralPath $reset.GpuPack) { throw 'The synthetic GPU pack survived Delete all Eve data.' }
+    if ((Test-Path -LiteralPath $script:GpuPackRoot) -and @(Get-ChildItem -LiteralPath $script:GpuPackRoot -Force).Count -ne 0) {
+        throw 'GPU pack storage is not empty after Delete all Eve data.'
+    }
+    foreach ($kept in $reset.Kept.GetEnumerator()) {
+        if (-not (Test-Path -LiteralPath $kept.Key -PathType Leaf) -or (Get-Content -LiteralPath $kept.Key -Raw) -cne $kept.Value) {
+            throw "Delete all Eve data removed or changed data it must keep: $(Split-Path -Leaf $kept.Key)"
+        }
+    }
+    if (@(Get-ChildItem -LiteralPath $env:HF_HUB_CACHE -Directory -Filter 'models--*').Count -eq 0) { throw 'The shared Hugging Face model cache is empty after the data reset.' }
+}
+
+function Invoke-DataResetCase {
+    Set-CandidatePhaseStatus -PhaseName 'candidate_data_reset' -Status 'started'
+    Write-Step 'Installing the candidate to check Delete all Eve data on a synthetic profile.'
+    $script:ProfileRoot = Join-Path $script:RunRoot 'reset-profile'
+    $resetInstallRoot = Join-Path $script:RunRoot 'reset-install'
+    New-Item -ItemType Directory -Path $script:ProfileRoot, $resetInstallRoot | Out-Null
+    $script:CurrentInstallDir = Join-Path $resetInstallRoot 'Programs\Eve'
+    $profileDir = Join-Path $script:ProfileRoot 'Eve'
+    Assert-CandidateBinding
+    Invoke-Installer -Installer (Join-Path $script:CandidateArtifactDir "Eve.Web.Setup.$script:CandidateVersion.exe") -InstallDir $script:CurrentInstallDir
+    Assert-CandidateBinding
+    Assert-Installed -Version $script:CandidateVersion -VerifyCandidatePayload
+    Launch-And-Verify -Version $script:CandidateVersion -RequireRuntimeFingerprint | Out-Null
+
+    $marker = 'eve-338-synthetic-reset-fixture'
+    $settingsPath = Join-Path $profileDir 'settings.json'
+    $settings = if (Test-Path -LiteralPath $settingsPath) { Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+    $settings['eveDataResetFixture'] = $marker
+    [System.IO.File]::WriteAllText($settingsPath, ($settings | ConvertTo-Json -Depth 20))
+    $python = Join-Path $script:CurrentInstallDir 'resources\server\.runtime\python.exe'
+    & $python -I -c 'import sqlite3, sys, time; db = sqlite3.connect(sys.argv[1]); db.execute("INSERT INTO transcriptions (id, timestamp, text) VALUES (?, ?, ?)", (sys.argv[2], int(time.time() * 1000), sys.argv[2])); db.commit(); db.close()' (Join-Path $profileDir 'history.db') $marker
+    if ($LASTEXITCODE -ne 0) { throw 'Could not seed synthetic History.' }
+    $profileSentinel = Join-Path $profileDir 'Synthetic Data\reset-sentinel.txt'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $profileSentinel) | Out-Null
+    Set-Content -LiteralPath $profileSentinel -Value $marker -NoNewline
+
+    # The earlier phases are done with the lifecycle GPU sentinel. The reset needs Eve-owned GPU storage.
+    Remove-Item -LiteralPath (Join-Path $script:GpuPackRoot 'installer-lifecycle-sentinel.txt')
+    $gpuPack = New-SyntheticGpuPack -Root $script:GpuPackRoot
+    $legacySentinel = Join-Path $script:ProfileRoot 'murmur\reset-sentinel.txt'
+    $exportSentinel = Join-Path $script:RunRoot 'exports\eve-history-export.txt'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $legacySentinel), (Split-Path -Parent $exportSentinel) | Out-Null
+    Set-Content -LiteralPath $legacySentinel -Value 'eve-338-legacy-murmur-profile' -NoNewline
+    Set-Content -LiteralPath $exportSentinel -Value 'eve-338-outside-export' -NoNewline
+    $script:DataReset = @{
+        Marker = $marker; ProfileSentinel = $profileSentinel; GpuPack = $gpuPack
+        Kept = @{ (Join-Path $script:CacheRoot 'installer-lifecycle-sentinel.txt') = 'eve-alpha7-cache-sentinel'; $legacySentinel = 'eve-338-legacy-murmur-profile'; $exportSentinel = 'eve-338-outside-export' }
+    }
+
+    # Delete all Eve data confirms, quits and writes this authorization before relaunch. The next
+    # launch applies it. Writing it here reaches the same packaged startup path without the native dialog.
+    $sharedPaths = ConvertTo-Json -Compress -InputObject @([System.IO.Path]::GetFullPath($env:HF_HOME), [System.IO.Path]::GetFullPath($env:HF_HUB_CACHE))
+    [System.IO.File]::WriteAllText((Join-Path $profileDir ".delete-all-data-$([guid]::NewGuid())"), $sharedPaths)
+    Launch-And-Verify -Version $script:CandidateVersion -RequireRuntimeFingerprint | Out-Null
+    Assert-DataResetOutcome
+    Set-CandidatePhaseStatus -PhaseName 'candidate_data_reset' -Status 'passed'
+
+    Set-CandidatePhaseStatus -PhaseName 'candidate_reset_removal' -Status 'started'
+    Uninstall-Current -Version $script:CandidateVersion -AfterDataReset
+    if ((Test-Path -LiteralPath $script:CurrentInstallDir) -and @(Get-ChildItem -LiteralPath $script:CurrentInstallDir -Force -Recurse).Count -ne 0) {
+        throw 'Eve program files remain after uninstall.'
+    }
+    Set-CandidatePhaseStatus -PhaseName 'candidate_reset_removal' -Status 'passed'
+    Write-Step 'Delete all Eve data reset the profile and removed the GPU pack, kept the shared cache, legacy profile and export, and uninstall removed Eve.'
+}
+
 function Uninstall-Current {
-    param([Parameter(Mandatory)][string]$Version)
+    param([Parameter(Mandatory)][string]$Version, [switch]$AfterDataReset)
     Stop-TestProcesses
     Assert-RegistryState -ExpectedVersion $Version
     $key = Get-ItemProperty -LiteralPath (Get-UninstallKeyPath)
@@ -425,7 +524,7 @@ function Uninstall-Current {
     if (Test-Path -LiteralPath (Join-Path $script:CurrentInstallDir 'Eve.exe')) { throw "Eve $Version executable remains after uninstall." }
     $links = @(Get-ChildItem -LiteralPath (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -Filter 'Eve.lnk' -File -Recurse -ErrorAction SilentlyContinue)
     if ($links.Count -ne 0) { throw 'Eve Start Menu shortcut remains after uninstall.' }
-    Assert-SyntheticSentinels
+    if ($AfterDataReset) { Assert-DataResetOutcome } else { Assert-SyntheticSentinels }
     Write-Step "Eve $Version uninstalled; HKCU uninstall entry and shortcut are gone, synthetic data remains."
 }
 
@@ -636,6 +735,7 @@ try {
     }
     Assert-CandidateBinding
     Set-CandidatePhaseStatus -PhaseName 'candidate_clean_removal' -Status 'passed'
+    Invoke-DataResetCase
 } catch {
     if (Test-Path -LiteralPath $candidateStatusPath -PathType Leaf) {
         Set-CandidatePhaseStatus -PhaseName 'overall' -Status 'failed' -ErrorDetail $_.Exception.Message

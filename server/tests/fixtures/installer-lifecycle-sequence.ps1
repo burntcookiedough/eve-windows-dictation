@@ -11,7 +11,7 @@ $allowed = @('Write-Step','Invoke-Installer','Assert-Installed','Launch-And-Veri
     'Assert-SyntheticSentinels','Invoke-InstalledCpuInference','Uninstall-Current','Stop-TestProcesses',
     'Join-Path','New-Item','Out-Null','Test-Path','Split-Path','Get-Content',
     'Assert-CandidateBinding','Set-CandidatePhaseStatus','Assert-NoNvidiaDriver',
-    'Move-And-CleanBuildOutput','Download-VerifiedBaseline','Get-UpgradeBaselines')
+    'Move-And-CleanBuildOutput','Download-VerifiedBaseline','Get-UpgradeBaselines','Invoke-DataResetCase')
 foreach ($command in $sequence[0].FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) {
     if ($command.GetCommandName() -notin $allowed) { throw "Unexpected command in extracted lifecycle sequence: $($command.GetCommandName())" }
 }
@@ -40,6 +40,7 @@ $script:cleanInference = $false
 $script:cleanRemoval = $false
 $script:stopped = $false
 $script:passPrinted = $false
+$script:dataResetCase = $false
 $script:downloadedBaselines = @()
 $script:baselinePayloadChecks = 0
 $script:candidatePayloadChecks = 0
@@ -108,6 +109,7 @@ function Launch-And-Verify {
     }
     New-Item -ItemType Directory -Path (Join-Path $script:ProfileRoot 'Eve') -Force | Out-Null
 }
+function Invoke-DataResetCase { if (-not $script:cleanRemoval) { throw 'Data reset case ran before the clean removal.' }; $script:dataResetCase = $true }
 function Invoke-InstalledCpuInference { if ($script:clean) { $script:cleanInference = $true } }
 function Uninstall-Current {
     param($Version)
@@ -157,6 +159,7 @@ if ($Mode -eq 'success') {
         throw "Expected all three pinned baselines to download, got: $($script:downloadedBaselines -join ',')"
     }
     if (-not ($script:cleanLaunch -and $script:cleanInference -and $script:cleanRemoval)) { throw 'Candidate clean install, launch, inference and removal were not all exercised.' }
+    if (-not $script:dataResetCase) { throw 'The Delete all Eve data case did not run.' }
     if ($script:ProfileRoot -ne (Join-Path $Root 'clean-profile')) { throw 'Candidate did not receive a fresh profile.' }
     if ($phaseData.overallStatus -ne 'passed' -or $phaseData.phases.overall.status -ne 'passed') { throw 'Candidate overall status was not passed.' }
     if ($phaseData.phases.baseline_download.status -ne 'passed') { throw 'Baseline download phase was not recorded as passed.' }
