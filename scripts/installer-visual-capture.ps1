@@ -226,8 +226,10 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
                     $page = [EveVisual.Win32]::GetParent($dialog)
                     # INetC is embedded under the page with the native setup bar.
                     if ([EveVisual.Win32]::GetDlgItem($page, 1004) -eq [IntPtr]::Zero) { continue }
+                    # Read the age first, so a hidden result is never older than the age it is judged by.
+                    $barAgeMs = [EveVisual.WindowEvents]::SinceCreated($bar)
                     if (-not [EveVisual.Win32]::IsWindowVisible($bar)) {
-                        if (-not $capturedFirstDownload -and [EveVisual.WindowEvents]::SinceCreated($bar) -gt 500) {
+                        if (-not $capturedFirstDownload -and $barAgeMs -gt 500) {
                             throw 'The download bar was still hidden 500 ms after INetC created it.'
                         }
                         continue
