@@ -227,8 +227,14 @@ class ModelRuntime:
                 raise RuntimeError("A speech model is loading")
         async with self._prepare_lock:
             with self._state_lock:
-                generations = [self._active, *self._draining.values()]
-                in_use = frozenset(g.config.model for g in generations if g is not None)
+                generations = [g for g in (self._active, *self._draining.values()) if g is not None]
+                # The configured ID and the folder actually loaded, which can differ.
+                in_use = frozenset(
+                    item
+                    for g in generations
+                    for item in (g.config.model, g.model.info.model_path)
+                    if item
+                )
             worker = asyncio.ensure_future(asyncio.to_thread(work, in_use))
             try:
                 return await asyncio.shield(worker)

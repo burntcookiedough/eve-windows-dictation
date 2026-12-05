@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -205,3 +206,21 @@ async def test_endpoint_refuses_while_loading_and_keeps_the_model_in_use(cache: 
         assert small.exists() and not tiny.exists()
     finally:
         await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_the_folder_a_loaded_model_was_read_from_is_kept(cache: Path) -> None:
+    small = _download(cache, SMALL)
+    adapter = _Adapter()
+    runtime = ModelRuntime(adapter=adapter, initial=_config("systran/faster-whisper-small"))
+    await runtime.start()
+    loaded = adapter.prepared[0]
+    loaded._info = replace(loaded._info, model_path=str(small / "snapshots" / "abc123"))
+    try:
+        result = await runtime.run_while_idle(remove_owned_models)
+    finally:
+        await runtime.shutdown()
+
+    assert result.removed == []
+    assert result.kept_in_use == ["small"]
+    assert small.exists()
