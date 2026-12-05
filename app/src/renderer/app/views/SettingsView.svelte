@@ -1614,6 +1614,44 @@
     text-decoration-color: var(--fg2, #9b9b9b);
   }
 
+  /* The dot marks the selected choice by shape, not only by brightness or the underline. */
+  .settings-segment::before {
+    content: '';
+    display: inline-block;
+    box-sizing: border-box;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    vertical-align: 1px;
+    opacity: 0.6;
+    transition: background-color 180ms ease, opacity 180ms ease;
+  }
+
+  .settings-segment[aria-pressed="true"]::before {
+    background: currentColor;
+    opacity: 1;
+  }
+
+  @media (forced-colors: active) {
+    .settings-segment::before {
+      forced-color-adjust: none;
+      border-color: ButtonText;
+      opacity: 1;
+    }
+
+    .settings-segment[aria-pressed="true"]::before {
+      border-color: Highlight;
+      background: Highlight;
+    }
+
+    .settings-segment::after {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
   .settings-chevron {
     display: inline-block;
     margin-left: 3px;
@@ -1898,7 +1936,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .settings-link,
-    .settings-segment {
+    .settings-segment,
+    .settings-segment::before {
       transition-duration: 1ms;
     }
   }
