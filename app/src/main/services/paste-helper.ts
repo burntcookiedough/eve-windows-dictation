@@ -48,6 +48,11 @@ const STALE_REPLY_LIMIT_MS = 5000;
 // Leave time for the capture RPC inside the native tracker's 2-second keydown window.
 const SNAPSHOT_WARM_WAIT_MS = 1500;
 const PASTE_TIMEOUT_MS = 5000;
+// A fresh hosted CI runner takes 1.7 to 11 s for the first helper start, against
+// about 0.2 s locally (#323). The .NET Framework runtime and its native images
+// are cold on the runner's OS disk, and Electron's own cold start reads at the
+// same time. Defender is off there. After another .NET program warmed the
+// framework, Eve's first start took 0.2 s. No hosted first paste was skipped.
 // How long Ready waits for both helpers before reporting auto-paste degraded.
 // Covers one failed start, its retry delay and a second start under load.
 const PASTE_READY_WAIT_MS = 15_000;
