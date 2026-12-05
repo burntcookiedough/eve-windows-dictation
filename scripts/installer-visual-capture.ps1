@@ -25,6 +25,85 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 [void][EveVisual.Win32]::SetProcessDPIAware()
 
+# Records window create, show and hide events with the installer's own timestamps,
+# so download timing does not depend on how often the capture polls.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace EveVisual {
+public static class WindowEvents {
+    const uint Create = 0x8000, Show = 0x8002, Hide = 0x8003;
+    struct Entry { public uint Kind; public IntPtr Hwnd; public uint Time; }
+    delegate void Proc(IntPtr hook, uint kind, IntPtr hwnd, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, Proc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
+    static readonly List<Entry> log = new List<Entry>();
+    static readonly Proc proc = OnEvent; // Keeps the callback alive for native code.
+
+    // Starts one out-of-context hook for the process and pumps its events on a background thread.
+    public static void Start(int pid) {
+        var started = new ManualResetEventSlim();
+        var hooked = false;
+        var thread = new Thread(() => {
+            hooked = SetWinEventHook(Create, Hide, IntPtr.Zero, proc, (uint)pid, 0, 0) != IntPtr.Zero;
+            started.Set();
+            MSG msg;
+            if (hooked) while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+        started.Wait();
+        if (!hooked) throw new InvalidOperationException("SetWinEventHook failed.");
+    }
+
+    static void OnEvent(IntPtr hook, uint kind, IntPtr hwnd, int obj, int child, uint thread, uint time) {
+        if (obj != 0 || child != 0 || kind == 0x8001) return; // whole windows only; skip destroy
+        lock (log) { log.Add(new Entry { Kind = kind, Hwnd = hwnd, Time = time }); Monitor.PulseAll(log); }
+    }
+
+    static int LastCreate(IntPtr window) {
+        return log.FindLastIndex(e => e.Kind == Create && e.Hwnd == window);
+    }
+
+    // Milliseconds since the window was created, or -1 before its create event arrives.
+    public static long SinceCreated(IntPtr window) {
+        lock (log) {
+            var i = LastCreate(window);
+            return i < 0 ? -1 : unchecked((uint)Environment.TickCount - log[i].Time);
+        }
+    }
+
+    // Milliseconds from chain[0]'s creation to the first event after which no window in chain
+    // (chain[0] and its ancestors) is hidden. Windows report no show event when they are created
+    // visible under a hidden parent, so only a hide event marks a window hidden until it is
+    // shown again. Waits up to timeoutMs for the events.
+    public static long ShowDelay(IntPtr[] chain, int timeoutMs) {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        lock (log) {
+            while (true) {
+                var created = LastCreate(chain[0]);
+                var hidden = new HashSet<IntPtr>();
+                for (var i = 0; created >= 0 && i < log.Count; i++) {
+                    var e = log[i];
+                    if (Array.IndexOf(chain, e.Hwnd) < 0) continue;
+                    if (e.Kind == Show) hidden.Remove(e.Hwnd);
+                    if (e.Kind == Hide) hidden.Add(e.Hwnd);
+                    if (i >= created && hidden.Count == 0) return unchecked(e.Time - log[created].Time);
+                }
+                var wait = deadline - DateTime.UtcNow;
+                if (wait <= TimeSpan.Zero) return -1;
+                Monitor.Wait(log, wait);
+            }
+        }
+    }
+}
+}
+'@
+
 function Get-ProgressBars([IntPtr]$Parent) {
     $child = [IntPtr]::Zero
     while (($child = [EveVisual.Win32]::FindWindowEx($Parent, $child, 'msctls_progress32', [NullString]::Value)) -ne [IntPtr]::Zero) {
@@ -127,11 +206,12 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
     $prefix = if ($CancelDownload) { 'cancel-probe' } else { 'installer' }
     $installer = Start-Process (Join-Path $stage "Eve.Web.Setup.$version.exe") -ArgumentList "/D=$installDir" -PassThru
     $null = $installer.Handle # keeps ExitCode readable after exit
+    # The installer spends seconds on setup before INetC creates its window.
+    if ($CancelDownload) { [EveVisual.WindowEvents]::Start($installer.Id) }
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $next = 0
     $shots = 0
     $downloadPosition = 0
-    $downloadStartedMs = $null
     $capturedFirstDownload = $false
     try {
         while (-not $installer.HasExited) {
@@ -146,12 +226,18 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
                     $page = [EveVisual.Win32]::GetParent($dialog)
                     # INetC is embedded under the page with the native setup bar.
                     if ([EveVisual.Win32]::GetDlgItem($page, 1004) -eq [IntPtr]::Zero) { continue }
-                    if ($null -eq $downloadStartedMs) { $downloadStartedMs = $clock.ElapsedMilliseconds }
-                    if (-not [EveVisual.Win32]::IsWindowVisible($bar)) { continue }
+                    if (-not [EveVisual.Win32]::IsWindowVisible($bar)) {
+                        if (-not $capturedFirstDownload -and [EveVisual.WindowEvents]::SinceCreated($bar) -gt 500) {
+                            throw 'The download bar was still hidden 500 ms after INetC created it.'
+                        }
+                        continue
+                    }
                     if (-not $capturedFirstDownload) {
-                        $delayMs = $clock.ElapsedMilliseconds - $downloadStartedMs
                         $visibleCount = @($bars | Where-Object { [EveVisual.Win32]::IsWindowVisible($_) }).Count
                         Save-DownloadFrame $handle $bar $dialog $visibleCount (Join-Path $evidence 'installer-download-early.png')
+                        # Measure from INetC creating the bar to the installer showing it.
+                        $delayMs = [EveVisual.WindowEvents]::ShowDelay(@($bar, $dialog, $page), 5000)
+                        if ($delayMs -lt 0) { throw 'No window events recorded when the download bar was created and shown.' }
                         if ($delayMs -gt 500) { throw "The first styled download bar took $delayMs ms; expected at most 500 ms." }
                         $capturedFirstDownload = $true
                         Write-Host "The first visible download bar used Eve styling after $delayMs ms."
@@ -175,10 +261,6 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
                     }
                     $downloadPosition = $position
                 }
-                if (-not $capturedFirstDownload -and $null -ne $downloadStartedMs -and
-                    $clock.ElapsedMilliseconds - $downloadStartedMs -gt 500) {
-                    throw 'The download bar was still hidden 500 ms after INetC created it.'
-                }
             }
             if (-not $CancelDownload -and $elapsed -ge $next -and [EveVisual.Win32]::IsWindowVisible($handle)) {
                 try {
@@ -187,7 +269,7 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
                 } catch { Write-Host "Screenshot skipped: $($_.Exception.Message)" }
                 $next = $elapsed + $EverySeconds
             }
-            # This samples the former 1.5 s flash many times. The hidden parent
+            # Sample the first visible frame soon after the show. The hidden parent
             # protects the first paint between samples until styling is complete.
             $pollMs = if ($CancelDownload -and -not $capturedFirstDownload) { 10 } else { 250 }
             [void]$installer.WaitForExit($pollMs)
