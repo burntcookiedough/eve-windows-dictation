@@ -378,7 +378,7 @@ export async function startViteFixture(
     };
     const vite = spawnManagedProcess('node', [viteBin, '--config', viteConfig, '--host', '127.0.0.1'], {
       cwd,
-      env: { ...process.env, MURMUR_DEV_PORT: String(port) },
+      env: { ...process.env, MURMUR_DEV_PORT: String(port), NO_COLOR: '1' },
       onStdoutChunk: appendOutput,
       onStderrChunk: (chunk) => {
         stderr += chunk;
