@@ -196,44 +196,6 @@ jobs:
           if ($env:SMOKE_ONLY -eq 'true') { $arguments += '--smoke' }
           python @arguments
 
-      - name: TEMP 323 paste helper startup diagnostics
-        shell: pwsh
-        env:
-          INSTALL: ${{ steps.candidate.outputs.install }}
-        run: |
-          $exe = Join-Path $env:INSTALL 'resources/paste-helper.exe'
-          "cpus=$([Environment]::ProcessorCount) exeDrive=$($exe.Substring(0,2))"
-          try { Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled, OnAccessProtectionEnabled, IoavProtectionEnabled | Format-List | Out-String } catch { "MpComputerStatus unavailable: $($_.Exception.Message)" }
-          try { $p = Get-MpPreference; "DisableRealtimeMonitoring=$($p.DisableRealtimeMonitoring) ExclusionPath=$($p.ExclusionPath -join ';')" } catch { "MpPreference unavailable" }
-          function Measure-Pair([string]$label) {
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            $procs = foreach ($channel in 'paste', 'snapshot') {
-              $info = [Diagnostics.ProcessStartInfo]::new($exe, $channel)
-              $info.UseShellExecute = $false; $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.CreateNoWindow = $true
-              $started = $clock.Elapsed.TotalMilliseconds
-              $proc = [Diagnostics.Process]::Start($info)
-              $proc.StandardInput.WriteLine('{"id":1,"type":"ready"}'); $proc.StandardInput.Flush()
-              [pscustomobject]@{ Channel = $channel; Proc = $proc; Started = $started; Spawned = $clock.Elapsed.TotalMilliseconds; Read = $proc.StandardOutput.ReadLineAsync() }
-            }
-            foreach ($item in $procs) {
-              $line = $item.Read.GetAwaiter().GetResult()
-              $ready = $clock.Elapsed.TotalMilliseconds
-              "$label channel=$($item.Channel) spawnMs=$([int]($item.Spawned - $item.Started)) spawnToReadyMs=$([int]($ready - $item.Started)) reply=$line"
-              $item.Proc.StandardInput.Close(); [void]$item.Proc.WaitForExit(5000)
-            }
-          }
-          $clock = [Diagnostics.Stopwatch]::StartNew()
-          & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command 'Add-Type -AssemblyName System.Web.Extensions; $null = (New-Object System.Web.Script.Serialization.JavaScriptSerializer).DeserializeObject(''{"id":1}'')'
-          "framework-first windowsPowerShellMs=$([int]$clock.Elapsed.TotalMilliseconds)"
-          Measure-Pair 'bare-after-framework'
-          1..2 | ForEach-Object { Measure-Pair "bare-warm$_" }
-          $info = [Diagnostics.ProcessStartInfo]::new($exe, 'paste')
-          $info.UseShellExecute = $false; $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.CreateNoWindow = $true
-          $proc = [Diagnostics.Process]::Start($info)
-          $proc.StandardInput.WriteLine('{"id":1,"type":"ready"}'); $proc.StandardInput.Flush(); [void]$proc.StandardOutput.ReadLine()
-          $proc.Refresh(); $proc.Modules | Where-Object { $_.FileName -notlike "$env:WINDIR\System32\*" } | ForEach-Object { "module $([int]($_.ModuleMemorySize/1KB))KB $($_.FileName.Replace($env:WINDIR, 'WINDIR'))" }
-          $proc.StandardInput.Close(); [void]$proc.WaitForExit(5000)
-
       - name: Run isolated acceptance
         shell: pwsh
         env:
