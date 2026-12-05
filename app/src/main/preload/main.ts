@@ -24,6 +24,7 @@ import type {
   ConnectionStatePayload,
   TranscriptionPayload,
   ServerSettingsResponse,
+  RemoveDownloadedModelsResult,
   GpuPackState,
 } from '../../shared/types.js';
 import type { ReleaseUpdateNotice } from '../../shared/release-update.js';
@@ -263,6 +264,10 @@ const murmurMainAPI = {
 
   updateServerSettings: (patch: Record<string, unknown>): Promise<ServerSettingsResponse> => {
     return ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SERVER_SETTINGS, patch);
+  },
+
+  removeDownloadedModels: (): Promise<RemoveDownloadedModelsResult> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS, { confirmed: true });
   },
 
   // Notify-only release update check
