@@ -1,17 +1,16 @@
 """Record and remove the speech models Eve downloaded into the shared cache.
 
 Every model lives in the shared Hugging Face hub cache, which other tools may
-also use. Eve writes nothing inside that cache. Instead, when Eve starts a
-download into a repository folder that doesn't exist yet, it records the
-repository and the folder's creation time in its own profile. Removal deletes
+also use. Eve writes no marker inside that cache. Instead, before a download, Eve
+creates the repository folder itself when it doesn't exist yet, and records
+the repository and the folder's creation time in its own profile. Removal deletes
 only folders that still match such a record, so a model that was already
 cached, or a folder another tool recreated later, is always kept.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import json
 import logging
@@ -77,30 +76,38 @@ def _folder_identity(repo_dir: Path) -> int | None:
     return info.st_ctime_ns
 
 
-@contextmanager
-def record_new_download(repo_id: str) -> Iterator[None]:
-    """Record ``repo_id`` as Eve-owned if Eve creates its cache folder."""
+def claim_new_download(repo_id: str) -> None:
+    """Create ``repo_id``'s cache folder and record it, if the folder doesn't exist yet.
+
+    ``mkdir`` fails if any other tool created the folder first, so a record
+    proves that Eve created it. Call this before downloading into the folder.
+    """
     record = _record_path()
     repo_dir = _repo_cache_dir(repo_id)
-    created_by_eve = (
-        record is not None
-        and repo_dir is not None
-        and repo_id in _CATALOG_MODELS
-        and not os.path.lexists(repo_dir)
-    )
+    if record is None or repo_dir is None or repo_id not in _CATALOG_MODELS:
+        return
     try:
-        yield
-    finally:
-        if created_by_eve:
-            assert record is not None and repo_dir is not None
-            identity = _folder_identity(repo_dir)
-            if identity is not None:
-                try:
-                    repos = _read_record(record)
-                    repos[repo_id] = identity
-                    _write_record(record, repos)
-                except OSError:
-                    logger.warning("Could not record a downloaded speech model.")
+        repo_dir.parent.mkdir(parents=True, exist_ok=True)
+        repo_dir.mkdir()
+    except OSError:
+        return  # Already cached or created by another tool: never Eve's.
+    identity = _folder_identity(repo_dir)
+    if identity is None:
+        return
+    try:
+        repos = _read_record(record)
+        repos[repo_id] = identity
+        _write_record(record, repos)
+    except OSError:
+        logger.warning("Could not record a downloaded speech model.")
+
+
+def _uses_folder(model: str, repo_dir: Path) -> bool:
+    """Whether ``model`` is a local path inside ``repo_dir``."""
+    try:
+        return Path(model).resolve().is_relative_to(repo_dir.resolve())
+    except (OSError, ValueError):
+        return False
 
 
 def _folder_size(repo_dir: Path) -> int:
@@ -134,7 +141,7 @@ def remove_owned_models(models_in_use: Iterable[str]) -> RemovalResult:
             # Another tool recreated this folder: it is no longer Eve's.
             del repos[repo_id]
             continue
-        if model in in_use or repo_id in in_use:
+        if model in in_use or repo_id in in_use or any(_uses_folder(item, repo_dir) for item in in_use):
             result.kept_in_use.append(model)
             continue
         size = _folder_size(repo_dir)

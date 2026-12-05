@@ -26,7 +26,7 @@ from transcription.model_download import (
     track_huggingface_download_progress,
     update_model_download_state,
 )
-from transcription.owned_models import record_new_download
+from transcription.owned_models import claim_new_download
 from transcription.types import TranscribeOptions, TranscribeResult, TranscribeSegment, TranscribeWord, resolve_option
 from transcription.errors import (
     CudaLoadError,
@@ -299,7 +299,8 @@ class WhisperEngine:
         load_start = time.perf_counter()
         try:
             if repo_id and preflight_cached is False:
-                with track_huggingface_download_progress(), record_new_download(repo_id):
+                claim_new_download(repo_id)
+                with track_huggingface_download_progress():
                     model_source = _download_repo(repo_id)
                     downloaded = True
                 mark_model_loading()

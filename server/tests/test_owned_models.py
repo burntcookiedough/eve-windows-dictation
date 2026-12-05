@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +17,7 @@ from config import Settings
 from transcription import model_download
 from transcription.engines import whisper
 from transcription.model_runtime import ModelRuntime
-from transcription.owned_models import RECORD_FILE_NAME, record_new_download, remove_owned_models
+from transcription.owned_models import RECORD_FILE_NAME, claim_new_download, remove_owned_models
 from tests.test_model_runtime import _Adapter, _config
 
 SMALL = "Systran/faster-whisper-small"
@@ -50,8 +51,8 @@ def _write_model(hub: Path, repo_id: str, size: int = 64) -> Path:
 
 
 def _download(hub: Path, repo_id: str, size: int = 64) -> Path:
-    with record_new_download(repo_id):
-        return _write_model(hub, repo_id, size)
+    claim_new_download(repo_id)
+    return _write_model(hub, repo_id, size)
 
 
 def _record(hub: Path) -> dict[str, int]:
@@ -108,18 +109,63 @@ def test_nothing_is_recorded_or_removed_without_an_eve_profile(cache: Path, monk
     assert small.exists()
 
 
-def test_whisper_download_records_the_folder_it_creates(cache: Path, monkeypatch) -> None:
+def test_an_eve_owned_folder_a_loaded_local_path_uses_is_kept(cache: Path) -> None:
+    small = _download(cache, SMALL)
+
+    result = remove_owned_models({str(small / "snapshots" / "abc123")})
+
+    assert result.removed == []
+    assert result.kept_in_use == ["small"]
+    assert small.exists()
+
+
+def test_whisper_claims_the_folder_before_downloading(cache: Path, monkeypatch) -> None:
+    folder_existed_at_download: list[bool] = []
+
+    def download(repo_id: str, **_kwargs) -> str:
+        # If Eve has not claimed the folder yet, another tool creates it first.
+        folder_existed_at_download.append(_repo_dir(cache, repo_id).exists())
+        _repo_dir(cache, repo_id).mkdir(parents=True, exist_ok=True)
+        return str(_write_model(cache, repo_id) / "snapshots" / "abc123")
+
     monkeypatch.setattr(model_download.shutil, "disk_usage", lambda _path: SimpleNamespace(free=10 * 1024**3))
-    monkeypatch.setattr(
-        whisper,
-        "snapshot_download",
-        lambda repo_id, **_kwargs: str(_write_model(cache, repo_id) / "snapshots" / "abc123"),
-    )
+    monkeypatch.setattr(whisper, "snapshot_download", download)
     monkeypatch.setattr(whisper, "WhisperModel", lambda *_args, **_kwargs: object())
 
     whisper.WhisperEngine(Settings(whisper_model="small", whisper_device="cpu", whisper_compute_type="int8"))
 
+    assert folder_existed_at_download == [True]
     assert set(_record(cache)) == {SMALL}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_removal_keeps_model_changes_waiting_until_it_finishes() -> None:
+    adapter = _Adapter()
+    runtime = ModelRuntime(adapter=adapter, initial=_config("small"))
+    await runtime.start()
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_removal(_in_use) -> None:
+        entered.set()
+        assert release.wait(5)
+
+    removal = asyncio.create_task(runtime.run_while_idle(slow_removal))
+    assert await asyncio.to_thread(entered.wait, 2)
+    removal.cancel()
+    await asyncio.sleep(0.05)
+    change = asyncio.create_task(
+        runtime.prepare_and_activate(_config("tiny"), persist=lambda: None, publish=lambda: None)
+    )
+    try:
+        await asyncio.sleep(0.1)
+        assert [p.model for p in adapter.prepared] == ["small"]
+    finally:
+        release.set()
+        await change
+        with pytest.raises(asyncio.CancelledError):
+            await removal
+        await runtime.shutdown()
+    assert [p.model for p in adapter.prepared] == ["small", "tiny"]
 
 
 def _endpoint():

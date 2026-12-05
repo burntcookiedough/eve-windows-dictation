@@ -229,7 +229,18 @@ class ModelRuntime:
             with self._state_lock:
                 generations = [self._active, *self._draining.values()]
                 in_use = frozenset(g.config.model for g in generations if g is not None)
-            return await asyncio.to_thread(work, in_use)
+            worker = asyncio.ensure_future(asyncio.to_thread(work, in_use))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # The thread can't be stopped. Keep the lock until it finishes
+                # so no preparation overlaps the work, then propagate.
+                while not worker.done():
+                    try:
+                        await asyncio.wait({worker})
+                    except asyncio.CancelledError:
+                        pass
+                raise
 
     async def prepare_and_activate(
         self,

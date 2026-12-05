@@ -591,7 +591,7 @@ On timeout, Eve stops the tracked GPU process directly. Before PID publication t
 
 ## HTTP `POST /models/remove-downloaded`
 
-Removes the speech models Eve downloaded into the shared Hugging Face cache. When Eve starts a download of a built-in catalog repository whose `models--<org>--<name>` folder does not exist yet, it records the repository and the folder's creation time in `downloaded-models.json` next to `MURMUR_SETTINGS_FILE`. Only folders that still match that record are removed. Models that were already cached, other tools' repositories, custom repositories, and recreated folders are kept. A server started without `MURMUR_SETTINGS_FILE` records and removes nothing.
+Removes the speech models Eve downloaded into the shared Hugging Face cache. Before downloading a built-in catalog repository whose `models--<org>--<name>` folder does not exist yet, Eve creates that folder itself (an exclusive create, so a folder another tool made first is never claimed) and records the repository and the folder's creation time in `downloaded-models.json` next to `MURMUR_SETTINGS_FILE`. Only folders that still match that record are removed. Models that were already cached, other tools' repositories, custom repositories, and recreated folders are kept, as is any Eve-owned folder that a loaded model uses, whether named by catalog ID or by a local path inside it. A server started without `MURMUR_SETTINGS_FILE` records and removes nothing.
 
 The request has no body. The server returns `409` with a plain `detail` while a model is starting, preparing, or stopping. The response lists catalog model IDs:
 
