@@ -1,9 +1,11 @@
-import type { ServerSettingsResponse, ModelCatalogItem } from '../../shared/types.js';
+import type { ServerSettingsResponse, ModelCatalogItem, RemoveDownloadedModelsResult } from '../../shared/types.js';
 import { createLogger } from '../lib/logger.js';
 
 const log = createLogger('ServerSettings');
 // Engine status can include a server-side GPU probe with a two-second ceiling.
 const SERVER_SETTINGS_REQUEST_TIMEOUT_MS = 3000;
+// Deleting several gigabytes can take longer on a slow or scanned disk.
+const REMOVE_MODELS_REQUEST_TIMEOUT_MS = 60_000;
 
 /**
  * Derive the server base URL from a WebSocket endpoint.
@@ -17,13 +19,18 @@ function getBaseUrl(serverUrl: string): string {
   return url.origin;
 }
 
-async function fetchJson<T>(path: string, options: RequestInit | undefined, serverUrl: string): Promise<T> {
+async function fetchJson<T>(
+  path: string,
+  options: RequestInit | undefined,
+  serverUrl: string,
+  timeoutMs = SERVER_SETTINGS_REQUEST_TIMEOUT_MS,
+): Promise<T> {
   const base = getBaseUrl(serverUrl);
   const url = `${base}${path}`;
   log.debug('Fetching', { url, method: options?.method ?? 'GET' });
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), SERVER_SETTINGS_REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, {
       ...options,
@@ -36,7 +43,7 @@ async function fetchJson<T>(path: string, options: RequestInit | undefined, serv
 
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      throw new Error(`Server returned ${response.status}: ${body}`);
+      throw Object.assign(new Error(`Server returned ${response.status}: ${body}`), { status: response.status });
     }
 
     return (await response.json()) as T;
@@ -67,6 +74,43 @@ export async function updateServerSettings(
     ...response,
     model_catalog: normalizeModelCatalog(response.model_catalog),
   };
+}
+
+function isModelIdList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+/**
+ * Remove the speech models Eve downloaded, after the renderer's confirmation.
+ *
+ * The renderer must send exactly `{ confirmed: true }`. Anything else is
+ * rejected before the server is contacted.
+ */
+export async function removeDownloadedModels(
+  request: unknown,
+  serverUrl: string,
+): Promise<RemoveDownloadedModelsResult> {
+  if (
+    !request || typeof request !== 'object' || Array.isArray(request)
+    || Object.keys(request).length !== 1 || (request as { confirmed?: unknown }).confirmed !== true
+  ) {
+    throw new TypeError('Invalid model removal request');
+  }
+  let response: Record<string, unknown> | null;
+  try {
+    response = await fetchJson('/models/remove-downloaded', { method: 'POST' }, serverUrl, REMOVE_MODELS_REQUEST_TIMEOUT_MS);
+  } catch (error) {
+    if ((error as { status?: unknown }).status === 409) return { status: 'busy' };
+    throw error;
+  }
+  const { removed, kept_in_use: keptInUse, failed, freed_bytes: freedBytes } = response ?? {};
+  if (
+    !isModelIdList(removed) || !isModelIdList(keptInUse) || !isModelIdList(failed)
+    || typeof freedBytes !== 'number' || !Number.isFinite(freedBytes) || freedBytes < 0
+  ) {
+    throw new Error('Invalid model removal response');
+  }
+  return { status: 'done', removed, keptInUse, failed, freedBytes };
 }
 
 /**

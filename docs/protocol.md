@@ -589,6 +589,19 @@ While the matching server reports `model_download.phase: "downloading"`, an incr
 
 On timeout, Eve stops the tracked GPU process directly. Before PID publication this requires the directly launched bundled Python process. After termination is confirmed, Eve releases the GPU pack lease and restarts once CPU-only for the current app session with `MURMUR_WHISPER_DEVICE=cpu` and `MURMUR_WHISPER_MODEL=small`. Typed CUDA load errors use the same fallback. Reported non-CUDA failures such as `"preparation_failed"` or `"offline_cache_miss"` stay errors. Eve preserves saved preferences, shows the `"GPU unavailable — running on CPU"` notice in `diagnostics.warnings` when CPU dictation is ready, and tries GPU again at the next app launch.
 
+## HTTP `POST /models/remove-downloaded`
+
+Removes the speech models Eve downloaded into the shared Hugging Face cache. When Eve starts a download of a built-in catalog repository whose `models--<org>--<name>` folder does not exist yet, it records the repository and the folder's creation time in `downloaded-models.json` next to `MURMUR_SETTINGS_FILE`. Only folders that still match that record are removed. Models that were already cached, other tools' repositories, custom repositories, and recreated folders are kept. A server started without `MURMUR_SETTINGS_FILE` records and removes nothing.
+
+The request has no body. The server returns `409` with a plain `detail` while a model is starting, preparing, or stopping. The response lists catalog model IDs:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `removed` | string[] | Models whose folders were deleted |
+| `kept_in_use` | string[] | Eve-owned models kept because a loaded generation still uses them |
+| `failed` | string[] | Models whose folders could not be fully deleted, for example because files were locked; a later call retries them |
+| `freed_bytes` | number | Bytes freed by the removed folders |
+
 ## Optional test timing diagnostics
 
 With explicit `MURMUR_PERF_TRACE=1` opt-in, clients may supply start `trace_id`
