@@ -151,6 +151,23 @@ describe('shared Electron launcher guard', () => {
     ).rejects.toThrow(ElectronLaunchRefusedError);
   });
 
+  test('runRenderedElectronFixture reports the runner failure together with Vite output', async () => {
+    const dir = makeTempDir('eve-launcher-vite-output-');
+    const failingRunner = join(dir, 'fail.js');
+    writeFileSync(failingRunner, `process.stderr.write('fixture is not mounted'); process.exit(1);`);
+
+    await expect(
+      runRenderedElectronFixture({
+        fixturePath: '/tests/fixtures/ui/home-fixture.html',
+        runnerPath: failingRunner,
+        executablePath: process.execPath,
+        guardEnv: { CI: 'true' },
+        label: 'Failing probe',
+        viteReadyTimeoutMs: 15_000,
+      }),
+    ).rejects.toThrow(/Failing probe exited 1: fixture is not mounted\nVite output:\n[\s\S]*VITE v/);
+  }, 30_000);
+
   test('startViteFixture serves moved UI fixtures without launching Electron', async () => {
     const { port, fixtureUrl, vite } = await startViteFixture('/tests/fixtures/ui/home-fixture.html', {
       readyTimeoutMs: 15_000,

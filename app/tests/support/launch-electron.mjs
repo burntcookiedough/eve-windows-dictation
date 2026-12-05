@@ -371,13 +371,18 @@ export async function startViteFixture(
     const port = await allocateLoopbackPort();
     const fixtureUrl = `http://127.0.0.1:${port}${normalizedPath}`;
     let stderr = '';
+    let outputTail = '';
     let spawnError = null;
+    const appendOutput = (chunk) => {
+      outputTail = (outputTail + chunk).slice(-8192);
+    };
     const vite = spawnManagedProcess('node', [viteBin, '--config', viteConfig, '--host', '127.0.0.1'], {
       cwd,
-      env: { ...process.env, MURMUR_DEV_PORT: String(port) },
-      captureStdout: false,
+      env: { ...process.env, MURMUR_DEV_PORT: String(port), NO_COLOR: '1' },
+      onStdoutChunk: appendOutput,
       onStderrChunk: (chunk) => {
         stderr += chunk;
+        appendOutput(chunk);
       },
     });
     vite.completed.catch((error) => {
@@ -401,7 +406,7 @@ export async function startViteFixture(
     }
 
     if (ready) {
-      return { port, fixtureUrl, vite };
+      return { port, fixtureUrl, vite, viteOutput: () => redactFixturePaths(outputTail, cwd) };
     }
 
     const exited = vite.exitCode !== null;
@@ -444,7 +449,7 @@ export async function runRenderedElectronFixture(options) {
 
   assertElectronLaunchAllowed(guardEnv);
 
-  const { fixtureUrl, vite } = await startViteFixture(fixturePath, {
+  const { fixtureUrl, vite, viteOutput } = await startViteFixture(fixturePath, {
     cwd,
     readyTimeoutMs: viteReadyTimeoutMs,
   });
@@ -500,6 +505,9 @@ export async function runRenderedElectronFixture(options) {
     }
 
     return userDataPrefix ? { ...parsed, userDataExists } : parsed;
+  } catch (error) {
+    error.message += `\nVite output:\n${viteOutput()}`;
+    throw error;
   } finally {
     await vite.stop();
   }
