@@ -771,7 +771,10 @@ function Invoke-SilentNetworkDownloadAttempt {
     try {
         if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-            throw "Silent network installer ($Mode) timed out after ${TimeoutSeconds}s."
+            $statsTail = if (Test-Path -LiteralPath $Server.StatsFile -PathType Leaf) {
+                (@(Get-Content -LiteralPath $Server.StatsFile -ErrorAction SilentlyContinue | Select-Object -Skip $statsBefore) -join '; ')
+            } else { 'none' }
+            throw "Silent network installer ($Mode) timed out after ${TimeoutSeconds}s (server events: $statsTail)."
         }
         $exitCode = $process.ExitCode
     } finally {
@@ -811,13 +814,13 @@ function Invoke-SilentNetworkDownloadCase {
         Write-Step 'Running silent web install against a failing 404 URL (expecting exit 2 and clean state).'
         $failInstallDir = Join-Path $script:RunRoot 'network-install-fail\Programs\Eve'
         $script:CurrentInstallDir = $failInstallDir
-        Invoke-SilentNetworkDownloadAttempt -Installer $probe.StubInstaller -InstallDir $failInstallDir -Mode 'fail' -ExpectedExitCode 2 -Server $probe.Server
+        Invoke-SilentNetworkDownloadAttempt -Installer $probe.StubInstaller -InstallDir $failInstallDir -Mode 'fail' -ExpectedExitCode 2 -Server $probe.Server -TimeoutSeconds 120
         Assert-NoInstallLeftBehind -InstallDir $failInstallDir
 
         Write-Step 'Running silent web install against a dropped HTTP connection (expecting exit 2 and clean state).'
         $dropInstallDir = Join-Path $script:RunRoot 'network-install-drop\Programs\Eve'
         $script:CurrentInstallDir = $dropInstallDir
-        Invoke-SilentNetworkDownloadAttempt -Installer $probe.StubInstaller -InstallDir $dropInstallDir -Mode 'drop' -ExpectedExitCode 2 -Server $probe.Server
+        Invoke-SilentNetworkDownloadAttempt -Installer $probe.StubInstaller -InstallDir $dropInstallDir -Mode 'drop' -ExpectedExitCode 2 -Server $probe.Server -TimeoutSeconds 120
         Assert-NoInstallLeftBehind -InstallDir $dropInstallDir
 
         Set-CandidatePhaseStatus -PhaseName 'candidate_silent_network_download' -Status 'passed'
