@@ -153,3 +153,23 @@ test('rolls back staged eve.log when an archive cannot be rotated', () => {
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });
+
+test('recovers an interrupted eve.log.rotating before appending new entries', () => {
+  const profile = fs.mkdtempSync(path.join(tmpdir(), 'eve-diagnostic-recover-'));
+  try {
+    const { logs, current, emit } = seedFullLogSet(profile);
+    const staging = path.join(logs, 'eve.log.rotating');
+    fs.renameSync(current, staging);
+
+    emit(4);
+
+    expect(fs.readdirSync(logs).sort()).toEqual(['eve.1.log', 'eve.2.log', 'eve.log']);
+    for (const [name, second] of [['eve.log', 4], ['eve.1.log', 3], ['eve.2.log', 2]] as const) {
+      const file = path.join(logs, name);
+      expect(fs.statSync(file).size).toBeLessThanOrEqual(CAP_BYTES);
+      expect(fs.readFileSync(file, 'utf8')).toContain(stamp(second).toISOString());
+    }
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});

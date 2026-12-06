@@ -21,12 +21,31 @@ function logFileSize(file: string): number | undefined {
   return stat.size;
 }
 
-function rotateDiagnosticLogs(directory: string, files: readonly string[]): void {
+function finishStagedRotation(files: readonly string[], staging: string): void {
+  const sizes = files.map(logFileSize);
+  const stagingSize = logFileSize(staging);
+  if (stagingSize === undefined) return;
+
+  if (stagingSize > MAX_FILE_BYTES) {
+    fs.unlinkSync(staging);
+    return;
+  }
+
+  if (sizes[1] !== undefined && sizes[1] <= MAX_FILE_BYTES) {
+    fs.renameSync(files[1]!, files[2]!);
+  } else if (sizes[2] !== undefined && sizes[2] > MAX_FILE_BYTES) {
+    fs.unlinkSync(files[2]!);
+  }
+  fs.renameSync(staging, files[1]!);
+}
+
+function rotateDiagnosticLogs(files: readonly string[], staging: string): void {
   const current = files[0]!;
-  const staging = path.join(directory, ROTATING_LOG_FILE);
   // Validate every file before touching anything so symlinks or hardlinks abort cleanly.
   const sizes = files.map(logFileSize);
-  logFileSize(staging);
+  if (logFileSize(staging) !== undefined) {
+    throw new Error('Staged diagnostic log rotation still pending');
+  }
 
   const currentSize = sizes[0];
   if (currentSize === undefined) return;
@@ -35,17 +54,7 @@ function rotateDiagnosticLogs(directory: string, files: readonly string[]): void
   // existing archives remain untouched and the caller drops this entry.
   fs.renameSync(current, staging);
   try {
-    if (currentSize > MAX_FILE_BYTES) {
-      fs.unlinkSync(staging);
-      return;
-    }
-
-    if (sizes[1] !== undefined && sizes[1] <= MAX_FILE_BYTES) {
-      fs.renameSync(files[1]!, files[2]!);
-    } else if (sizes[2] !== undefined && sizes[2] > MAX_FILE_BYTES) {
-      fs.unlinkSync(files[2]!);
-    }
-    fs.renameSync(staging, files[1]!);
+    finishStagedRotation(files, staging);
   } catch (error) {
     try {
       if (fs.lstatSync(staging, { throwIfNoEntry: false }) && !fs.lstatSync(current, { throwIfNoEntry: false })) {
@@ -66,8 +75,12 @@ export function createDiagnosticLogTransport(userDataPath: string, isEnabled: ()
     const directory = ensureDiagnosticLogDirectory(userDataPath);
     const files = LOG_FILES.map(name => path.join(directory, name));
     const current = files[0]!;
+    const staging = path.join(directory, ROTATING_LOG_FILE);
+    if (logFileSize(staging) !== undefined) {
+      finishStagedRotation(files, staging);
+    }
     if ((logFileSize(current) ?? 0) + Buffer.byteLength(line) > MAX_FILE_BYTES) {
-      rotateDiagnosticLogs(directory, files);
+      rotateDiagnosticLogs(files, staging);
     }
     fs.appendFileSync(current, line, { mode: 0o600 });
   };
