@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { recordingDelivery } from '../src/main/services/delivery-status.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
 import { applyDataReset, clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument, prepareDataReset } from '../src/main/data-reset.js';
+import { createDiagnosticLogTransport, ensureDiagnosticLogDirectory } from '../src/main/services/diagnostic-logs.js';
 
 function probe() {
   // Exercise the actual listener, with only Electron and the clock controlled.
@@ -187,7 +188,7 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
   const mainFrame = {};
   const sender = { id: 42, mainFrame };
   const mainWindow = { isDestroyed: () => false, webContents: sender };
-  type Invoke = (event: { sender: typeof sender; senderFrame: object }, confirmed: boolean) => Promise<boolean>;
+  type Invoke = (event: { sender: typeof sender; senderFrame: object }, extra: unknown) => Promise<boolean>;
   const handlers = new Map<string, Invoke>();
   const confirmations: { defaultId: number; cancelId: number; buttons: string[] }[] = [];
   const response = Promise.withResolvers<{ response: number }>();
@@ -200,22 +201,28 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
   const cleanupIntents: boolean[] = [];
   const quitSteps: string[] = [];
   const resetErrors: string[] = [];
+  const openedPaths: string[] = [];
   let willQuit!: (event: { preventDefault: () => void }) => Promise<void>;
   try {
     mkdirSync(profile);
     mkdirSync(gpuRoot);
     writeFileSync(gpuFile, 'synthetic');
     writeFileSync(path.join(profile, 'settings.json'), 'synthetic');
+    createDiagnosticLogTransport(profile, () => true)({
+      timestamp: new Date(), context: 'App', message: 'Eve starting', level: 'info',
+    });
     runInNewContext(script + '\nsetupMainWindowHandlers();', {
       IPC_CHANNELS,
       app: {
-        isPackaged: true, getPath: () => appData,
+        isPackaged: true, getPath: (name: string) => name === 'userData' ? profile : appData,
         on: (_: string, handler: typeof willQuit) => { willQuit = handler; },
         relaunch: ({ args }: { args: string[] }) => { relaunches.push(args); },
         exit: () => {},
       },
       ipcMain: { handle: (channel: string, fn: Invoke) => handlers.set(channel, fn) },
       mainWindow,
+      ensureDiagnosticLogDirectory,
+      shell: { openPath: async (target: string) => { openedPaths.push(target); return ''; } },
       dataResetDialogOpen: false, dataResetRequested: null, quitCleanupStarted: false,
       dialog: {
         showMessageBox: (parent: unknown, options: typeof confirmations[number]) => {
@@ -241,6 +248,15 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
     expect(() => invoke({ sender, senderFrame: {} }, true)).toThrow('Unauthorized IPC sender');
     expect(confirmations).toHaveLength(0);
     const event = { sender, senderFrame: mainFrame };
+    const openLogFolder = handlers.get(IPC_CHANNELS.OPEN_DIAGNOSTIC_LOG_FOLDER)!;
+    const logDir = path.join(profile, 'logs');
+    expect(readdirSync(logDir)).toEqual(['eve.log']);
+    await expect(openLogFolder({ sender, senderFrame: {} }, true)).rejects.toThrow('Unauthorized IPC sender');
+    await expect(openLogFolder({ sender: { ...sender, id: 43 }, senderFrame: mainFrame }, true)).rejects.toThrow('Unauthorized IPC sender');
+    expect(openedPaths).toEqual([]);
+    // Any extra renderer-supplied argument is ignored.
+    expect(await openLogFolder(event, gpuFile)).toBeTrue();
+    expect(openedPaths).toEqual([logDir]);
     const answer = invoke(event, choice === 0);
     expect(await invoke(event, true)).toBeFalse();
     expect(confirmations).toHaveLength(1);
@@ -248,6 +264,7 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
     expect(confirmations[0]?.cancelId).toBe(confirmations[0]?.defaultId);
     response.resolve({ response: choice });
     expect(await answer).toBe(accepted);
+    if (accepted) expect(await openLogFolder(event, true)).toBeFalse();
 
     // An ordinary quit after Cancel or refusal must still leave the profile untouched.
     expect(quitSteps).toEqual(accepted ? ['cancel copies', 'quit'] : []);
@@ -255,7 +272,7 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
     expect(relaunches).toHaveLength(accepted ? 1 : 0);
     expect(existsSync(gpuFile)).toBeTrue();
     if (!accepted) {
-      expect(readdirSync(profile).sort()).toEqual(['gpu-packs', 'settings.json']);
+      expect(readdirSync(profile).sort()).toEqual(['gpu-packs', 'logs', 'settings.json']);
       expect(await applyDataReset(appData, [], async () => [])).toBeNull();
     } else {
       expect(await applyDataReset(appData, relaunches[0]!, async sharedPaths => {
@@ -265,6 +282,7 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
       })).toEqual([]);
       expect(readdirSync(gpuRoot)).toEqual([]);
       expect(readdirSync(profile)).toEqual(['gpu-packs']);
+      expect(existsSync(logDir)).toBeFalse();
     }
     expect(cleanupIntents).toEqual([accepted]);
     if (outcome === 'relative-cache') expect(resetErrors[0]).toContain('absolute and accessible');

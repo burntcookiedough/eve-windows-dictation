@@ -56,4 +56,6 @@ Built-in Faster-Whisper models are downloaded over HTTPS from public Hugging Fac
 
 The in-app diagnostics copy feature is designed around an allowlisted summary and excludes logs, paths, History, and transcription text. Users should still review any report before sharing it.
 
+**Save diagnostic logs** is off by default. If you turn it on in Settings, Eve saves startup and speech service events, including model failures and process exit codes, in up to three 1 MiB files in `%APPDATA%\Eve\logs`. Eve saves only approved event names and fields. The files exclude transcripts and partial text, audio, clipboard contents, keystrokes, tokens, profiles, and personal file paths. Eve keeps the files on your device. **Open log folder** takes you to them. Turning logging off stops new entries and keeps existing files. **Delete all Eve data** removes them.
+
 Do not add telemetry or analytics without a separate privacy review, explicit documentation, and user-visible controls. Test fixtures, screenshots, crash reports, and pull requests must not contain private dictated text, audio, clipboard data, tokens, device labels, or unredacted paths.

@@ -25,14 +25,14 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 [void][EveVisual.Win32]::SetProcessDPIAware()
 
-function Get-VisibleProgressBars([IntPtr]$Parent) {
+function Get-ProgressBars([IntPtr]$Parent) {
     $child = [IntPtr]::Zero
     while (($child = [EveVisual.Win32]::FindWindowEx($Parent, $child, 'msctls_progress32', [NullString]::Value)) -ne [IntPtr]::Zero) {
-        if ([EveVisual.Win32]::IsWindowVisible($child)) { $child }
+        $child
     }
     $child = [IntPtr]::Zero
     while (($child = [EveVisual.Win32]::FindWindowEx($Parent, $child, '#32770', [NullString]::Value)) -ne [IntPtr]::Zero) {
-        Get-VisibleProgressBars $child
+        Get-ProgressBars $child
     }
 }
 
@@ -70,17 +70,26 @@ function Assert-DownloadBackground([IntPtr]$Handle, [IntPtr]$Dialog, [string]$Pa
     } finally { $bitmap.Dispose() }
 }
 
-function Assert-DownloadPresentation([IntPtr]$Bar, [IntPtr]$Dialog) {
+function Save-DownloadFrame([IntPtr]$Handle, [IntPtr]$Bar, [IntPtr]$Dialog, [int]$BarCount, [string]$Path) {
     $page = [EveVisual.Win32]::GetParent($Dialog)
     $setupBar = [EveVisual.Win32]::GetDlgItem($page, 1004)
     $downloadRect = [EveVisual.Win32+RECT]::new()
     $setupRect = [EveVisual.Win32+RECT]::new()
-    if (-not [EveVisual.Win32]::GetWindowRect($Bar, [ref]$downloadRect) -or
-        -not [EveVisual.Win32]::GetWindowRect($setupBar, [ref]$setupRect) -or
-        -not $downloadRect.Equals($setupRect)) {
-        throw 'The download bar did not match the native setup bar rectangle.'
+    # Read both rectangles before PrintWindow can wait for the installer thread.
+    $aligned = [EveVisual.Win32]::GetWindowRect($Bar, [ref]$downloadRect) -and
+        [EveVisual.Win32]::GetWindowRect($setupBar, [ref]$setupRect) -and $downloadRect.Equals($setupRect)
+    Save-Window $Handle $Path
+    if ($BarCount -ne 1) { throw "Download showed $BarCount progress bars; expected one." }
+    if (-not $aligned) {
+        throw "The download bar in '$Path' did not match the native setup bar rectangle."
     }
+    $fill = [EveVisual.Win32]::SendMessage($Bar, 0x040F, 0, 0).ToInt32() # PBM_GETBARCOLOR
+    $track = [EveVisual.Win32]::SendMessage($Bar, 0x040E, 0, 0).ToInt32() # PBM_GETBKCOLOR
+    if ($fill -ne 0x0025272B -or $track -ne 0x00CFDCE6) { throw 'Download bar did not use the Eve palette.' }
+    Assert-DownloadBackground $Handle $Dialog $Path
+}
 
+function Assert-DownloadStatus([IntPtr]$Dialog) {
     $status = [EveVisual.Win32]::GetDlgItem($Dialog, 1001)
     $text = [System.Text.StringBuilder]::new(256)
     $result = [IntPtr]::Zero
@@ -89,7 +98,7 @@ function Assert-DownloadPresentation([IntPtr]$Bar, [IntPtr]$Dialog) {
     if ($read -eq [IntPtr]::Zero -or $text.ToString() -cnotmatch '^Downloading Eve · \d+ kB \(\d+%\) · about \d+ (second|minute|hour)s? left$') {
         throw "Unexpected download status: '$text'."
     }
-    Write-Host "Download and setup bar rectangles match. Captured status: $text"
+    Write-Host "Captured status: $text"
 }
 
 function Stop-EveProcesses([string]$Dir) {
@@ -118,33 +127,43 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
     $prefix = if ($CancelDownload) { 'cancel-probe' } else { 'installer' }
     $installer = Start-Process (Join-Path $stage "Eve.Web.Setup.$version.exe") -ArgumentList "/D=$installDir" -PassThru
     $null = $installer.Handle # keeps ExitCode readable after exit
-    $started = Get-Date
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $next = 0
     $shots = 0
     $downloadPosition = 0
+    $downloadStartedMs = $null
+    $capturedFirstDownload = $false
     try {
         while (-not $installer.HasExited) {
-            $elapsed = ((Get-Date) - $started).TotalSeconds
+            $elapsed = $clock.Elapsed.TotalSeconds
             if ($elapsed -gt 1200) { throw 'Installer ran for more than 20 minutes.' }
             $installer.Refresh()
             $handle = $installer.MainWindowHandle
             if ($CancelDownload -and $handle -ne [IntPtr]::Zero) {
-                $bars = @(Get-VisibleProgressBars $handle)
+                $bars = @(Get-ProgressBars $handle)
                 foreach ($bar in $bars) {
                     $dialog = [EveVisual.Win32]::GetParent($bar)
+                    $page = [EveVisual.Win32]::GetParent($dialog)
+                    # INetC is embedded under the page with the native setup bar.
+                    if ([EveVisual.Win32]::GetDlgItem($page, 1004) -eq [IntPtr]::Zero) { continue }
+                    if ($null -eq $downloadStartedMs) { $downloadStartedMs = $clock.ElapsedMilliseconds }
+                    if (-not [EveVisual.Win32]::IsWindowVisible($bar)) { continue }
+                    if (-not $capturedFirstDownload) {
+                        $delayMs = $clock.ElapsedMilliseconds - $downloadStartedMs
+                        $visibleCount = @($bars | Where-Object { [EveVisual.Win32]::IsWindowVisible($_) }).Count
+                        Save-DownloadFrame $handle $bar $dialog $visibleCount (Join-Path $evidence 'installer-download-early.png')
+                        if ($delayMs -gt 500) { throw "The first styled download bar took $delayMs ms; expected at most 500 ms." }
+                        $capturedFirstDownload = $true
+                        Write-Host "The first visible download bar used Eve styling after $delayMs ms."
+                    }
                     $cancel = [EveVisual.Win32]::GetDlgItem($dialog, 2)
                     if (-not [EveVisual.Win32]::IsWindowVisible($cancel) -or -not [EveVisual.Win32]::IsWindowEnabled($cancel)) { continue }
                     # Inetc's embedded bar counts transferred bytes on a 0–400 scale.
                     $position = [EveVisual.Win32]::SendMessage($bar, 0x0408, 0, 0).ToInt32() # PBM_GETPOS
                     if ($downloadPosition -gt 0 -and $position -gt $downloadPosition -and $position -lt 400) {
-                        $path = Join-Path $evidence 'installer-download.png'
-                        Save-Window $handle $path
-                        if ($bars.Count -ne 1) { throw "Download showed $($bars.Count) progress bars; expected one." }
-                        $fill = [EveVisual.Win32]::SendMessage($bar, 0x040F, 0, 0).ToInt32() # PBM_GETBARCOLOR
-                        $track = [EveVisual.Win32]::SendMessage($bar, 0x040E, 0, 0).ToInt32() # PBM_GETBKCOLOR
-                        if ($fill -ne 0x0025272B -or $track -ne 0x00CFDCE6) { throw 'Download bar did not use the Eve palette.' }
-                        Assert-DownloadBackground $handle $dialog $path
-                        Assert-DownloadPresentation $bar $dialog
+                        $visibleCount = @($bars | Where-Object { [EveVisual.Win32]::IsWindowVisible($_) }).Count
+                        Save-DownloadFrame $handle $bar $dialog $visibleCount (Join-Path $evidence 'installer-download.png')
+                        Assert-DownloadStatus $dialog
                         # Deliver the visible button's BN_CLICKED command to its dialog.
                         if (-not [EveVisual.Win32]::PostMessage($dialog, 0x0111, 2, $cancel) -or -not $installer.WaitForExit(10000)) {
                             throw 'Download Cancel did not close the installer.'
@@ -156,15 +175,22 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
                     }
                     $downloadPosition = $position
                 }
+                if (-not $capturedFirstDownload -and $null -ne $downloadStartedMs -and
+                    $clock.ElapsedMilliseconds - $downloadStartedMs -gt 500) {
+                    throw 'The download bar was still hidden 500 ms after INetC created it.'
+                }
             }
-            if ($elapsed -ge $next -and [EveVisual.Win32]::IsWindowVisible($handle)) {
+            if (-not $CancelDownload -and $elapsed -ge $next -and [EveVisual.Win32]::IsWindowVisible($handle)) {
                 try {
                     Save-Window $handle (Join-Path $evidence ("$prefix-{0:D3}s.png" -f [int]$elapsed))
                     $shots++
                 } catch { Write-Host "Screenshot skipped: $($_.Exception.Message)" }
                 $next = $elapsed + $EverySeconds
             }
-            [void]$installer.WaitForExit(250)
+            # This samples the former 1.5 s flash many times. The hidden parent
+            # protects the first paint between samples until styling is complete.
+            $pollMs = if ($CancelDownload -and -not $capturedFirstDownload) { 10 } else { 250 }
+            [void]$installer.WaitForExit($pollMs)
         }
         if ($CancelDownload) { throw "Installer exited with code $($installer.ExitCode) before capturing an advancing download bar with an enabled Cancel." }
         if ($installer.ExitCode -ne 0) { throw "Installer exited with code $($installer.ExitCode)." }

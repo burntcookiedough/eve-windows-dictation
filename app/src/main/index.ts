@@ -1,5 +1,5 @@
 import { isPerfTraceEnabled, perfTraceManager } from './services/perf-trace.js';
-import { app, BrowserWindow, dialog, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, screen, shell } from 'electron';
 import { createOverlayWindow, showOverlay, hideOverlay, positionOverlayOnActiveDisplay } from './windows/overlay.js';
 import { createMainWindow, quitForDataReset, showMainWindow } from './windows/main.js';
 import { setupHotkeyService } from './services/hotkey.js';
@@ -43,6 +43,7 @@ import { createLogger } from './lib/logger.js';
 import { CaptureSession } from './services/capture-session.js';
 import { SetupPractice } from './services/setup-practice.js';
 import { createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument, prepareDataReset } from './data-reset.js';
+import { ensureDiagnosticLogDirectory } from './services/diagnostic-logs.js';
 
 const log = createLogger('App');
 
@@ -725,6 +726,18 @@ function setupMainWindowHandlers() {
     return requestDataReset(window);
   });
 
+  ipcMain.handle(IPC_CHANNELS.OPEN_DIAGNOSTIC_LOG_FOLDER, async (event) => {
+    if (!isMainWindowSender(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Unauthorized IPC sender');
+    }
+    if (dataResetRequested || quitCleanupStarted) return false;
+    try {
+      return (await shell.openPath(ensureDiagnosticLogDirectory(app.getPath('userData')))) === '';
+    } catch {
+      return false;
+    }
+  });
+
   if (app.isPackaged) return;
 
   ipcMain.handle(IPC_CHANNELS.RECORDING_START, async (event) => {
@@ -754,7 +767,7 @@ async function requestDataReset(window: BrowserWindow): Promise<boolean> {
       type: 'warning',
       title: 'Delete all Eve data',
       message: 'Permanently delete all Eve data?',
-      detail: 'Any dictation in progress will be discarded. Eve will remove your settings, History, Insights, Eve profile and cache files, and the optional GPU pack. Open at login will be turned off.\n\nEve will restart with default settings. Shared Hugging Face speech models, the separate legacy profile, and exports saved outside Eve’s data folders will be kept.',
+      detail: 'Any dictation in progress will be discarded. Eve will remove your settings, History, Insights, diagnostic logs, Eve profile and cache files, and the optional GPU pack. Open at login will be turned off.\n\nEve will restart with default settings. Shared Hugging Face speech models, the separate legacy profile, and exports saved outside Eve’s data folders will be kept.',
       buttons: ['Cancel', 'Delete all Eve data'],
       defaultId: 0,
       cancelId: 0,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS } from '../src/shared/types.js';
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const settingsModuleUrl = new URL('../src/main/services/settings.ts', import.meta.url).href;
+const diagnosticLogsModuleUrl = new URL('../src/main/services/diagnostic-logs.ts', import.meta.url).href;
 
 function runSettingsSession<T>(userDataDir: string, actionCode: string): T {
   const script = `
@@ -200,5 +201,35 @@ test('upgrading an initialized profile keeps setup dismissed and preserves the s
     }
   } finally {
     rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('diagnostic logging defaults off, remembers opt-in, and stops immediately when disabled', () => {
+  const profile = mkdtempSync(join(tmpdir(), 'eve-diagnostic-setting-'));
+  const logDir = join(profile, 'logs');
+  const logFile = join(logDir, 'eve.log');
+  const runLogSession = (changeSetting = '') => runSettingsSession<boolean>(profile, `async (svc) => {
+    const { createDiagnosticLogTransport } = await import(${JSON.stringify(diagnosticLogsModuleUrl)});
+    const transport = createDiagnosticLogTransport(process.env.EVE_TEST_USER_DATA, () => svc.getSetting('diagnosticLogs'));
+    ${changeSetting}
+    transport({ timestamp: new Date(), context: 'App', message: 'Eve starting', level: 'info' });
+    return svc.getSettings().diagnosticLogs;
+  }`);
+  try {
+    expect(runLogSession()).toBeFalse();
+    expect(existsSync(logDir)).toBeFalse();
+    expect(runLogSession("svc.updateSetting('diagnosticLogs', 'true');")).toBeFalse();
+    expect(existsSync(logDir)).toBeFalse();
+
+    expect(runLogSession("svc.updateSetting('diagnosticLogs', true);")).toBeTrue();
+    expect(runLogSession()).toBeTrue();
+    const enabledContent = readFileSync(logFile, 'utf8');
+    expect(enabledContent.trim().split('\n').map(line => JSON.parse(line).event)).toEqual(['eve_starting', 'eve_starting']);
+
+    expect(runLogSession("svc.updateSetting('diagnosticLogs', false);")).toBeFalse();
+    expect(runLogSession()).toBeFalse();
+    expect(readFileSync(logFile, 'utf8')).toBe(enabledContent);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
   }
 });

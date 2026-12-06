@@ -774,6 +774,15 @@
     }
   }
 
+  async function openDiagnosticLogFolder() {
+    try {
+      if (await window.murmurMain.openDiagnosticLogFolder()) return;
+    } catch {
+      // Use the same message when the folder or the IPC call is unavailable.
+    }
+    toast('Eve could not open the log folder', 'error');
+  }
+
   function updateHotwordsCsl(value: string) {
     vocabularyDraft = value;
     hotwordsFileMessage = '';
@@ -1325,6 +1334,21 @@
               {/if}
             {/if}
             <div data-server-diagnostics class="settings-diagnostics">
+              <SettingsRow label="Save diagnostic logs">
+                <Toggle
+                  enabled={settings.diagnosticLogs}
+                  onchange={(value) => updateSetting('diagnosticLogs', value)}
+                  label="Save diagnostic logs"
+                />
+              </SettingsRow>
+              <SettingsRow label="Diagnostic log folder">
+                <button type="button" class="settings-link" onclick={openDiagnosticLogFolder}>Open log folder</button>
+              </SettingsRow>
+              <p class="settings-note">
+                Keep up to three small log files on this device to help troubleshoot startup and speech setup.
+                The files contain no dictation, audio, clipboard contents, or personal file paths.
+                Turning this off stops new entries. Delete all Eve data removes the files.
+              </p>
               <ServerView />
             </div>
           </div>
@@ -1630,6 +1654,44 @@
     text-decoration-color: var(--fg2, #9b9b9b);
   }
 
+  /* The dot marks the selected choice by shape, not only by brightness or the underline. */
+  .settings-segment::before {
+    content: '';
+    display: inline-block;
+    box-sizing: border-box;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    vertical-align: 1px;
+    opacity: 0.6;
+    transition: background-color 180ms ease, opacity 180ms ease;
+  }
+
+  .settings-segment[aria-pressed="true"]::before {
+    background: currentColor;
+    opacity: 1;
+  }
+
+  @media (forced-colors: active) {
+    .settings-segment::before {
+      forced-color-adjust: none;
+      border-color: ButtonText;
+      opacity: 1;
+    }
+
+    .settings-segment[aria-pressed="true"]::before {
+      border-color: Highlight;
+      background: Highlight;
+    }
+
+    .settings-segment::after {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
   .settings-chevron {
     display: inline-block;
     margin-left: 3px;
@@ -1914,7 +1976,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .settings-link,
-    .settings-segment {
+    .settings-segment,
+    .settings-segment::before {
       transition-duration: 1ms;
     }
   }
