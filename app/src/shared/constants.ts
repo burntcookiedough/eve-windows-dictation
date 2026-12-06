@@ -24,6 +24,7 @@ export const IPC_CHANNELS = {
   // Renderer → Main (commands)
   COMMAND_COPY_TO_CLIPBOARD: 'command:copy-to-clipboard',
   COMMAND_COPY_DIAGNOSTICS: 'command:copy-diagnostics',
+  OPEN_DIAGNOSTIC_LOG_FOLDER: 'command:open-diagnostic-log-folder',
 
   // Request/Response
   GET_APP_VERSION: 'get:app-version',
