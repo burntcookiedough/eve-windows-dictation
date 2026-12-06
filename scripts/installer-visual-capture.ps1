@@ -35,38 +35,106 @@ using System.Threading;
 
 namespace EveVisual {
 public static class WindowEvents {
-    const uint Create = 0x8000, Show = 0x8002, Hide = 0x8003;
-    struct Entry { public uint Kind; public IntPtr Hwnd; public uint Time; }
+    const uint Create = 0x8000, Show = 0x8002, Hide = 0x8003, WmQuit = 0x0012;
+    struct Entry { public uint Kind; public IntPtr Hwnd; public uint Time; public uint Pid; }
     delegate void Proc(IntPtr hook, uint kind, IntPtr hwnd, int obj, int child, uint thread, uint time);
     [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, Proc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] static extern bool PeekMessage(out MSG msg, IntPtr hwnd, uint min, uint max, uint remove);
     [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
     static readonly List<Entry> log = new List<Entry>();
+    static readonly object stateLock = new object();
     static readonly Proc proc = OnEvent; // Keeps the callback alive for native code.
+    static uint targetPid;
+    static Thread hookThread;
+    static uint hookThreadId;
 
-    // Starts one out-of-context hook for the process and pumps its events on a background thread.
+    // Arms one out-of-context hook before launch and pumps its events on a background thread.
+    public static void Start() {
+        Stop();
+        lock (log) {
+            targetPid = 0;
+            log.Clear();
+        }
+        using (var started = new ManualResetEventSlim()) {
+            var hook = IntPtr.Zero;
+            uint tid = 0;
+            var thread = new Thread(() => {
+                MSG msg;
+                // Ensure the thread message queue exists before Start() returns so Stop() can post WM_QUIT.
+                PeekMessage(out msg, IntPtr.Zero, 0, 0, 0);
+                hook = SetWinEventHook(Create, Hide, IntPtr.Zero, proc, 0, 0, 0);
+                if (hook != IntPtr.Zero) tid = GetCurrentThreadId();
+                started.Set();
+                if (hook != IntPtr.Zero) {
+                    while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { }
+                    UnhookWinEvent(hook);
+                }
+            });
+            thread.IsBackground = true;
+            lock (stateLock) {
+                thread.Start();
+                started.Wait();
+                if (hook == IntPtr.Zero) {
+                    thread.Join();
+                    throw new InvalidOperationException("SetWinEventHook failed.");
+                }
+                hookThread = thread;
+                hookThreadId = tid;
+            }
+        }
+    }
+
     public static void Start(int pid) {
-        var started = new ManualResetEventSlim();
-        var hooked = false;
-        var thread = new Thread(() => {
-            hooked = SetWinEventHook(Create, Hide, IntPtr.Zero, proc, (uint)pid, 0, 0) != IntPtr.Zero;
-            started.Set();
-            MSG msg;
-            if (hooked) while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { }
-        });
-        thread.IsBackground = true;
-        thread.Start();
-        started.Wait();
-        if (!hooked) throw new InvalidOperationException("SetWinEventHook failed.");
+        Start();
+        Attach(pid);
+    }
+
+    // Associates recorded and future events with one process ID.
+    public static void Attach(int pid) {
+        if (pid <= 0) throw new ArgumentOutOfRangeException("pid");
+        lock (log) {
+            targetPid = (uint)pid;
+            log.RemoveAll(e => e.Pid != targetPid);
+            Monitor.PulseAll(log);
+        }
+    }
+
+    // Stops the hook thread and unhooks WinEvent delivery.
+    public static void Stop() {
+        Thread thread;
+        uint tid;
+        lock (stateLock) {
+            thread = hookThread;
+            tid = hookThreadId;
+            hookThread = null;
+            hookThreadId = 0;
+        }
+        if (thread != null) {
+            if (tid != 0) PostThreadMessage(tid, WmQuit, IntPtr.Zero, IntPtr.Zero);
+            thread.Join(5000);
+        }
     }
 
     static void OnEvent(IntPtr hook, uint kind, IntPtr hwnd, int obj, int child, uint thread, uint time) {
         if (obj != 0 || child != 0 || kind == 0x8001) return; // whole windows only; skip destroy
-        lock (log) { log.Add(new Entry { Kind = kind, Hwnd = hwnd, Time = time }); Monitor.PulseAll(log); }
+        uint pid;
+        GetWindowThreadProcessId(hwnd, out pid);
+        lock (log) {
+            if (targetPid != 0 && pid != targetPid) return;
+            if (pid == 0) return;
+            log.Add(new Entry { Kind = kind, Hwnd = hwnd, Time = time, Pid = pid });
+            Monitor.PulseAll(log);
+        }
     }
 
     static int LastCreate(IntPtr window) {
-        return log.FindLastIndex(e => e.Kind == Create && e.Hwnd == window);
+        if (targetPid == 0) return -1;
+        return log.FindLastIndex(e => e.Kind == Create && e.Hwnd == window && e.Pid == targetPid);
     }
 
     // Milliseconds since the window was created, or -1 before its create event arrives.
@@ -89,7 +157,7 @@ public static class WindowEvents {
                 var hidden = new HashSet<IntPtr>();
                 for (var i = 0; created >= 0 && i < log.Count; i++) {
                     var e = log[i];
-                    if (Array.IndexOf(chain, e.Hwnd) < 0) continue;
+                    if (e.Pid != targetPid || Array.IndexOf(chain, e.Hwnd) < 0) continue;
                     if (e.Kind == Show) hidden.Remove(e.Hwnd);
                     if (e.Kind == Hide) hidden.Add(e.Hwnd);
                     if (i >= created && hidden.Count == 0) return unchecked(e.Time - log[created].Time);
@@ -204,16 +272,18 @@ $payload = Join-Path $release "murmur-$version-x64.nsis.7z"
 
 function Invoke-VisualInstall([switch]$CancelDownload) {
     $prefix = if ($CancelDownload) { 'cancel-probe' } else { 'installer' }
-    $installer = Start-Process (Join-Path $stage "Eve.Web.Setup.$version.exe") -ArgumentList "/D=$installDir" -PassThru
-    $null = $installer.Handle # keeps ExitCode readable after exit
-    # The installer spends seconds on setup before INetC creates its window.
-    if ($CancelDownload) { [EveVisual.WindowEvents]::Start($installer.Id) }
+    $installer = $null
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $next = 0
     $shots = 0
     $downloadPosition = 0
     $capturedFirstDownload = $false
     try {
+        # Arm window event recording before launch so an immediate download bar is never missed.
+        if ($CancelDownload) { [EveVisual.WindowEvents]::Start() }
+        $installer = Start-Process (Join-Path $stage "Eve.Web.Setup.$version.exe") -ArgumentList "/D=$installDir" -PassThru
+        $null = $installer.Handle # keeps ExitCode readable after exit
+        if ($CancelDownload) { [EveVisual.WindowEvents]::Attach($installer.Id) }
         while (-not $installer.HasExited) {
             $elapsed = $clock.Elapsed.TotalSeconds
             if ($elapsed -gt 1200) { throw 'Installer ran for more than 20 minutes.' }
@@ -284,7 +354,8 @@ function Invoke-VisualInstall([switch]$CancelDownload) {
         $_.Exception.Message | Set-Content -LiteralPath (Join-Path $evidence "$prefix-error.txt")
         throw
     } finally {
-        if (-not $installer.HasExited) { Stop-Process -InputObject $installer -Force -ErrorAction SilentlyContinue }
+        if ($null -ne $installer -and -not $installer.HasExited) { Stop-Process -InputObject $installer -Force -ErrorAction SilentlyContinue }
+        if ($CancelDownload) { [EveVisual.WindowEvents]::Stop() }
     }
 }
 
