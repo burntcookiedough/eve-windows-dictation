@@ -169,10 +169,11 @@ describe('shared Electron launcher guard', () => {
   }, 30_000);
 
   test('startViteFixture serves moved UI fixtures without launching Electron', async () => {
-    const { port, fixtureUrl, vite } = await startViteFixture('/tests/fixtures/ui/home-fixture.html', {
+    const { port, fixtureUrl, cacheDir, vite } = await startViteFixture('/tests/fixtures/ui/home-fixture.html', {
       readyTimeoutMs: 15_000,
     });
     try {
+      expect(existsSync(cacheDir)).toBeTrue();
       const htmlResponse = await fetch(fixtureUrl);
       expect(htmlResponse.ok).toBeTrue();
       expect(await htmlResponse.text()).toContain('./home-fixture.ts');
@@ -183,6 +184,30 @@ describe('shared Electron launcher guard', () => {
     } finally {
       await vite.stop();
     }
+    expect(existsSync(cacheDir)).toBeFalse();
+  }, 30_000);
+
+  test('startViteFixture isolates cacheDir, warms settings-server fixture without HMR, and cleans up on stop', async () => {
+    const sharedViteCache = join(appRoot, 'node_modules', '.vite');
+    rmSync(sharedViteCache, { recursive: true, force: true });
+
+    const { port, fixtureUrl, cacheDir, vite } = await startViteFixture('/tests/fixtures/ui/settings-server-fixture.html', {
+      readyTimeoutMs: 15_000,
+    });
+    try {
+      expect(existsSync(join(cacheDir, 'deps', '_metadata.json'))).toBeTrue();
+      expect(existsSync(sharedViteCache)).toBeFalse();
+
+      const htmlResponse = await fetch(`${fixtureUrl}?state=managed-ready`);
+      expect(htmlResponse.ok).toBeTrue();
+
+      const svelteResponse = await fetch(`http://127.0.0.1:${port}/tests/fixtures/ui/SettingsServerFixture.svelte`);
+      expect(svelteResponse.ok).toBeTrue();
+      expect(await svelteResponse.text()).not.toContain('import.meta.hot');
+    } finally {
+      await vite.stop();
+    }
+    expect(existsSync(cacheDir)).toBeFalse();
   }, 30_000);
 
   test('assertSafeUserDataPath and cleanupFixtureUserData reject unexpected paths and remove valid ones', async () => {

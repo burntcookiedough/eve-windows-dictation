@@ -33,18 +33,60 @@ function recordRenderer(line) {
   process.stderr.write(`${line}\n`);
 }
 
-async function assertFixtureMounted(window, context) {
-  const page = await window.webContents.executeJavaScript(`({
+async function queryFixtureMount(window) {
+  return window.webContents.executeJavaScript(`({
     url: location.href,
     readyState: document.readyState,
     mounted: !!document.querySelector('[data-server-fixture-scroll-owner]'),
     bodyLength: document.body?.innerHTML.length ?? 0,
   })`);
-  if (page.mounted) return;
-  throw new Error(
+}
+
+function unmountedFixtureError(context, page) {
+  return new Error(
     `Settings Server fixture is not mounted (${context}): ${JSON.stringify(page)}\n` +
     `Renderer console and load failures:\n${rendererLog.join('\n') || '(none)'}`
   );
+}
+
+async function assertFixtureMounted(window, context) {
+  const page = await queryFixtureMount(window);
+  if (page.mounted) return;
+  throw unmountedFixtureError(context, page);
+}
+
+async function waitForFixtureMounted(window, context, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastPage = null;
+
+  while (Date.now() < deadline) {
+    try {
+      lastPage = await queryFixtureMount(window);
+      if (lastPage.mounted && lastPage.readyState === 'complete') return;
+    } catch {
+      // Renderer may still be finishing initial module evaluation.
+    }
+    await wait(Math.min(25, Math.max(0, deadline - Date.now())));
+  }
+
+  throw unmountedFixtureError(context, lastPage);
+}
+
+async function waitForLogsSettled(window, state, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const settled = await window.webContents.executeJavaScript(`(() => {
+      const toggle = document.querySelector('[data-server-logs-toggle]');
+      if (toggle?.getAttribute('aria-expanded') !== 'true') return false;
+      if (${JSON.stringify(state)} === 'managed-log-loading') {
+        return !!document.querySelector('[data-server-logs-loading]');
+      }
+      return !document.querySelector('[data-server-logs-loading]');
+    })()`);
+    if (settled) return;
+    await wait(Math.min(20, Math.max(0, deadline - Date.now())));
+  }
+  throw new Error(`Settings Server logs did not settle for state ${state} within ${timeoutMs}ms.`);
 }
 
 async function waitForViewport(window, expectedWidth, timeoutMs = 2000) {
@@ -86,11 +128,10 @@ function fixtureUrl(state) {
 async function loadFixture(window, state, logsExpanded) {
   await window.webContents.setZoomFactor(1);
   await window.loadURL(fixtureUrl(state));
-  await wait(300);
-  await assertFixtureMounted(window, `load ${state}`);
+  await waitForFixtureMounted(window, `load ${state}`);
   if (logsExpanded) {
     await window.webContents.executeJavaScript(`document.querySelector('[data-server-logs-toggle]')?.click()`);
-    await wait(120);
+    await waitForLogsSettled(window, state);
   }
 }
 
@@ -203,13 +244,16 @@ async function main() {
       frame: false,
       resizable: false,
       backgroundColor: '#08090a',
-      webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true },
+      webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false },
     });
     window.webContents.on('console-message', ({ level, message, lineNumber: line, sourceId }) => {
       recordRenderer(`renderer console ${level} ${sourceId}:${line}: ${message}`);
     });
     window.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
       recordRenderer(`renderer load failed ${errorCode} ${errorDescription} ${validatedURL}`);
+    });
+    window.webContents.on('render-process-gone', (_event, details) => {
+      recordRenderer(`renderer process gone reason=${details.reason} exitCode=${details.exitCode}`);
     });
     await wait(500);
 
