@@ -3,23 +3,78 @@ param([string]$VisualScript, [string]$Root, [string]$Mode)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$tokens = $null
-$parseErrors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($VisualScript, [ref]$tokens, [ref]$parseErrors)
-if ($parseErrors.Count) { throw 'Visual capture script did not parse.' }
-
-foreach ($cmd in $ast.FindAll({
-    param($n)
-    $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Add-Type'
-}, $true)) {
-    Invoke-Expression $cmd.Extent.Text
+function Read-ReadyPayload([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try {
+        $raw = Get-Content -LiteralPath $Path -Raw
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        $ready = $raw | ConvertFrom-Json
+        foreach ($field in 'main', 'page', 'dialog', 'bar') {
+            $prop = $ready.PSObject.Properties[$field]
+            if ($null -eq $prop) { return $null }
+            $parsed = [long]$prop.Value
+            if ($parsed -eq 0) { return $null }
+        }
+        return $ready
+    } catch {
+        return $null
+    }
 }
 
-foreach ($fn in $ast.FindAll({
-    param($n)
-    $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
-}, $true)) {
-    Invoke-Expression $fn.Extent.Text
+function Start-ReadyChildProcess(
+    [Diagnostics.ProcessStartInfo]$StartInfo,
+    [string]$ReadyFile,
+    [double]$TimeoutSeconds = 10,
+    [hashtable]$ChildState = $null
+) {
+    $proc = [Diagnostics.Process]::Start($StartInfo)
+    if ($null -eq $proc) { throw 'Failed to start synthetic child process.' }
+    if ($null -ne $ChildState) { $ChildState.Id = $proc.Id }
+    try {
+        # Wait until the child writes a complete readiness payload BEFORE returning ownership.
+        $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+        $ready = $null
+        while ($true) {
+            $ready = Read-ReadyPayload $ReadyFile
+            if ($null -ne $ready) { break }
+            if ($proc.HasExited) { throw "Synthetic installer exited early with code $($proc.ExitCode)." }
+            if ([DateTime]::UtcNow -gt $deadline) { throw 'Synthetic installer did not create its download bar.' }
+            Start-Sleep -Milliseconds 10
+        }
+        $mainHwnd = [IntPtr][long]$ready.main
+        # PowerShell is a console process whose MainWindowHandle can point at its hidden console;
+        # expose the synthetic installer's real top-level Win32 window instead.
+        Add-Member -InputObject $proc -MemberType ScriptProperty -Name MainWindowHandle -Value { $mainHwnd }.GetNewClosure() -Force
+        return $proc
+    } catch {
+        if (-not $proc.HasExited) {
+            Stop-Process -InputObject $proc -Force -ErrorAction SilentlyContinue
+            try { [void]$proc.WaitForExit(2000) } catch {}
+        }
+        $proc.Dispose()
+        throw
+    }
+}
+
+if ($Mode -in @('unrelated-pid', 'launch-failure', 'immediate-download')) {
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($VisualScript, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count) { throw 'Visual capture script did not parse.' }
+
+    foreach ($cmd in $ast.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Add-Type'
+    }, $true)) {
+        Invoke-Expression $cmd.Extent.Text
+    }
+
+    foreach ($fn in $ast.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
+    }, $true)) {
+        Invoke-Expression $fn.Extent.Text
+    }
 }
 
 if ($Mode -eq 'unrelated-pid') {
@@ -206,7 +261,9 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition (Get-Content -LiteralPath $CsPath -Raw)
 $code = [SyntheticInstaller]::Run({
     param($m, $p, $d, $b)
-    @{ main = $m; page = $p; dialog = $d; bar = $b } | ConvertTo-Json | Set-Content -LiteralPath $ReadyFile
+    $tempReady = "$ReadyFile.tmp"
+    @{ main = $m; page = $p; dialog = $d; bar = $b } | ConvertTo-Json | Set-Content -LiteralPath $tempReady
+    Move-Item -LiteralPath $tempReady -Destination $ReadyFile -Force
 })
 exit $code
 '@ | Set-Content -LiteralPath $childScript
@@ -233,26 +290,83 @@ exit $code
         $info.ArgumentList.Add($childScript)
         $info.ArgumentList.Add($readyFile)
         $info.ArgumentList.Add($childCs)
-        $proc = [Diagnostics.Process]::Start($info)
-        # Wait until the child has already created its download bar BEFORE returning to Invoke-VisualInstall.
-        $deadline = [DateTime]::UtcNow.AddSeconds(10)
-        while (-not (Test-Path -LiteralPath $readyFile)) {
-            if ($proc.HasExited) { throw "Synthetic installer exited early with code $($proc.ExitCode)." }
-            if ([DateTime]::UtcNow -gt $deadline) { throw 'Synthetic installer did not create its download bar.' }
-            Start-Sleep -Milliseconds 10
-        }
-        $ready = Get-Content -LiteralPath $readyFile -Raw | ConvertFrom-Json
-        $mainHwnd = [IntPtr][long]$ready.main
-        # PowerShell is a console process whose MainWindowHandle can point at its hidden console;
-        # expose the synthetic installer's real top-level Win32 window instead.
-        Add-Member -InputObject $proc -MemberType ScriptProperty -Name MainWindowHandle -Value { $mainHwnd }.GetNewClosure() -Force
-        return $proc
+        return Start-ReadyChildProcess -StartInfo $info -ReadyFile $readyFile -TimeoutSeconds 10
     }
 
     Invoke-VisualInstall -CancelDownload
     if ($script:savedFrames -lt 2) { throw "Expected early and progress download frames, got $($script:savedFrames)." }
     if (-not $script:statusChecked) { throw 'Download status check did not run.' }
     Write-Output 'VISUAL_PROOF=immediate-download-recorded'
+    exit 0
+}
+
+if ($Mode -eq 'readiness-timeout-cleanup' -or $Mode -eq 'readiness-invalid-json-cleanup' -or $Mode -eq 'readiness-incomplete-rejected') {
+    $readyFile = Join-Path $Root 'child-ready.json'
+    if ($Mode -eq 'readiness-invalid-json-cleanup') {
+        '{"main":' | Set-Content -LiteralPath $readyFile
+    } elseif ($Mode -eq 'readiness-incomplete-rejected') {
+        @{ main = 101; page = 102; dialog = 103 } | ConvertTo-Json | Set-Content -LiteralPath $readyFile
+    }
+    $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.ArgumentList.Add('-NoProfile')
+    $info.ArgumentList.Add('-Command')
+    $info.ArgumentList.Add('Start-Sleep -Seconds 30')
+    $childState = @{ Id = 0 }
+    $threw = $false
+    try {
+        $null = Start-ReadyChildProcess -StartInfo $info -ReadyFile $readyFile -TimeoutSeconds 0.4 -ChildState $childState
+    } catch {
+        $threw = $true
+    } finally {
+        if ($childState.Id -gt 0) {
+            $leaked = Get-Process -Id $childState.Id -ErrorAction SilentlyContinue
+            if ($null -ne $leaked) {
+                Stop-Process -Id $childState.Id -Force -ErrorAction SilentlyContinue
+                throw "Child process $($childState.Id) was left running after readiness failure."
+            }
+        }
+    }
+    if (-not $threw) { throw "Expected readiness failure for mode $Mode." }
+    if ($childState.Id -le 0) { throw 'Child PID was not recorded.' }
+    Write-Output "VISUAL_PROOF=$Mode"
+    exit 0
+}
+
+if ($Mode -eq 'readiness-atomic-handoff') {
+    $readyFile = Join-Path $Root 'child-ready.json'
+    '{"main":' | Set-Content -LiteralPath $readyFile
+    $childScript = Join-Path $Root 'atomic-writer.ps1'
+    @'
+param([string]$ReadyFile)
+$ErrorActionPreference = 'Stop'
+Start-Sleep -Milliseconds 150
+$tempReady = "$ReadyFile.tmp"
+@{ main = 101; page = 102; dialog = 103; bar = 104 } | ConvertTo-Json | Set-Content -LiteralPath $tempReady
+Move-Item -LiteralPath $tempReady -Destination $ReadyFile -Force
+Start-Sleep -Seconds 10
+'@ | Set-Content -LiteralPath $childScript
+    $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.ArgumentList.Add('-NoProfile')
+    $info.ArgumentList.Add('-File')
+    $info.ArgumentList.Add($childScript)
+    $info.ArgumentList.Add($readyFile)
+    $proc = $null
+    try {
+        $proc = Start-ReadyChildProcess -StartInfo $info -ReadyFile $readyFile -TimeoutSeconds 5
+        if ($proc.MainWindowHandle -ne [IntPtr]101) {
+            throw "Expected MainWindowHandle 101, got $($proc.MainWindowHandle)."
+        }
+        Write-Output 'VISUAL_PROOF=readiness-atomic-handoff'
+    } finally {
+        if ($null -ne $proc) {
+            if (-not $proc.HasExited) { Stop-Process -InputObject $proc -Force -ErrorAction SilentlyContinue }
+            $proc.Dispose()
+        }
+    }
     exit 0
 }
 
