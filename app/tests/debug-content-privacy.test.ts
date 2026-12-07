@@ -54,3 +54,22 @@ test('diagnostic log files allow only startup events and omit dictation, clipboa
     ],
   });
 });
+
+test('clipboard writes keep dictation, clipboard text and helper errors out of debug logs', async () => {
+  const fixturePath = path.join(import.meta.dir, 'fixtures', 'clipboard-write-privacy-fixture.ts');
+  const child = Bun.spawn([process.execPath, 'test', fixturePath], {
+    cwd: path.resolve(import.meta.dir, '..'),
+    env: { ...process.env, MURMUR_DEBUG: '1' },
+    stdout: 'pipe',
+    stderr: 'pipe',
+    windowsHide: true,
+  });
+  const watchdog = setTimeout(() => child.kill(), 60_000);
+  try {
+    const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(exitCode, stderr).toBe(0);
+    expect(stderr).toContain('1 pass');
+  } finally {
+    clearTimeout(watchdog);
+  }
+}, 70_000);

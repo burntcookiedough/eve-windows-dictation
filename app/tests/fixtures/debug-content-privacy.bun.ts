@@ -24,11 +24,6 @@ mock.module('electron', () => ({
   },
 }));
 
-mock.module('child_process', () => ({
-  execFile: mock(() => {}),
-  spawn: mock(() => {}),
-}));
-
 mock.module('ws', () => ({
   WebSocket: class {
     static readonly CONNECTING = 0;
@@ -49,6 +44,10 @@ const { TranscriptionService } = await import('../../src/main/services/transcrip
 const { copyToClipboard } = await import('../../src/main/services/clipboard.js');
 const { ServerManager } = await import('../../src/main/services/server-manager.js');
 const { createDiagnosticLogTransport } = await import('../../src/main/services/diagnostic-logs.js');
+const { pasteHelper } = await import('../../src/main/services/paste-helper.js');
+// `bun run` does not apply a child_process mock, and a real paste helper would
+// write the real clipboard. With auto-paste off, none is ever started.
+pasteHelper.setAutoPaste(false);
 
 function captureProcessOutput() {
   const output: string[] = [];

@@ -48,20 +48,21 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                    'channel="snapshot" reason="Paste helper exited"')
         diagnostic = ('[2026-11-29 03:00:02] WARN  [PasteHelper] Paste helper startup diagnostics '
                       'channel="snapshot" exitCode=1 diagnostic="tracker_start_timeout"')
+        owner = diagnostic.replace('"snapshot"', '"paste"').replace('tracker_start_timeout', 'clipboard_owner_start_failed')
         obsolete = ('[2026-11-29 03:00:02] WARN  [PasteHelper] Paste helper startup diagnostics '
                     'channel="snapshot" exitCode=1 diagnostic="add_type_failed"')
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "warmup.out.log").write_text(f"{ready}\n{ready} extra=C:/private/example\n", encoding="utf-8")
             (root / "warmup.err.log").write_text(
-                f"{failure}\n{diagnostic}\n{obsolete}\n{diagnostic} synthetic private text\n", encoding="utf-8",
+                f"{failure}\n{diagnostic}\n{owner}\n{obsolete}\n{diagnostic} synthetic private text\n", encoding="utf-8",
             )
             (root / "Q01.out.log").write_text(f"{ready}\n", encoding="utf-8")
 
             hosted.write_helper_startup_log(root)
             result = (root / "paste-helper-startup.log").read_text(encoding="utf-8")
 
-        self.assertEqual(result.splitlines(), [f"warmup {line}" for line in (failure, diagnostic, ready)])
+        self.assertEqual(result.splitlines(), [f"warmup {line}" for line in (failure, diagnostic, owner, ready)])
 
     def test_smoke_distinguishes_pre_dispatch_skip_and_native_editor_failure(self):
         skipped = {

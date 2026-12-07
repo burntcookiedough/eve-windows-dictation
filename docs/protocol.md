@@ -429,9 +429,8 @@ cancellation before execution) of every submitted job; it rejects later work.
 
 When clipboard restoration is enabled, the desktop client retains detached
 payloads for formats exposed by Electron's clipboard API, including rich text,
-images and raw file-list formats. Rich and multi-item baselines are restored in
-one atomic write. An unreadable baseline aborts the paste before replacing it;
-when restoration is disabled, old payloads are not read for preservation.
+images and raw file-list formats. An unreadable baseline aborts the paste
+before replacing it; when restoration is disabled, old payloads are not read.
 On hosted Windows, the baseline read rejects when the clipboard holds no format
 at all, as in a fresh session where nothing was copied. When the paste
 helper's lock-free `CountClipboardFormats` reports 0, Eve treats that baseline
@@ -440,68 +439,79 @@ clipboard with formats that cannot be read still aborts the paste.
 
 Chromium tries to open a clipboard that another app holds for about 25 ms.
 After that, a read comes back with the standard formats listed but their data
-empty, and a write is dropped. Neither raises an error. Eve treats such a read
-as blocked. A read that lists no format while the paste helper's lock-free
-format count is not exactly 0 is also blocked, because custom formats are
-listed only under the lock. Eve reads again up to 4 times, 25 ms apart, within
-the caller's deadline. These retries only read. They cover the baseline read,
-the read-back after Eve's write, the ownership and authorization checks, and
-the restore's content read. A read that stays blocked fails. Data that really
-is empty (an empty string, a zero-length format, or a delayed render whose
-owner fails) reads the same as a held clipboard, so it fails too. A failed
-baseline read aborts the paste before any write, and nothing is cleared. This
-case is rare and loses nothing: the dictation stays in History.
+empty, without an error. Eve treats such a read as blocked. A read that lists
+no format while the helper's format count is not exactly 0 is also blocked,
+because custom formats are listed only under the lock. Eve reads the baseline
+again up to 4 times, 25 ms apart, within the caller's deadline. A read that
+stays blocked fails. Data that really is empty (an empty string, a zero-length
+format, or a delayed render whose owner fails) reads the same, so it fails too.
+This aborts the paste before any write, and the dictation stays in History.
 
-Eve samples the sequence just before its write in both paste modes. When the
-sequence has not moved since then, the write was dropped and Eve writes again,
-up to 4 times. Just before each retry it reads the sequence again and never
-writes once it has moved, so a copy made during the wait wins. About 1-2 ms
-remain between that check and the write. Electron offers no compare-and-swap,
-so that gap is accepted.
+### Compare-and-write
 
-Eve restores the user's clipboard only with positive proof that the clipboard
-still holds exactly Eve's own write. The read-back proves ownership only when
-it finds the dictation's text as plain text alone, with no other format, and
-the sequence read just before and just after it is unchanged. The restore must
-then read content that matches it, after all waits. When the post-write
-sequence is known, the restore also reads the sequence again after that content
-read. It restores only if this read answers and still matches, so a copy made
-during or after the content read is never replaced. If this read fails, the
-restore is skipped and logged, leaving the dictation on the clipboard and in
-History. A read-back that fails,
-for any reason, schedules no restore: the dictation stays on the clipboard,
-and Eve logs that the restore was skipped. A restore whose content read stays
-blocked also leaves the clipboard alone. The next dictation keeps a pending
-restore's baseline only when the clipboard still matches that pending
-dictation. Otherwise the pending restore is discarded and the clipboard Eve
-finds becomes the new baseline.
+The paste helper writes the clipboard. It owns a message-only window on its own
+thread, and checks the write's condition while it holds the clipboard open, so
+no other copy can land between the check and the write.
 
-The read-back compares text with CRLF and LF line breaks treated as equal, so
-another app that rewrites spoken line breaks does not stop the paste. The
-post-write sequence is sampled after the read-back, so it includes such a
-rewrite.
+```json
+{"id": 7, "type": "write", "text": "…", "condition": "sequence", "expectedSequence": 41, "deadlineUnixMs": 1780000000000}
+```
 
-Eve samples the Windows clipboard sequence on both sides of the baseline read
-and skips the write if the sequence changed or is unavailable. A baseline
-sequence of 0 is valid, because Windows reports 0 until the session's first
-clipboard write. The sequence read after Eve's write must be nonzero. That read
-waits up to 1.5 seconds and gives up 1.5 seconds before the delivery deadline,
-without a retry. If it is unavailable, Eve skips the paste. When restoration is
-enabled, Eve then schedules a restore of the baseline, which the content checks
-below can still prevent, and reports that the paste was skipped.
-Otherwise it reports a copy when read-back confirms the dictation.
+`text` is a string, or `null` to empty the clipboard. `condition` is `none`
+(replace whatever is there), `sequence` (only while the Windows clipboard
+sequence is still `expectedSequence`, which may be 0 in a fresh session) or
+`owned` (only while the helper's window still owns exactly what the helper last
+wrote). The helper writes nothing after `deadlineUnixMs`.
 
-A successful dictation write can still be restored after cancellation or
-foreground refusal. When the post-write sequence was known, the delayed restore
-reads the sequence again, retrying once within its 1-second read window if that
-read is unavailable, and then reads the clipboard content with its own
-1-second budget. It requires matching text, formats, and payload hashes, and a
-matching sequence after the content read, as described above. When the
-post-write sequence was never known, the content signature is the only guard.
-It can replace a user copy only when that copy is identical to the dictation in
-every format, and History also holds that text. Refusing to restore instead
-would leave the dictation over the user's clipboard.
-Electron does not provide a compare-and-swap for the final check and write.
+| Reply | Fields | Meaning |
+|-------|--------|---------|
+| `written` | `sequence` | The write landed. A `null` sequence means the helper could not prove which write it names. |
+| `changed` | `sequence` | The condition failed. Nothing was written. |
+| `busy` | | The clipboard could not be opened in time. Nothing was written. |
+| `failed` | `emptied`, `sequence`, `error` | `emptied` says whether the old content is already gone. `error` is a fixed code. |
+
+The helper proves a write under a second lock, within 250 ms: its window must
+still own the clipboard, which must hold only the text it wrote (or nothing
+after emptying). Eve gives a write 250 ms, and waits 2 seconds past both budgets
+before it takes the helper for hung. A request that was sent but got no valid
+reply may or may not have landed. Eve never repeats it through Electron.
+Replies and logs never carry clipboard text.
+
+### Paste
+
+A paste writes only through a ready helper. With restoration disabled the
+condition is `none`. With restoration enabled, Eve samples the sequence before
+the baseline read and writes with `sequence`, so a copy made during or after
+that read wins and the paste is skipped. If an earlier dictation's restore is
+still pending and its write is still on the clipboard, the new write keeps that
+restore's baseline, and uses `owned` when the earlier sequence is unknown.
+
+Eve pastes only after a `written` reply with a sequence, and the native paste
+checks that sequence again before it sends any key. A write that landed, or
+that emptied the clipboard before failing, arms the restore before Eve looks at
+cancellation or a newer operation. `changed`, `busy` and unsent writes leave a
+pending restore as it was. Reads and the write give up 1.5 seconds before the
+delivery deadline, which is reserved for the paste.
+
+### Copy
+
+A copy writes through a ready helper with condition `none` and reports success
+only for a proven write. When no helper is ready, so nothing was sent, Eve
+writes through Electron and verifies the text by reading it back.
+
+### Restore
+
+The restore runs 750 ms after the paste attempt. Plain text and an empty
+clipboard are restored by the helper, with `sequence`, or `owned` when the
+sequence is unknown, so a newer copy always wins. If the helper emptied the
+clipboard and could not fill it, it tries once more with `owned`. A restore
+still runs after auto-paste is turned off, while the helper is ready.
+
+Only Electron can write rich and multi-item baselines, in one atomic write.
+Electron offers no compare-and-write, so Eve checks the sequence just before
+it, and a copy made in between is replaced. Without a known sequence these
+baselines are not restored.
+
 
 The paste goes only to the window that was foreground at the hotkey keydown,
 and lands whenever that window is still foreground before the delivery
