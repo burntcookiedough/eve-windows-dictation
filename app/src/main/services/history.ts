@@ -79,8 +79,8 @@ function buildHistoryQuery(filters?: HistoryFilters): HistoryQuery {
     params.sessionMode = filters.sessionMode;
   }
   if (filters?.text) {
-    conditions.push('text LIKE @textSearch');
-    params.textSearch = `%${filters.text}%`;
+    conditions.push("text LIKE @textSearch ESCAPE '\\'");
+    params.textSearch = `%${filters.text.replace(/[\\%_]/g, '\\$&')}%`;
   }
   if (filters?.dateFrom !== undefined) {
     conditions.push('timestamp >= @dateFrom');

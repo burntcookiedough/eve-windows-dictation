@@ -118,7 +118,7 @@ describe('Settings layout', () => {
     }
   });
 
-  test('marks each segment with a dot that follows its pressed state in every theme', () => {
+  test('underlines only the pressed segments, with no dot, in every theme', () => {
     const textOptions = { appendPeriod: false, spokenLineBreaks: false, appendSpace: false };
     for (const [values, pressed] of [
       [{ holdToTalk: true, appearance: 'dark', ...textOptions }, ['hold', 'dark']],
@@ -133,18 +133,17 @@ describe('Settings layout', () => {
       const segments = [...markup.matchAll(/(<button[^>]*class="settings-segment[^>]*>)([^<]*)</g)];
       expect(segments).toHaveLength(7);
       expect(segments.filter(([, tag]) => tag!.includes('aria-pressed="true"')).map(([, , label]) => label)).toEqual([...pressed]);
-      // The dot follows aria-pressed itself, so it cannot drift from what assistive technology hears.
+      // The underline follows the selected class, which must match what assistive technology hears.
       for (const [, tag] of segments) {
         expect(tag).toMatch(/aria-pressed="(?:true|false)"/);
         expect(/class="[^"]*\bselected\b/.test(tag!)).toBe(tag!.includes('aria-pressed="true"'));
       }
     }
-    const { declared } = styleRules('views/settings/settings.css');
-    const forced = '(forced-colors: active)';
-    expect(declared('.settings-segment::before').border).toBe('1px solid currentColor');
-    expect(declared('.settings-segment[aria-pressed="true"]::before').background).toBe('currentColor');
-    expect(declared('.settings-segment::before', forced)['forced-color-adjust']).toBe('none');
-    expect(declared('.settings-segment[aria-pressed="true"]::before', forced).background).toBe('Highlight');
+    const { rules, declared } = styleRules('views/settings/settings.css');
+    expect(rules.filter((rule) => /^\.settings-segment\b.*::before$/.test(rule.selector))).toEqual([]);
+    expect(declared('.settings-segment::after')).toMatchObject({ height: '1px', transform: 'scaleX(0)' });
+    expect(declared('.settings-segment.selected::after').transform).toBe('scaleX(1)');
+    expect(declared('.settings-segment::after', '(forced-colors: active)').background).toBe('Highlight');
   });
 });
 

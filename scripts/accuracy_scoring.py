@@ -265,8 +265,9 @@ class AccuracyAccumulator:
     Keeps ZERO transcript or speech text in memory across trials.
     """
 
-    def __init__(self, template_record: Dict[str, Any]) -> None:
+    def __init__(self, template_record: Dict[str, Any], *, frame_samples: Optional[int] = None) -> None:
         self.template = copy.deepcopy(template_record)
+        self.frame_samples = frame_samples
         self.strata: Dict[Tuple[Any, ...], StratumAccuracyAccumulator] = {}
 
     def _get_stratum_info(self, record: Dict[str, Any]) -> Tuple[Tuple[Any, ...], Dict[str, Any]]:
@@ -314,6 +315,7 @@ class AccuracyAccumulator:
                 repetitions=1,
                 warmup=is_warmup,
                 raw=False,
+                **({"frame_samples": self.frame_samples} if self.frame_samples is not None else {}),
             )
         self.record_trial(record, clip=clip, observation=observation)
 
@@ -362,6 +364,14 @@ class AccuracyAccumulator:
                 "observed_empty_policy": "scored_as_full_deletions",
                 "critical_entity_review_policy": "human_review_required_unavailable",
                 "privacy_guarantee": "no_speech_or_transcript_text_persisted",
+                **(
+                    {
+                        "replay_frame_samples": self.frame_samples,
+                        "replay_frame_cadence_ms": self.frame_samples * 1000 / 16000,
+                    }
+                    if self.frame_samples is not None
+                    else {}
+                ),
             },
             "report_status": "complete",
             "critical_entity_review_availability": False,

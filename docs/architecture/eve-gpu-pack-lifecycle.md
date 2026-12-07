@@ -194,3 +194,20 @@ restart, repeat install, upgrade, rollback, uninstall/retention, and CPU fallbac
 evidence on Windows. Suitable NVIDIA hardware is required for actual inference
 proof. Keep B4's instrumentation and pending physical-microphone evidence separate
 until later integration testing.
+
+## Code map
+
+All modules live under `app/src/main/services/` and import downward toward `gpu-pack-contracts.ts`; nothing imports `gpu-pack-manager.ts`.
+
+| Module | Responsibility |
+| --- | --- |
+| `gpu-pack-contracts.ts` | Public and internal types, constants, `GpuPackError`, `GpuPackContext`, `createValidatedRuntime` |
+| `gpu-pack-records.ts` | Canonical JSON parsers, descriptor normalization, manifest serialization, `defaultIsProcessAlive` |
+| `gpu-pack-storage.ts` | Root ancestry checks, disk space preflight, SHA-256 hashing, ownership inspection, pack/stage deletion |
+| `gpu-pack-lock.ts` | Root `gpu-pack.lock` acquisition, stale-lock reclaim guard, identity-checked release |
+| `gpu-pack-lease.ts` | Durable `.gpu-lease-*` liveness checks (`isPackLeased`) and `openRuntimeLease` handle |
+| `gpu-pack-cleanup.ts` | Empty pack slot recovery, `.gpu-partial-removal` sweeps, old-pack retention pruning |
+| `gpu-pack-download.ts` | Checkpoint metadata, prefix resume inspection, bounded HTTP Range fetch, Brotli decompression |
+| `gpu-pack-install.ts` | Staged download, Brotli verification, atomic publication, post-publish cleanup |
+| `gpu-pack-repair-remove.ts` | `performRepair` (revalidates or delegates to install) and all-or-deferred `performRemove` |
+| `gpu-pack-manager.ts` | Coordinator facade: `PINNED_GPU_PACK_DESCRIPTOR`, state store, operation gate, runtime handouts |
