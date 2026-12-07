@@ -94,7 +94,20 @@ let createAppProbe: (env: {
   matchMedia: (query: string) => MediaQueryListLike;
   dev?: boolean;
 }) => AppProbe;
-let renderAppMarkup: (env: { localStorage: StorageLike; matchMedia: (query: string) => MediaQueryListLike }) => string;
+let renderAppMarkup: (env: {
+  localStorage: StorageLike;
+  matchMedia: (query: string) => MediaQueryListLike;
+  triggerReplay?: boolean;
+}) => {
+  html: string;
+  launchIntroProps: Array<{
+    phase: string;
+    modelName?: string;
+    progressPercent?: number;
+    replay?: boolean;
+    onComplete?: () => void;
+  }>;
+};
 let createLaunchIntroProbe: (
   props: { phase: string; modelName?: string; progressPercent?: number; replay?: boolean; onComplete: () => void },
   env: {
@@ -266,11 +279,26 @@ beforeAll(async () => {
   const noopModuleUrl = pathToFileURL(noopModulePath).href;
   const svelteInternalServer = import.meta.resolve('svelte/internal/server');
 
-  const transpiledAppScript = new Bun.Transpiler({ loader: 'ts' }).transformSync(appScript).replaceAll('__EVE_DEV_LAB__', 'false');
+  const launchIntroStubPath = join(probeDir, 'launch-intro-stub.mjs');
+  writeFileSync(
+    launchIntroStubPath,
+    `export default function LaunchIntroStub(_payload, props) {
+      globalThis.__capturedLaunchIntroProps?.push(props);
+      return '';
+    }
+    `,
+  );
+  const launchIntroStubUrl = pathToFileURL(launchIntroStubPath).href;
+
+  const transpiledAppScript = new Bun.Transpiler({ loader: 'ts' })
+    .transformSync(appScript)
+    .replaceAll('__EVE_DEV_LAB__', 'false')
+    + '\nif (globalThis.__triggerReplayIntro) replayIntro();';
   const appMarkup = appSvelte.replace(/<script lang="ts">[\s\S]*?<\/script>/, `<script>\n${transpiledAppScript}\n</script>`);
   const compiledAppSsr = compile(appMarkup, { filename: 'App.svelte', generate: 'server', dev: false }).js.code
     .replaceAll('svelte/internal/server', svelteInternalServer)
     .replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(import.meta.resolve('svelte'))}`)
+    .replace(/from ['"]\.\/components\/LaunchIntro\.svelte['"]/g, `from ${JSON.stringify(launchIntroStubUrl)}`)
     .replace(/from ['"][^'"]+\.svelte['"]/g, `from ${JSON.stringify(stubComponentUrl)}`)
     .replace(/from ['"]\.\/launch-intro['"]/g, `from ${JSON.stringify(launchIntroHelperUrl)}`)
     .replace(/from ['"]\.\/(?:server-status|recording-renderer-state|navigation-shortcuts)['"]/g, `from ${JSON.stringify(noopModuleUrl)}`);
@@ -279,14 +307,49 @@ beforeAll(async () => {
   const appSsrMod = await import(pathToFileURL(appSsrPath).href);
   renderAppMarkup = (env) => {
     const prevWindow = globalThis.window;
-    globalThis.window = {
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCapture = (globalThis as Record<string, unknown>).__capturedLaunchIntroProps;
+    const prevTrigger = (globalThis as Record<string, unknown>).__triggerReplayIntro;
+    const launchIntroProps: Array<{
+      phase: string;
+      modelName?: string;
+      progressPercent?: number;
+      replay?: boolean;
+      onComplete?: () => void;
+    }> = [];
+    const windowObj = {
       localStorage: env.localStorage,
       matchMedia: env.matchMedia,
+      requestAnimationFrame: () => 0,
     } as unknown as Window & typeof globalThis;
+    globalThis.window = windowObj;
+    globalThis.requestAnimationFrame = () => 0;
+    (globalThis as Record<string, unknown>).__capturedLaunchIntroProps = launchIntroProps;
+    (globalThis as Record<string, unknown>).__triggerReplayIntro = Boolean(env.triggerReplay);
     try {
-      return renderSvelteServer(appSsrMod.default).body;
+      const html = renderSvelteServer(appSsrMod.default).body;
+      return {
+        html,
+        launchIntroProps: launchIntroProps.map((props) => ({
+          ...props,
+          onComplete: props.onComplete
+            ? () => {
+                const saved = globalThis.window;
+                globalThis.window = windowObj;
+                try {
+                  props.onComplete!();
+                } finally {
+                  globalThis.window = saved;
+                }
+              }
+            : undefined,
+        })),
+      };
     } finally {
       globalThis.window = prevWindow;
+      globalThis.requestAnimationFrame = prevRaf;
+      (globalThis as Record<string, unknown>).__capturedLaunchIntroProps = prevCapture;
+      (globalThis as Record<string, unknown>).__triggerReplayIntro = prevTrigger;
     }
   };
 
@@ -612,21 +675,41 @@ describe('App.svelte and LaunchIntro.svelte behavioral wiring', () => {
     const storage = createMemoryStorage();
     const media = createMediaQueryController(false);
 
-    const duringIntroHtml = renderAppMarkup({ localStorage: storage, matchMedia: media.matchMedia });
+    const duringIntroHtml = renderAppMarkup({ localStorage: storage, matchMedia: media.matchMedia }).html;
     expect(duringIntroHtml).toMatch(/<div class="eve-shell__body"[^>]*aria-hidden="true"[^>]*inert/);
     expect(duringIntroHtml).toContain('class="eve-shell app-shell--booting"');
 
     markLaunchIntroSeen(storage);
-    const afterIntroHtml = renderAppMarkup({ localStorage: storage, matchMedia: media.matchMedia });
+    const afterIntroHtml = renderAppMarkup({ localStorage: storage, matchMedia: media.matchMedia }).html;
     expect(afterIntroHtml).toContain('<div class="eve-shell__body" aria-hidden="false">');
     expect(afterIntroHtml).not.toMatch(/<div class="eve-shell__body"[^>]*\binert\b/);
     expect(afterIntroHtml).not.toContain('app-shell--booting');
   });
 
   test('App.svelte passes replay and completeIntro to LaunchIntro and keeps DEFAULT_SETTINGS clean', () => {
-    const appSource = readFileSync(new URL('../src/renderer/app/App.svelte', import.meta.url), 'utf8');
-    expect(appSource).toContain('replay={introReplayed}');
-    expect(appSource).toContain('onComplete={completeIntro}');
+    const storage = createMemoryStorage();
+    const media = createMediaQueryController(false);
+
+    const firstRender = renderAppMarkup({ localStorage: storage, matchMedia: media.matchMedia });
+    expect(firstRender.launchIntroProps).toHaveLength(1);
+    expect(firstRender.launchIntroProps[0]!.replay).toBeFalse();
+    expect(typeof firstRender.launchIntroProps[0]!.onComplete).toBe('function');
+
+    firstRender.launchIntroProps[0]!.onComplete!();
+    expect(storage.getItem(LAUNCH_INTRO_SEEN_KEY)).toBe('1');
+
+    const replayStorage = createMemoryStorage();
+    const replayRender = renderAppMarkup({
+      localStorage: replayStorage,
+      matchMedia: createMediaQueryController(true).matchMedia,
+      triggerReplay: true,
+    });
+    expect(replayRender.launchIntroProps).toHaveLength(1);
+    expect(replayRender.launchIntroProps[0]!.replay).toBeTrue();
+    expect(typeof replayRender.launchIntroProps[0]!.onComplete).toBe('function');
+    expect(replayStorage.getItem(LAUNCH_INTRO_SEEN_KEY)).toBeNull();
+    replayRender.launchIntroProps[0]!.onComplete!();
+    expect(replayStorage.getItem(LAUNCH_INTRO_SEEN_KEY)).toBe('1');
     expect(Object.hasOwn(DEFAULT_SETTINGS, 'launchIntroSeen')).toBeFalse();
   });
 });
