@@ -9,7 +9,7 @@ const WEB_PACKAGE_TEMPLATE_SHA256 = "2c0c0ab1ce525caf6ef908502d3ec007430986c3022
 async function wrapWebPackageDownloads() {
   const template = join(dirname(require.resolve("app-builder-lib/package.json")), "templates/nsis/include/webPackage.nsh");
   const source = await readFile(template, "utf8");
-  const marker = "; Eve download UI wrapper v2 (before-pack.cjs)\n";
+  const marker = "; Eve download UI wrapper v3 (before-pack.cjs)\n";
   if (source.startsWith(marker)) return;
   if (source.startsWith("; Eve download UI wrapper")) {
     throw new Error("Reinstall app dependencies to restore the original electron-builder webPackage.nsh before applying the new Eve download UI wrapper.");
@@ -21,6 +21,7 @@ async function wrapWebPackageDownloads() {
     throw new Error(`Review the Eve download UI wrapper against electron-builder's webPackage.nsh (sha256 ${sha256}).`);
   }
   const calls = /^([ \t]*)(inetc::get[ \t]+[^\r\n]+)\r?$/gm;
+  const retryBox = /^([ \t]*Messagebox[ \t]+MB_RETRYCANCEL\|MB_ICONEXCLAMATION[ \t]+"[^"\r\n]+")[ \t]+(IDRETRY[ \t]+download\r?)$/gm;
 
   // Embedded /TRANSLATE takes eight strings. Progress gets kB then percent; remaining gets time, unit and plural suffix.
   // https://github.com/DigitalMediaServer/NSIS-INetC-plugin/blob/v1.0.5.7/Docs/Inetc/Readme.htm
@@ -30,8 +31,8 @@ async function wrapWebPackageDownloads() {
     '"Downloading Eve · %d kB (%d%%)" " · about %d %s%s left"',
   ].join(" ");
 
-  // Keep the pinned template's options and result handling. Only decorate the interactive calls.
-  const wrapped = source.replace(calls, (_, indent, call) => [
+  // Keep the pinned template's silent inetc calls intact; decorate interactive calls and fail closed in silent mode.
+  const wrappedCalls = source.replace(calls, (_, indent, call) => [
     "${If} ${Silent}",
     `  ${call}`,
     "${Else}",
@@ -40,6 +41,10 @@ async function wrapWebPackageDownloads() {
     "  Call eveEndDownload",
     "${EndIf}",
   ].map(line => indent + line).join("\n"));
+  const wrapped = wrappedCalls.replace(retryBox, "$1 /SD IDCANCEL $2");
+  if (wrapped === wrappedCalls) {
+    throw new Error("Expected retry Messagebox not found in electron-builder webPackage.nsh.");
+  }
 
   // Bun can hardlink dependency files to its cache. Replace only this checkout's directory entry.
   const temp = `${template}.${randomUUID()}.tmp`;

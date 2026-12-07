@@ -133,6 +133,7 @@ test('web packaging translates both interactive downloads and preserves the upst
     for (const [, , interactive] of downloads) {
       expect(interactive).toContain('/TRANSLATE "Downloading Eve" "Connecting to download Eve…" second minute hour s "Downloading Eve · %d kB (%d%%)" " · about %d %s%s left"');
     }
+    expect(wrapped).toMatch(/Messagebox MB_RETRYCANCEL\|MB_ICONEXCLAMATION "[^"\n]+" \/SD IDCANCEL IDRETRY download/);
 
     await beforePack(context);
     expect(readText(template)).toBe(wrapped);
@@ -158,6 +159,17 @@ test('installer include is installer-only and keeps the default app-running chec
   for (const forbidden of ['WriteReg', 'DeleteReg', 'SetShellVarContext', 'InstallDir', 'RequestExecutionLevel', 'Exec ']) {
     expect(script).not.toContain(forbidden);
   }
+});
+
+test('downloads and Retry reuse one nsDialogs timer host', () => {
+  const script = readText(join(appDir, 'build/installer.nsh'));
+  // Only the first download may create, replace or destroy the host.
+  const once = script.match(/\n( *)\$\{If\} \$eveDownloadTimerHost == ""\n[\s\S]*?\n\1\$\{EndIf\}\n/);
+  expect(once).not.toBeNull();
+  const changes = /nsDialogs::Create|(Pop|StrCpy) \$eveDownloadTimerHost|DestroyWindow\(p \$eveDownloadTimerHost\)/g;
+  const inside = once![0].match(changes) ?? [];
+  expect(inside.length).toBeGreaterThan(0);
+  expect(script.match(changes)).toEqual(inside);
 });
 
 test('pinned electron-builder templates still match the installer include assumptions', () => {
