@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { resolveConfig } from 'vite';
 import {
   ELECTRON_LAUNCH_REFUSED_MESSAGE,
   ElectronLaunchRefusedError,
@@ -168,6 +169,23 @@ describe('shared Electron launcher guard', () => {
     ).rejects.toThrow(/Failing probe exited 1: fixture is not mounted\nVite output:\n[\s\S]*VITE v/);
   }, 30_000);
 
+  test('vite fixture config uses root-relative forward-slash optimizeDeps entries that match HTML files', async () => {
+    const config = await resolveConfig(
+      { configFile: join(appRoot, 'tests', 'support', 'vite-fixture.config.mjs') },
+      'serve',
+    );
+    const entries = config.optimizeDeps.entries as string[];
+    expect(entries.length).toBeGreaterThan(0);
+    for (const pattern of entries) {
+      // tinyglobby (used by Vite's dep scan) returns [] for absolute or backslash patterns on Windows.
+      expect(isAbsolute(pattern)).toBeFalse();
+      expect(pattern.includes('\\')).toBeFalse();
+      const matches = Array.from(new Bun.Glob(pattern).scanSync({ cwd: appRoot }));
+      expect(matches.length).toBeGreaterThan(0);
+      expect(matches.every((match) => match.endsWith('.html'))).toBeTrue();
+    }
+  });
+
   test('startViteFixture serves moved UI fixtures without launching Electron', async () => {
     const { port, fixtureUrl, cacheDir, vite } = await startViteFixture('/tests/fixtures/ui/home-fixture.html', {
       readyTimeoutMs: 15_000,
@@ -181,6 +199,9 @@ describe('shared Electron launcher guard', () => {
       const scriptResponse = await fetch(`http://127.0.0.1:${port}/tests/fixtures/ui/home-fixture.ts`);
       expect(scriptResponse.ok).toBeTrue();
       expect(await scriptResponse.text()).toContain('HomeView.svelte');
+      // The wrapped handle must forward the live exitCode getter, not a snapshot taken at wrap time.
+      const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(vite), 'exitCode');
+      expect(typeof descriptor?.get).toBe('function');
     } finally {
       await vite.stop();
     }

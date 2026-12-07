@@ -12,11 +12,12 @@ export default defineConfig((env) =>
       root: appRoot,
       publicDir: resolve(appRoot, 'src/renderer/public'),
       ...(process.env.EVE_VITE_CACHE_DIR ? { cacheDir: resolve(process.env.EVE_VITE_CACHE_DIR) } : {}),
+      // Root-relative forward-slash globs: tinyglobby returns [] for absolute Windows backslash paths.
       optimizeDeps: {
         entries: [
-          resolve(appRoot, 'src/renderer/overlay/index.html'),
-          resolve(appRoot, 'src/renderer/app/index.html'),
-          resolve(appRoot, 'tests/fixtures/ui/*.html'),
+          'src/renderer/overlay/index.html',
+          'src/renderer/app/index.html',
+          'tests/fixtures/ui/*.html',
         ],
       },
       server: {

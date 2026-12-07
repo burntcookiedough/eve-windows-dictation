@@ -72,10 +72,16 @@ async function waitForFixtureMounted(window, context, timeoutMs = 5000) {
   throw unmountedFixtureError(context, lastPage);
 }
 
-async function waitForLogsSettled(window, state, timeoutMs = 3000) {
+async function waitForLogsSettled(window, state, logsExpanded, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const settled = await window.webContents.executeJavaScript(`(() => {
+      if (${JSON.stringify(!logsExpanded)}) {
+        // Collapsed: no loading row is rendered, so wait on the count badge leaving 'Loading'.
+        const count = document.querySelector('[data-server-logs-count]')?.textContent?.trim();
+        if (${JSON.stringify(state)} === 'managed-log-loading') return count === 'Loading';
+        return !!count && count !== 'Loading';
+      }
       const toggle = document.querySelector('[data-server-logs-toggle]');
       if (toggle?.getAttribute('aria-expanded') !== 'true') return false;
       if (${JSON.stringify(state)} === 'managed-log-loading') {
@@ -131,8 +137,8 @@ async function loadFixture(window, state, logsExpanded) {
   await waitForFixtureMounted(window, `load ${state}`);
   if (logsExpanded) {
     await window.webContents.executeJavaScript(`document.querySelector('[data-server-logs-toggle]')?.click()`);
-    await waitForLogsSettled(window, state);
   }
+  await waitForLogsSettled(window, state, logsExpanded);
 }
 
 async function measure(window, state, logsExpanded, zoom) {

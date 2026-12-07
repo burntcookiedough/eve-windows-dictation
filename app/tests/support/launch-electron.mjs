@@ -439,7 +439,9 @@ export async function startViteFixture(
         port,
         fixtureUrl,
         cacheDir,
-        vite: { ...vite, stop: stopVite },
+        vite: Object.create(vite, {
+          stop: { value: stopVite, enumerable: true },
+        }),
         viteOutput: () => redactFixturePaths(outputTail, cwd),
       };
     }
