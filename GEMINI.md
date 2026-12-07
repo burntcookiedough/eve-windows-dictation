@@ -5,6 +5,7 @@ Read [AGENTS.md](AGENTS.md) first. It is the source of truth; this file adds rul
 Pick your role skill (copies are also installed in `~/.gemini/config/skills/`):
 - implementation or fix: [.agent/skills/eve-implement/SKILL.md](.agent/skills/eve-implement/SKILL.md)
 - review or diagnosis: [.agent/skills/eve-review/SKILL.md](.agent/skills/eve-review/SKILL.md)
+- verification or CI evidence: [.agent/skills/verify-eve/SKILL.md](.agent/skills/verify-eve/SKILL.md)
 
 ## Never
 
