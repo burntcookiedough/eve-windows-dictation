@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 
 import app as app_module
 from config import Settings
-from transcription import model_download
+from transcription import model_download, owned_models
 from transcription.engines import whisper
 from transcription.model_runtime import ModelRuntime
 from transcription.owned_models import RECORD_FILE_NAME, claim_new_download, remove_owned_models
@@ -56,7 +57,7 @@ def _download(hub: Path, repo_id: str, size: int = 64) -> Path:
     return _write_model(hub, repo_id, size)
 
 
-def _record(hub: Path) -> dict[str, int]:
+def _record(hub: Path) -> dict[str, list[int]]:
     path = hub.parent / "profile" / RECORD_FILE_NAME
     return json.loads(path.read_text(encoding="utf-8"))["repos"] if path.exists() else {}
 
@@ -78,7 +79,7 @@ def test_removes_only_eve_owned_unused_models(cache: Path) -> None:
     other_app = _write_model(cache, "someone/other-model")
     record_path = cache.parent / "profile" / RECORD_FILE_NAME
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    record["repos"][LARGE] -= 1  # the folder no longer matches: someone recreated it
+    record["repos"][LARGE][2] -= 1  # the folder no longer matches: someone recreated it
     record_path.write_text(json.dumps(record), encoding="utf-8")
 
     result = remove_owned_models({"medium"})
@@ -88,14 +89,104 @@ def test_removes_only_eve_owned_unused_models(cache: Path) -> None:
     assert result.failed == []
     assert result.freed_bytes == 102
     assert not small.exists()
+    assert list(cache.glob("*.eve-removing-*")) == []
     assert medium.exists() and large.exists() and tiny.exists() and other_app.exists()
     assert set(_record(cache)) == {MEDIUM}
+
+
+def test_a_recreated_folder_is_kept_even_with_the_old_creation_time(cache: Path, monkeypatch) -> None:
+    small = _download(cache, SMALL)
+    claimed_creation_time = _record(cache)[SMALL][2]
+    shutil.rmtree(small)
+    _write_model(cache, SMALL)  # another tool recreates the folder
+    real_lstat = os.lstat
+
+    class Tunneled:
+        """NTFS tunneling can hand a recreated folder the old creation time."""
+
+        def __init__(self, info: os.stat_result) -> None:
+            self._info = info
+
+        def __getattr__(self, name: str):
+            return claimed_creation_time if name == "st_ctime_ns" else getattr(self._info, name)
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        # The recreated folder keeps the old creation time wherever it is moved.
+        return Tunneled(info) if Path(os.fspath(path)).name.startswith(small.name) else info
+
+    monkeypatch.setattr(owned_models.os, "lstat", lstat)
+    result = remove_owned_models(set())
+    monkeypatch.undo()
+
+    assert result.removed == []
+    assert small.exists()
+
+
+def test_a_folder_swapped_after_the_check_is_put_back_whole(cache: Path, monkeypatch) -> None:
+    small = _download(cache, SMALL)
+    real_identity = owned_models._folder_identity
+    swapped: list[Path] = []
+
+    def identity_then_swap(path: Path):
+        identity = real_identity(path)
+        if path == small and not swapped:
+            shutil.rmtree(small)
+            _write_model(cache, SMALL)
+            (small / "other-app.txt").write_text("keep", encoding="utf-8")
+            swapped.append(path)
+        return identity
+
+    monkeypatch.setattr(owned_models, "_folder_identity", identity_then_swap)
+    result = remove_owned_models(set())
+
+    assert swapped and result.removed == []
+    assert (small / "other-app.txt").exists()
+    assert list(cache.glob("*.eve-removing-*")) == []
+    assert SMALL not in _record(cache)
+
+
+def test_a_folder_that_cannot_be_fully_deleted_is_put_back_for_a_retry(cache: Path, monkeypatch) -> None:
+    small = _download(cache, SMALL)
+    monkeypatch.setattr(owned_models.shutil, "rmtree", lambda *_args, **_kwargs: None)
+
+    result = remove_owned_models(set())
+
+    assert result.failed == ["small"] and result.removed == []
+    assert small.exists()
+    assert list(cache.glob("*.eve-removing-*")) == []
+    assert SMALL in _record(cache)
+
+
+def test_a_folder_another_tool_creates_during_the_claim_is_never_recorded(cache: Path, monkeypatch) -> None:
+    small = _repo_dir(cache, SMALL)
+    real_identity = owned_models._folder_identity
+
+    def identity_then_other_tool_wins(path: Path):
+        identity = real_identity(path)
+        small.mkdir()  # another tool creates the real folder before Eve renames its own into place
+        return identity
+
+    monkeypatch.setattr(owned_models, "_folder_identity", identity_then_other_tool_wins)
+    claim_new_download(SMALL)
+
+    assert small.exists()
+    assert SMALL not in _record(cache)
+    assert list(cache.glob("*.eve-claiming-*")) == []
+
+
+def test_a_claimed_folder_is_recorded_with_its_own_identity(cache: Path) -> None:
+    claim_new_download(SMALL)
+
+    assert _record(cache)[SMALL] == owned_models._folder_identity(_repo_dir(cache, SMALL))
+    assert list(cache.glob("*.eve-claiming-*")) == []
 
 
 def test_a_record_naming_a_repo_outside_the_catalog_removes_nothing(cache: Path) -> None:
     other_app = _write_model(cache, "someone/other-model")
     record_path = cache.parent / "profile" / RECORD_FILE_NAME
-    identity = os.lstat(other_app).st_ctime_ns
+    info = os.lstat(other_app)
+    identity = [info.st_dev, info.st_ino, info.st_ctime_ns]
     record_path.write_text(json.dumps({"version": 1, "repos": {"someone/other-model": identity}}), encoding="utf-8")
 
     assert remove_owned_models(set()).removed == []

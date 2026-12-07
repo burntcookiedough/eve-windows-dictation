@@ -554,7 +554,7 @@
       modelRemovalMessage = MODEL_REMOVAL_FAILED_MESSAGE;
     } finally {
       modelRemovalOperating = false;
-      closeSettingsSheet();
+      if (activeSheet === 'removeModels') closeSettingsSheet();
     }
   }
 
@@ -1525,7 +1525,8 @@
 >
   {#if activeSheet === 'removeModels'}
     <p class="settings-note">
-      Eve keeps the model dictation is using, and never deletes models other apps put in the shared Hugging Face cache.
+      Eve deletes only model folders it created itself. It keeps the model dictation is using and any model that was
+      already in the shared Hugging Face cache. Other apps may also use a model Eve downloaded; they would download it again.
       A removed model downloads again when you choose it under Speech model.
     </p>
     <div class="settings-action-row">
