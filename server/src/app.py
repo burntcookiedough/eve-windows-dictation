@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, WebSocket
@@ -37,6 +38,7 @@ from transcription.factory import (
     whisper_config_from_settings,
 )
 from transcription.model_download import get_model_download_state
+from transcription.owned_models import remove_owned_models
 from transcription.processor import shutdown_executor
 from runtime_paths import registered_gpu_pack_id
 from version import SERVER_VERSION
@@ -299,6 +301,17 @@ def create_app() -> FastAPI:
                 "with the current model."
             )
         return response
+
+    @app.post("/models/remove-downloaded")
+    async def remove_downloaded_models() -> dict:
+        try:
+            result = await get_model_runtime().run_while_idle(remove_owned_models)
+        except RuntimeError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="A speech model is loading. Try again when it's ready.",
+            ) from error
+        return asdict(result)
 
     @app.websocket("/transcribe")
     async def transcribe(websocket: WebSocket) -> None:

@@ -572,6 +572,11 @@ export interface ServerSettingsResponse {
   note?: string;
 }
 
+/** Outcome of removing the speech models Eve downloaded; model IDs come from the catalog. */
+export type RemoveDownloadedModelsResult =
+  | { status: 'done'; removed: string[]; keptInUse: string[]; failed: string[]; freedBytes: number }
+  | { status: 'busy' };
+
 // Window bounds for position/size persistence
 export interface WindowBounds {
   x: number;

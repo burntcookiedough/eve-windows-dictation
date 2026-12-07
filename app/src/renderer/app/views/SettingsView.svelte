@@ -14,6 +14,7 @@
   import ServerView from './ServerView.svelte';
   import { hasPendingCompatibilityChanges, presetMatchesReadyEngine, presetPatch, speechModelPresetsFromCatalog, stagedPresetFromPending, type SpeechModelPreset } from '../speech-model-presets';
   import { getServerStatusPhase, selectGpuFallbackWarning, serverStatusState } from '../server-status';
+  import { MODEL_REMOVAL_FAILED_MESSAGE, closeUnlessRemoving, describeModelRemoval } from '../model-removal';
   import {
     recoverInterruptedManagedPreparation,
     serverSettingsStateKey,
@@ -129,7 +130,10 @@
   let hotwordEntries = $derived(parseHotwordsCsl(settings.hotwordsCsl));
   let hotwordCount = $derived(hotwordEntries.length);
   let hasHotwordOverflowWarning = $derived(hotwordCount > HOTWORDS_WARNING_THRESHOLD);
-  let activeSheet = $state<'model' | 'vocabulary' | 'removeGpuPack' | null>(null);
+  let activeSheet = $state<'model' | 'vocabulary' | 'removeGpuPack' | 'removeModels' | null>(null);
+  let modelRemovalOperating = $state(false);
+  let modelRemovalMessage = $state('');
+  let modelRemovalOfferDownload = $state(false);
   let vocabularyDraft = $state('');
   let vocabularyEnabledDraft = $state(false);
   let vocabularyEntries = $derived(parseHotwordsCsl(vocabularyDraft));
@@ -547,6 +551,23 @@
       try { gpuPackState = await window.murmurMain.getGpuPackState(); } catch {}
     } finally {
       gpuPackOperating = false;
+    }
+  }
+
+  async function confirmRemoveModels(): Promise<void> {
+    if (modelRemovalOperating) return;
+    modelRemovalOperating = true;
+    modelRemovalMessage = '';
+    modelRemovalOfferDownload = false;
+    try {
+      const result = await window.murmurMain.removeDownloadedModels();
+      modelRemovalMessage = describeModelRemoval(result, modelCatalog);
+      modelRemovalOfferDownload = result.status === 'done' && result.removed.length > 0;
+    } catch {
+      modelRemovalMessage = MODEL_REMOVAL_FAILED_MESSAGE;
+    } finally {
+      modelRemovalOperating = false;
+      if (activeSheet === 'removeModels') closeSettingsSheet();
     }
   }
 
@@ -1246,6 +1267,19 @@
           open={advancedSettingsNeedAttention}
         >
           <div data-advanced-settings class="settings-advanced">
+            <SettingsRow label="Downloaded models" description="Free disk space used by speech models Eve downloaded.">
+              <button type="button" data-model-remove class="settings-link" onclick={() => activeSheet = 'removeModels'} disabled={modelRemovalOperating}>
+                {modelRemovalOperating ? 'removing…' : 'remove downloaded models'}
+              </button>
+            </SettingsRow>
+            {#if modelRemovalMessage}
+              <p data-model-removal-status role="status" class="settings-note">
+                {modelRemovalMessage}
+                {#if modelRemovalOfferDownload}
+                  <button type="button" class="settings-link" onclick={openModelSheet}>choose model</button>
+                {/if}
+              </p>
+            {/if}
             {#if !serverConnected}
               <p class="settings-note">Language settings are available once speech setup finishes.</p>
             {:else if !serverSettings}
@@ -1518,6 +1552,30 @@
         aria-busy={gpuPackOperating}
       >
         {gpuPackOperating ? 'removing…' : 'remove'}
+      </button>
+    </div>
+  {/if}
+</SettingsBottomSheet>
+
+<SettingsBottomSheet
+  open={activeSheet === 'removeModels'}
+  title="Remove downloaded models?"
+  description="Delete the speech models Eve downloaded to free disk space."
+  onClose={closeUnlessRemoving(() => modelRemovalOperating, closeSettingsSheet)}
+>
+  {#if activeSheet === 'removeModels'}
+    <p class="settings-note">
+      Eve deletes only model folders it created itself. It keeps the model dictation is using and any model that was
+      already in the shared Hugging Face cache. Other apps may also use a model Eve downloaded; they would download it again.
+      A removed model downloads again when you choose it under Speech model.
+    </p>
+    <div class="settings-action-row">
+      <span class="settings-footer-spacer"></span>
+      <button type="button" class="settings-link settings-secondary-link" onclick={closeSettingsSheet} disabled={modelRemovalOperating} data-sheet-initial-focus>
+        cancel
+      </button>
+      <button type="button" data-model-confirm-remove class="settings-primary-action" onclick={confirmRemoveModels} disabled={modelRemovalOperating} aria-busy={modelRemovalOperating}>
+        {modelRemovalOperating ? 'removing…' : 'remove'}
       </button>
     </div>
   {/if}
