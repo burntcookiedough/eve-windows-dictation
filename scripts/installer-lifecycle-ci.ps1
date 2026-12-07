@@ -17,6 +17,8 @@ $script:CandidateVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '.
 $script:OwnedAppPid = $null
 $script:OwnedServerPid = $null
 $script:CurrentInstallDir = $null
+$script:SilentDownloadServer = $null
+$script:SilentDownloadProbe = $null
 
 function Write-Step {
     param([Parameter(Mandatory)][string]$Message)
@@ -81,6 +83,10 @@ function Get-UninstallKeyPath {
     return "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$script:ProductGuid"
 }
 
+function Get-MachineUninstallKeyPath {
+    return "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$script:ProductGuid"
+}
+
 function Resolve-RegistryUninstallerPath {
     param(
         [Parameter(Mandatory)]$Entry,
@@ -119,7 +125,7 @@ function Resolve-RegistryUninstallerPath {
 function Assert-RegistryState {
     param([string]$ExpectedVersion)
     $keyPath = Get-UninstallKeyPath
-    $machineKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$script:ProductGuid"
+    $machineKey = Get-MachineUninstallKeyPath
     if (-not $ExpectedVersion) {
         if ((Test-Path -LiteralPath $keyPath) -or (Test-Path -LiteralPath $machineKey)) { throw 'Eve uninstall registry entry remains after uninstall.' }
         return
@@ -535,6 +541,407 @@ function Uninstall-Current {
     Write-Step "Eve $Version uninstalled; HKCU uninstall entry and shortcut are gone, synthetic data remains."
 }
 
+function Get-SilentDownloadServerScript {
+    return @'
+import json
+import os
+import socket
+import struct
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+payload_path = Path(sys.argv[1])
+mode_file = Path(sys.argv[2])
+stats_file = Path(sys.argv[3])
+ready_file = Path(sys.argv[4])
+lock = threading.Lock()
+
+
+def read_mode() -> str:
+    try:
+        return mode_file.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return "fail"
+
+
+def record_stat(entry: dict) -> None:
+    line = json.dumps(entry, separators=(",", ":")) + "\n"
+    with lock:
+        with stats_file.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def do_GET(self) -> None:  # noqa: N802
+        mode = read_mode()
+        req_name = self.path.split("?", 1)[0].rsplit("/", 1)[-1]
+        if req_name != payload_path.name or not payload_path.is_file():
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            record_stat({"path": self.path, "mode": mode, "status": 404, "bytesSent": 0, "dropped": False})
+            return
+
+        if mode == "fail":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            record_stat({"path": self.path, "mode": mode, "status": 404, "bytesSent": 0, "dropped": False})
+            return
+
+        size = payload_path.stat().st_size
+        if mode == "drop":
+            partial_len = max(1, min(65536, size - 1)) if size > 1 else 0
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            sent = 0
+            if partial_len > 0:
+                with payload_path.open("rb") as src:
+                    chunk = src.read(partial_len)
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                sent = len(chunk)
+                time.sleep(0.05)
+            record_stat({"path": self.path, "mode": mode, "status": 200, "bytesSent": sent, "dropped": True})
+            try:
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            except OSError:
+                pass
+            self.close_connection = True
+            return
+
+        if mode != "ok":
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            record_stat({"path": self.path, "mode": mode, "status": 500, "bytesSent": 0, "dropped": False})
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        sent = 0
+        try:
+            with payload_path.open("rb") as src:
+                while chunk := src.read(65536):
+                    self.wfile.write(chunk)
+                    sent += len(chunk)
+            self.wfile.flush()
+        finally:
+            record_stat({"path": self.path, "mode": mode, "status": 200, "bytesSent": sent, "dropped": False})
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+tmp_ready = ready_file.with_suffix(".tmp")
+tmp_ready.write_text(str(server.server_address[1]), encoding="utf-8")
+os.replace(tmp_ready, ready_file)
+server.serve_forever()
+'@
+}
+
+function Start-SilentDownloadServer {
+    param(
+        [Parameter(Mandatory)][string]$PayloadPath,
+        [Parameter(Mandatory)][string]$WorkDir,
+        [string]$PythonExe = ''
+    )
+    if (-not $PythonExe) {
+        $PythonExe = (& uv python find 3.11.17).Trim()
+    }
+    if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+        throw 'Python executable unavailable for the local silent-download server.'
+    }
+    New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
+    $modeFile = Join-Path $WorkDir 'mode.txt'
+    $statsFile = Join-Path $WorkDir 'stats.jsonl'
+    $readyFile = Join-Path $WorkDir 'ready.port'
+    $serverFile = Join-Path $WorkDir 'serve.py'
+    Remove-Item -LiteralPath $readyFile, $statsFile -Force -ErrorAction SilentlyContinue
+    [System.IO.File]::WriteAllText($modeFile, 'ok', [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($serverFile, (Get-SilentDownloadServerScript), [System.Text.UTF8Encoding]::new($false))
+
+    $proc = Start-Process -FilePath $PythonExe -ArgumentList @('-I', $serverFile, $PayloadPath, $modeFile, $statsFile, $readyFile) -WindowStyle Hidden -PassThru
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        if ($proc.HasExited) {
+            throw "Local silent-download server exited prematurely with code $($proc.ExitCode)."
+        }
+        if (Test-Path -LiteralPath $readyFile -PathType Leaf) {
+            $rawPort = (Get-Content -LiteralPath $readyFile -Raw).Trim()
+            $parsedPort = 0
+            if ([int]::TryParse($rawPort, [ref]$parsedPort) -and $parsedPort -ge 1 -and $parsedPort -le 65535) {
+                $server = [pscustomobject]@{
+                    Process     = $proc
+                    Port        = $parsedPort
+                    ModeFile    = $modeFile
+                    StatsFile   = $statsFile
+                    PayloadPath = $PayloadPath
+                }
+                $script:SilentDownloadServer = $server
+                return $server
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    throw 'Local silent-download server did not report a listening port within 15 seconds.'
+}
+
+function Stop-SilentDownloadServer {
+    if ($null -ne $script:SilentDownloadServer) {
+        $proc = $script:SilentDownloadServer.Process
+        if ($proc -and -not $proc.HasExited) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            $null = $proc.WaitForExit(5000)
+        }
+        if ($proc) { $proc.Dispose() }
+        $script:SilentDownloadServer = $null
+    }
+}
+
+function New-SilentDownloadProbeBuild {
+    $probeDir = Join-Path $script:RunRoot 'network-probe'
+    $probeBuildDir = Join-Path $probeDir 'build'
+    $probeStubDir = Join-Path $probeDir 'stub'
+    $payloadName = "murmur-$script:CandidateVersion-x64.nsis.7z"
+    $probePayloadPath = Join-Path $probeDir $payloadName
+    New-Item -ItemType Directory -Path $probeDir, $probeBuildDir, $probeStubDir | Out-Null
+
+    $server = Start-SilentDownloadServer -PayloadPath $probePayloadPath -WorkDir (Join-Path $probeDir 'server')
+    $url = "http://127.0.0.1:$($server.Port)/$payloadName"
+
+    $appDir = Join-Path $script:RepoRoot 'app'
+    $winUnpacked = Join-Path $appDir 'release\win-unpacked'
+    if (-not (Test-Path -LiteralPath $winUnpacked -PathType Container)) {
+        throw "Candidate win-unpacked directory is missing: $winUnpacked"
+    }
+
+    $previousOut = $env:EVE_PROBE_OUT_DIR
+    $previousUrl = $env:EVE_PROBE_URL
+    $previousUnpacked = $env:EVE_PROBE_PREPACKAGED
+    Push-Location $appDir
+    try {
+        $env:EVE_PROBE_OUT_DIR = $probeBuildDir
+        $env:EVE_PROBE_URL = $url
+        $env:EVE_PROBE_PREPACKAGED = $winUnpacked
+        $buildJs = @'
+const beforePack = require('./scripts/before-pack.cjs');
+(async () => {
+  await beforePack({ electronPlatformName: 'win32', targets: [{ name: 'nsis-web' }] });
+  await require('electron-builder').build({
+    win: ['nsis-web'],
+    publish: 'never',
+    prepackaged: process.env.EVE_PROBE_PREPACKAGED,
+    config: {
+      directories: { output: process.env.EVE_PROBE_OUT_DIR },
+      win: { signExecutable: false },
+      nsisWeb: { appPackageUrl: process.env.EVE_PROBE_URL },
+    },
+  });
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+'@
+        & node -e $buildJs
+        if ($LASTEXITCODE -ne 0) { throw "Silent download probe packaging failed with exit code $LASTEXITCODE." }
+    } finally {
+        Pop-Location
+        $env:EVE_PROBE_OUT_DIR = $previousOut
+        $env:EVE_PROBE_URL = $previousUrl
+        $env:EVE_PROBE_PREPACKAGED = $previousUnpacked
+    }
+
+    $builtDir = Join-Path $probeBuildDir 'nsis-web'
+    $builtExe = Join-Path $builtDir "Eve.Web.Setup.$script:CandidateVersion.exe"
+    $builtPayload = Join-Path $builtDir $payloadName
+    if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf) -or -not (Test-Path -LiteralPath $builtPayload -PathType Leaf)) {
+        throw 'Silent download probe build did not produce the expected installer stub and payload.'
+    }
+    $stubInstaller = Join-Path $probeStubDir "Eve.Web.Setup.$script:CandidateVersion.exe"
+    Move-Item -LiteralPath $builtExe -Destination $stubInstaller -Force
+    Move-Item -LiteralPath $builtPayload -Destination $probePayloadPath -Force
+    Remove-Item -LiteralPath $probeBuildDir -Recurse -Force
+
+    $script:SilentDownloadProbe = [pscustomobject]@{
+        ProbeDir      = $probeDir
+        StubInstaller = $stubInstaller
+        PayloadPath   = $probePayloadPath
+        Server        = $server
+    }
+    Write-Step "Built localhost silent-download probe installer targeting $url."
+}
+
+function Assert-SilentDownloadServerOutcome {
+    param(
+        [Parameter(Mandatory)]$Server,
+        [Parameter(Mandatory)][int]$SkipCount,
+        [Parameter(Mandatory)][ValidateSet('ok', 'fail', 'drop')][string]$Mode,
+        [Parameter(Mandatory)][string]$PayloadName,
+        [Parameter(Mandatory)][long]$PayloadSize
+    )
+    $allLines = if (Test-Path -LiteralPath $Server.StatsFile -PathType Leaf) {
+        @(Get-Content -LiteralPath $Server.StatsFile -ErrorAction Stop | Where-Object { $_.Trim() })
+    } else {
+        @()
+    }
+    $newLines = @($allLines | Select-Object -Skip $SkipCount)
+    $events = @($newLines | ForEach-Object { $_ | ConvertFrom-Json })
+    $matching = @($events | Where-Object { ([string]$_.path).Split('?')[0].Split('/')[-1] -ceq $PayloadName })
+    if ($matching.Count -eq 0) {
+        throw "Local HTTP server received no download request for '$PayloadName' during '$Mode' mode."
+    }
+    switch ($Mode) {
+        'ok' {
+            $completed = @($matching | Where-Object { [int]$_.status -eq 200 -and -not [bool]$_.dropped -and [long]$_.bytesSent -eq $PayloadSize })
+            if ($completed.Count -eq 0) {
+                throw "Local HTTP server did not complete serving '$PayloadName' ($PayloadSize bytes) in 'ok' mode."
+            }
+        }
+        'fail' {
+            $served = @($matching | Where-Object { [int]$_.status -eq 200 })
+            $failed = @($matching | Where-Object { [int]$_.status -eq 404 })
+            if ($served.Count -gt 0 -or $failed.Count -eq 0) {
+                throw "Local HTTP server did not return an expected 404 failure for '$PayloadName' in 'fail' mode."
+            }
+        }
+        'drop' {
+            $dropped = @($matching | Where-Object { [int]$_.status -eq 200 -and [bool]$_.dropped -and [long]$_.bytesSent -gt 0 -and [long]$_.bytesSent -lt $PayloadSize })
+            $full = @($matching | Where-Object { [int]$_.status -eq 200 -and -not [bool]$_.dropped -and [long]$_.bytesSent -eq $PayloadSize })
+            if ($full.Count -gt 0 -or $dropped.Count -eq 0) {
+                throw "Local HTTP server did not drop the payload connection mid-transfer in 'drop' mode."
+            }
+        }
+    }
+}
+
+function Assert-NoInstallLeftBehind {
+    param([Parameter(Mandatory)][string]$InstallDir)
+    if (Test-Path -LiteralPath $InstallDir) {
+        $leftoverFiles = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File -Force -ErrorAction SilentlyContinue)
+        if ($leftoverFiles.Count -ne 0) {
+            throw "Failed web install left $($leftoverFiles.Count) file(s) behind in '$InstallDir'."
+        }
+    }
+    Assert-RegistryState -ExpectedVersion ''
+    $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+    $links = @(Get-ChildItem -LiteralPath $startMenu -Filter 'Eve.lnk' -File -Recurse -ErrorAction SilentlyContinue)
+    if ($links.Count -ne 0) {
+        throw 'Failed web install left an Eve Start Menu shortcut behind.'
+    }
+}
+
+function Invoke-SilentNetworkDownloadAttempt {
+    param(
+        [Parameter(Mandatory)][string]$Installer,
+        [Parameter(Mandatory)][string]$InstallDir,
+        [Parameter(Mandatory)][ValidateSet('ok', 'fail', 'drop')][string]$Mode,
+        [Parameter(Mandatory)][int]$ExpectedExitCode,
+        [Parameter(Mandatory)]$Server,
+        [int]$TimeoutSeconds = 300
+    )
+    if (-not (Assert-PathWithin -Path $Installer -Root $script:RunRoot) -or -not (Assert-PathWithin -Path $InstallDir -Root $script:RunRoot)) {
+        throw 'Installer and install destination must stay inside the unique runner temp directory.'
+    }
+    $stubDir = Split-Path -Parent $Installer
+    if (@(Get-ChildItem -LiteralPath $stubDir -Filter '*.nsis.7z' -File -ErrorAction SilentlyContinue).Count -ne 0) {
+        throw "Silent network download stub directory must not contain a local .nsis.7z payload: $stubDir"
+    }
+
+    $statsBefore = if (Test-Path -LiteralPath $Server.StatsFile -PathType Leaf) {
+        @(Get-Content -LiteralPath $Server.StatsFile -ErrorAction Stop | Where-Object { $_.Trim() }).Count
+    } else {
+        0
+    }
+    [System.IO.File]::WriteAllText($Server.ModeFile, $Mode, [System.Text.UTF8Encoding]::new($false))
+
+    $process = Start-Process -FilePath $Installer -ArgumentList @('/S', "/D=$InstallDir") -WorkingDirectory $stubDir -WindowStyle Hidden -PassThru
+    $null = $process.Handle
+    try {
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            $statsTail = if (Test-Path -LiteralPath $Server.StatsFile -PathType Leaf) {
+                (@(Get-Content -LiteralPath $Server.StatsFile -ErrorAction SilentlyContinue | Select-Object -Skip $statsBefore) -join '; ')
+            } else { 'none' }
+            throw "Silent network installer ($Mode) timed out after ${TimeoutSeconds}s (server events: $statsTail)."
+        }
+        $exitCode = $process.ExitCode
+    } finally {
+        $process.Dispose()
+    }
+    if ($exitCode -ne $ExpectedExitCode) {
+        throw "Silent network installer ($Mode) returned exit code $exitCode; expected $ExpectedExitCode."
+    }
+    $payloadSize = (Get-Item -LiteralPath $Server.PayloadPath).Length
+    $payloadName = Split-Path -Leaf $Server.PayloadPath
+    Assert-SilentDownloadServerOutcome -Server $Server -SkipCount $statsBefore -Mode $Mode -PayloadName $payloadName -PayloadSize $payloadSize
+}
+
+function Invoke-SilentNetworkDownloadCase {
+    if ($null -eq $script:SilentDownloadProbe) {
+        throw 'Silent download probe build is missing.'
+    }
+    Set-CandidatePhaseStatus -PhaseName 'candidate_silent_network_download' -Status 'started'
+    $probe = $script:SilentDownloadProbe
+    $networkProfileRoot = Join-Path $script:RunRoot 'network-profile'
+    $networkEveDir = Join-Path $networkProfileRoot 'Eve'
+    New-Item -ItemType Directory -Path $networkEveDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $networkEveDir 'installer-lifecycle-sentinel.txt') -Value 'eve-alpha7-profile-sentinel' -NoNewline
+
+    $previousProfileRoot = $script:ProfileRoot
+    $previousInstallDir = $script:CurrentInstallDir
+    try {
+        $script:ProfileRoot = $networkProfileRoot
+
+        Write-Step 'Running silent web install from the local HTTP payload server (expecting exit 0).'
+        $okInstallDir = Join-Path $script:RunRoot 'network-install-ok\Programs\Eve'
+        $script:CurrentInstallDir = $okInstallDir
+        Invoke-SilentNetworkDownloadAttempt -Installer $probe.StubInstaller -InstallDir $okInstallDir -Mode 'ok' -ExpectedExitCode 0 -Server $probe.Server
+        Assert-Installed -Version $script:CandidateVersion -VerifyCandidatePayload
+        Uninstall-Current -Version $script:CandidateVersion
+
+        Write-Step 'Running silent web install against a failing 404 URL (expecting exit 2 and clean state).'
+        $failInstallDir = Join-Path $script:RunRoot 'network-install-fail\Programs\Eve'
+        $script:CurrentInstallDir = $failInstallDir
+        Invoke-SilentNetworkDownloadAttempt -Installer $probe.StubInstaller -InstallDir $failInstallDir -Mode 'fail' -ExpectedExitCode 2 -Server $probe.Server -TimeoutSeconds 120
+        Assert-NoInstallLeftBehind -InstallDir $failInstallDir
+
+        Write-Step 'Running silent web install against a dropped HTTP connection (expecting exit 2 and clean state).'
+        $dropInstallDir = Join-Path $script:RunRoot 'network-install-drop\Programs\Eve'
+        $script:CurrentInstallDir = $dropInstallDir
+        Invoke-SilentNetworkDownloadAttempt -Installer $probe.StubInstaller -InstallDir $dropInstallDir -Mode 'drop' -ExpectedExitCode 2 -Server $probe.Server -TimeoutSeconds 120
+        Assert-NoInstallLeftBehind -InstallDir $dropInstallDir
+
+        Set-CandidatePhaseStatus -PhaseName 'candidate_silent_network_download' -Status 'passed'
+        Write-Step 'Silent nsis-web HTTP download succeeded and uninstalled cleanly; 404 and dropped-connection failures exited 2 with no install or registry entry left.'
+    } finally {
+        Stop-SilentDownloadServer
+        if ($probe.ProbeDir -and (Test-Path -LiteralPath $probe.ProbeDir)) {
+            Remove-Item -LiteralPath $probe.ProbeDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $script:SilentDownloadProbe = $null
+        $script:ProfileRoot = $previousProfileRoot
+        $script:CurrentInstallDir = $previousInstallDir
+    }
+}
+
 function Move-And-CleanBuildOutput {
     param([Parameter(Mandatory)][string]$CandidateDir)
     $source = Join-Path $PSScriptRoot '..\app\release\nsis-web'
@@ -623,6 +1030,7 @@ if ($Mode -eq 'RetainedHistory') {
 }
 try {
     Assert-NoNvidiaDriver
+    New-SilentDownloadProbeBuild
     Move-And-CleanBuildOutput -CandidateDir $script:CandidateArtifactDir
     $baselines = @(Get-UpgradeBaselines)
     Set-CandidatePhaseStatus -PhaseName 'baseline_download' -Status 'started'
@@ -660,6 +1068,7 @@ try {
         }
     }
     Set-CandidatePhaseStatus -PhaseName 'qa_profile_setup' -Status 'passed'
+    Invoke-SilentNetworkDownloadCase
 
     $earlierProfileSentinels = @()
     foreach ($baseline in $baselines) {
@@ -750,7 +1159,7 @@ try {
     throw
 } finally {
     try {
-        Stop-TestProcesses
+        try { Stop-TestProcesses } finally { Stop-SilentDownloadServer }
         if (Test-Path -LiteralPath $candidateStatusPath -PathType Leaf) {
             Set-CandidatePhaseStatus -PhaseName 'cleanup' -Status 'passed'
         }
