@@ -19,6 +19,9 @@ from scripts.validation_harness import normalize_text
 
 CONFIGS = ("far-quiet", "far-moderate", "close-moderate", "close-quiet", "gpu-close-quiet")
 IMMEDIATE_STOP_WINDOW_MS = 400
+MAX_SAMPLE_GAP_S = 2.5
+SAMPLE_BOUNDARY_TOLERANCE_S = 2
+LONG_CAPTURE_DURATION_S = 1800
 CANDIDATE = {
     "release_tag": "v0.9.0-beta.3",
     "commit": "23f123f7a2823e07e409013cdaa2312ec5e8c25b",
@@ -182,6 +185,52 @@ def percentile_status(values, expected, targets):
     return "OPEN"
 
 
+def is_finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def long_rss_window_valid(resources):
+    """Validate sampled Long RSS window bounds when the evidence carries them."""
+    window = resources.get("long_rss_window")
+    if window is None:
+        return None
+    if not isinstance(window, dict) or (resources.get("long_sample_errors") or 0) > 0:
+        return False
+    sample_count = resources.get("long_window_sample_count")
+    if type(sample_count) is not int or sample_count < 1:
+        return False
+    duration = window.get("duration_s")
+    sampled = window.get("sampled_s")
+    stop_elapsed = window.get("stop_elapsed_s")
+    start_gap = window.get("start_gap_s")
+    end_gap = window.get("end_gap_s")
+    max_gap = window.get("max_gap_s")
+    if not all(is_finite_number(value) for value in (duration, sampled, stop_elapsed, start_gap, end_gap)):
+        return False
+    if sample_count > 1 and not is_finite_number(max_gap):
+        return False
+    return (
+        duration >= 0
+        and sampled >= 0
+        and 0 <= start_gap <= SAMPLE_BOUNDARY_TOLERANCE_S
+        and 0 <= end_gap <= SAMPLE_BOUNDARY_TOLERANCE_S
+        and abs(stop_elapsed - LONG_CAPTURE_DURATION_S) <= SAMPLE_BOUNDARY_TOLERANCE_S
+        and 0 <= stop_elapsed <= duration
+        and (sample_count <= 1 or 0 <= max_gap <= MAX_SAMPLE_GAP_S)
+    )
+
+
+def format_long_rss_window(rss_window):
+    parts = []
+    if is_finite_number(rss_window.get("duration_s")):
+        parts.append(f"{rss_window['duration_s']:.1f}s")
+    if is_finite_number(rss_window.get("max_gap_s")):
+        parts.append(f"max gap {rss_window['max_gap_s']:.2f}s")
+    if is_finite_number(rss_window.get("end_gap_s")):
+        parts.append(f"end gap {rss_window['end_gap_s']:.2f}s")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def fmt(value):
     return "unobserved" if value is None else f"{value:.3f}"
 
@@ -293,8 +342,15 @@ def assess(config, evidence):
             complete = (complete and (resources.get("idle_cpu_valid_s") or 0) >= 120
                         and resources.get("idle_rss_window_covered") is not False)
         else:
-            covered = resources.get(f"{window}_rss_window_covered") is True
+            window_valid = long_rss_window_valid(resources) if window == "long" else None
+            claimed = resources.get(f"{window}_rss_window_covered")
+            if window == "long" and window_valid is not None:
+                covered = claimed is not False and window_valid
+            else:
+                covered = claimed is True
             detail += ", window covered" if covered else ", window coverage unverified"
+            if window == "long" and isinstance(resources.get("long_rss_window"), dict):
+                detail += format_long_rss_window(resources["long_rss_window"])
             if resources.get(f"{window}_sample_errors"):
                 detail += f", {resources[f'{window}_sample_errors']} sample errors"
             complete = complete and covered
