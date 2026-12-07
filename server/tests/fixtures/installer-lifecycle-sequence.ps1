@@ -11,7 +11,8 @@ $allowed = @('Write-Step','Invoke-Installer','Assert-Installed','Launch-And-Veri
     'Assert-SyntheticSentinels','Invoke-InstalledCpuInference','Uninstall-Current','Stop-TestProcesses',
     'Join-Path','New-Item','Out-Null','Test-Path','Split-Path','Get-Content',
     'Assert-CandidateBinding','Set-CandidatePhaseStatus','Assert-NoNvidiaDriver',
-    'Move-And-CleanBuildOutput','Download-VerifiedBaseline','Get-UpgradeBaselines')
+    'Move-And-CleanBuildOutput','Download-VerifiedBaseline','Get-UpgradeBaselines',
+    'New-SilentDownloadProbeBuild','Invoke-SilentNetworkDownloadCase','Stop-SilentDownloadServer')
 foreach ($command in $sequence[0].FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) {
     if ($command.GetCommandName() -notin $allowed) { throw "Unexpected command in extracted lifecycle sequence: $($command.GetCommandName())" }
 }
@@ -39,7 +40,10 @@ $script:cleanLaunch = $false
 $script:cleanInference = $false
 $script:cleanRemoval = $false
 $script:stopped = $false
+$script:silentServerStopped = $false
 $script:passPrinted = $false
+$script:silentDownloadProbeBuilt = $false
+$script:silentNetworkDownloadCase = $false
 $script:downloadedBaselines = @()
 $script:baselinePayloadChecks = 0
 $script:candidatePayloadChecks = 0
@@ -47,6 +51,12 @@ function Write-Step { param($Message) if ($Message -like 'PASS:*') { $script:pas
 function Stop-TestProcesses {
     $script:stopped = $true
     if ($Mode -eq 'cleanup-failure') { throw 'Synthetic owned cleanup failed.' }
+}
+function Stop-SilentDownloadServer { $script:silentServerStopped = $true }
+function New-SilentDownloadProbeBuild { $script:silentDownloadProbeBuilt = $true }
+function Invoke-SilentNetworkDownloadCase {
+    if (-not $script:silentDownloadProbeBuilt) { throw 'Silent network download ran before probe build.' }
+    $script:silentNetworkDownloadCase = $true
 }
 $script:events = @()
 function Assert-CandidateBinding {
@@ -138,7 +148,7 @@ function Uninstall-Current {
 $failure = $null
 $failureRecord = $null
 try { Invoke-Expression $sequence[0].Extent.Text } catch { $failureRecord = $_; $failure = $_.Exception.Message }
-if (-not $script:stopped) { throw 'Lifecycle finally did not stop owned test processes.' }
+if (-not $script:stopped -or -not $script:silentServerStopped) { throw 'Lifecycle finally did not stop owned test processes and download server.' }
 if ($Mode -eq 'success' -and -not $failure) {
     $terminal = @($ast.EndBlock.Statements | Where-Object { $_.Extent.StartOffset -gt $sequence[0].Extent.EndOffset -and $_.Extent.Text -eq "Set-CandidatePhaseStatus -PhaseName 'overall' -Status 'passed'" })
     if ($terminal.Count -ne 1) { throw 'Expected exactly one terminal overall-pass write.' }
@@ -157,6 +167,7 @@ if ($Mode -eq 'success') {
         throw "Expected all three pinned baselines to download, got: $($script:downloadedBaselines -join ',')"
     }
     if (-not ($script:cleanLaunch -and $script:cleanInference -and $script:cleanRemoval)) { throw 'Candidate clean install, launch, inference and removal were not all exercised.' }
+    if (-not ($script:silentDownloadProbeBuilt -and $script:silentNetworkDownloadCase)) { throw 'Silent network download case did not run.' }
     if ($script:ProfileRoot -ne (Join-Path $Root 'clean-profile')) { throw 'Candidate did not receive a fresh profile.' }
     if ($phaseData.overallStatus -ne 'passed' -or $phaseData.phases.overall.status -ne 'passed') { throw 'Candidate overall status was not passed.' }
     if ($phaseData.phases.baseline_download.status -ne 'passed') { throw 'Baseline download phase was not recorded as passed.' }

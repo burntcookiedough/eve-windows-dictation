@@ -133,6 +133,7 @@ test('web packaging translates both interactive downloads and preserves the upst
     for (const [, , interactive] of downloads) {
       expect(interactive).toContain('/TRANSLATE "Downloading Eve" "Connecting to download Eve…" second minute hour s "Downloading Eve · %d kB (%d%%)" " · about %d %s%s left"');
     }
+    expect(wrapped).toMatch(/Messagebox MB_RETRYCANCEL\|MB_ICONEXCLAMATION "[^"\n]+" \/SD IDCANCEL IDRETRY download/);
 
     await beforePack(context);
     expect(readText(template)).toBe(wrapped);
