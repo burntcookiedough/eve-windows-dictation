@@ -56,6 +56,7 @@ type PrivateManager = {
   activeRuntimeLease: RuntimeLease | null;
   retainedRuntimeLeases: Map<RuntimeLease, { pids: number[]; identified: boolean }>;
   pidFile: { pid: number; port: number; startedAt: number } | null;
+  startedAt: number | null;
   childProcess: unknown;
   managed: boolean;
 };
@@ -224,7 +225,9 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
       isProcessAlive: () => alive,
     });
     const priv = asPrivate(manager);
-    priv.pidFile = { pid: 92001, port: 51902, startedAt: Date.now() - 1000 };
+    const startedAt = Date.now() - 1000;
+    priv.pidFile = { pid: 92001, port: 51902, startedAt };
+    priv.startedAt = startedAt;
     const sent: ServerStatePayload[] = [];
     manager.setMainWindow({
       isDestroyed: () => false,
@@ -254,6 +257,7 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
       await pollCb?.();
       const countAfterFirst = sent.length;
       expect(manager.getState().version).toBe('1.2.3');
+      expect(manager.getState().uptime).toBeGreaterThan(0);
 
       // Repeated identical health -> no extra broadcast; model error logged once
       await pollCb?.();
@@ -269,12 +273,14 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
       };
       await pollCb?.();
       expect(sent.length).toBe(countAfterFirst + 1);
-      expect(manager.getState()).toMatchObject({
+      const expectedFourFields = {
         diagnostics: diag2,
         modelDownload: { status: 'ready' },
         engineStatus: { error_code: 'download_failed' },
         runtime: { effective_device: 'cuda' },
-      });
+      };
+      expect(sent.at(-1)).toMatchObject(expectedFourFields);
+      expect(manager.getState()).toMatchObject(expectedFourFields);
       expect(logEntries.filter((e) => e.message === 'Speech model preparation failed')).toHaveLength(2);
 
       // Health failure keeps version (quirk a), uptime undefined when error
@@ -586,8 +592,15 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
       value: ((fn: () => Promise<void>) => { pollCb = fn; return 1 as unknown as ReturnType<typeof setInterval>; }) as typeof setInterval,
     });
 
+    const shutdownCalls: string[] = [];
+    globalThis.fetch = (async (url) => {
+      shutdownCalls.push(String(url));
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+
     try {
       const runPollCase = async (healths: Array<{ at: number; health: HealthState }>) => {
+        shutdownCalls.length = 0;
         let now = 0;
         let spawns = 0;
         const gpu = makeGpuManager({ packId: 'pack-c6' });
@@ -598,10 +611,14 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
           getServerCommand: () => ({ command: 'py', args: [], cwd: 'C:\\srv', env: {}, directRuntimeProcess: true }),
           spawn: (() => { spawns += 1; return new MockChild(96000 + spawns) as unknown; }) as ServerManagerDeps['spawn'],
           waitForPidFile: async () => ({ pid: 96000 + spawns, port: 51906, startedAt: Date.now() }),
-          waitForHealth: async () => ({
+          waitForHealth: async () => (spawns === 1 ? {
             healthy: true,
             runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: 'pack-c6', effective_device: null },
             engineStatus: { current: 'whisper', status: 'loading' },
+          } : {
+            healthy: true,
+            runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: null, effective_device: 'cpu' },
+            engineStatus: { current: 'whisper', status: 'ready' },
           }),
           getHealthState: async () => ({ healthy: true, engineStatus: { current: 'whisper', status: 'ready' }, runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: null, effective_device: 'cpu' } }),
         });
@@ -613,31 +630,40 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
           await pollCb?.();
         }
         priv.stopHealthPolling();
-        return spawns;
+        return { spawns, state: mgr.getState(), shutdowns: [...shutdownCalls] };
       };
 
       // error + cuda_unavailable falls back even though engineStatus=error means gpuStartupFinished=true (M22)
-      expect(await runPollCase([{
+      const cudaErrRes = await runPollCase([{
         at: 1000,
         health: {
           healthy: true,
           runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: 'pack-c6', effective_device: null },
           engineStatus: { current: 'whisper', status: 'error', error_code: 'cuda_unavailable' },
         },
-      }])).toBe(2);
+      }]);
+      expect(cudaErrRes.spawns).toBe(2);
+      expect(cudaErrRes.shutdowns).toEqual(['http://localhost:51906/shutdown']);
+      expect(cudaErrRes.state).toMatchObject({
+        status: 'running',
+        engineStatus: { current: 'whisper', status: 'ready' },
+        runtime: { pack_id: null, effective_device: 'cpu' },
+      });
 
       // Identity-mismatched health never triggers fallback
-      expect(await runPollCase([{
+      const mismatchRes = await runPollCase([{
         at: 1000,
         health: {
           healthy: true,
           runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: 'other-pack', effective_device: null },
           engineStatus: { current: 'whisper', status: 'error', error_code: 'cuda_unavailable' },
         },
-      }])).toBe(1);
+      }]);
+      expect(mismatchRes.spawns).toBe(1);
+      expect(mismatchRes.shutdowns).toEqual([]);
 
       // Error with info never falls back (M20)
-      expect(await runPollCase([{
+      const infoRes = await runPollCase([{
         at: 1000,
         health: {
           healthy: true,
@@ -656,10 +682,12 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
             },
           },
         },
-      }])).toBe(1);
+      }]);
+      expect(infoRes.spawns).toBe(1);
+      expect(infoRes.shutdowns).toEqual([]);
 
       // First downloaded_bytes count does not extend gpuDeadline (M21)
-      expect(await runPollCase([
+      const timeoutRes = await runPollCase([
         {
           at: 50_000,
           health: {
@@ -676,7 +704,14 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
             modelDownload: { model: 'large-v3-turbo', size_gb: 1.6, status: 'downloading', phase: 'downloading', downloaded_bytes: 500 },
           },
         },
-      ])).toBe(2);
+      ]);
+      expect(timeoutRes.spawns).toBe(2);
+      expect(timeoutRes.shutdowns).toEqual([]);
+      expect(timeoutRes.state).toMatchObject({
+        status: 'running',
+        engineStatus: { current: 'whisper', status: 'ready' },
+        runtime: { pack_id: null, effective_device: 'cpu' },
+      });
     } finally {
       restoreDescriptor(globalThis, 'setInterval', origInterval);
     }
@@ -750,7 +785,7 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
           return {
             healthy: true,
             runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: null, effective_device: 'cpu' },
-            engineStatus: { current: 'whisper', status: 'loading' },
+            engineStatus: { current: 'whisper', status: mode === 'cuda_load_timeout' ? 'ready' : 'loading' },
             diagnostics: cpuDiag,
           };
         },
@@ -758,13 +793,21 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
       await mgr.start();
       const priv = asPrivate(mgr);
       priv.stopHealthPolling();
-      return { mgr, priv, shutdowns: [...shutdownCalls] };
+      return { mgr, priv, spawns, shutdowns: [...shutdownCalls] };
     };
 
     try {
-      // C9: timeout sends 0 /shutdown
+      // C9: timeout sends 0 /shutdown and completes CPU restart
       const timeoutRes = await runFallback('cuda_load_timeout');
       expect(timeoutRes.shutdowns).toEqual([]);
+      expect(timeoutRes.spawns).toBe(2);
+      expect(timeoutRes.mgr.getState()).toMatchObject({
+        status: 'running',
+        pid: 98002,
+        port: 51902,
+        engineStatus: { current: 'whisper', status: 'ready' },
+        runtime: { pack_id: null, effective_device: 'cpu' },
+      });
 
       // C9: cuda_dll_missing sends 1 /shutdown; C8 overlay hidden while loading (M23)
       entries.length = 0;
