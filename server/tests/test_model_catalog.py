@@ -9,6 +9,7 @@ import pytest
 import app as app_module
 import config
 from config import Settings
+from transcription import catalog as catalog_module
 from transcription.catalog import (
     FASTER_WHISPER_CATALOG,
     model_catalog_payload,
@@ -76,6 +77,18 @@ def test_settings_model_options_derive_from_the_same_catalog() -> None:
         }
         for item in model_catalog_payload()
     ]
+
+
+def test_whisper_model_setting_has_no_option_list_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        catalog_module,
+        "model_setting_options",
+        lambda: [{"value": "catalog-only-model", "label": "Catalog only", "description": ""}],
+    )
+
+    setting = config.get_settings_with_metadata(Settings())["whisper_model"]
+
+    assert [option["value"] for option in setting["options"]] == ["catalog-only-model"]
 
 
 @pytest.mark.asyncio
