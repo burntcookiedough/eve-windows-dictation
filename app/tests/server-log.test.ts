@@ -1,5 +1,13 @@
-import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { Component } from 'svelte';
+import { compileModule } from 'svelte/compiler';
+import { render } from 'svelte/server';
+import ts from 'typescript';
+import type { ServerLogEntry } from '../src/shared/types.js';
 import {
   getServerLogBodySize,
   getServerLogCountLabel,
@@ -12,13 +20,215 @@ import {
   MAX_PENDING_FRAME_BYTES,
   ServerLogFramer,
 } from '../src/main/services/server-log-transport.js';
+import { loadSvelte } from './support/load-svelte.js';
+import { loadSettingsUi, type SettingsUi } from './support/settings-ui.js';
 
-function source(path: string): string {
-  return readFileSync(new URL(path, import.meta.url), 'utf8');
+const serverViewUrl = new URL('../src/renderer/app/views/ServerView.svelte', import.meta.url);
+const fixtureUrl = new URL('./fixtures/ui/settings-server-fixture.ts', import.meta.url);
+
+let serverViewUi: SettingsUi;
+let rawServerView: Component<Record<string, unknown>>;
+let rawServerViewDispose: () => void;
+let probeDir = '';
+let createServerLogProbe: (env: {
+  getServerLogs: () => Promise<ServerLogEntry[]>;
+  onServerLog?: (cb: (entry: ServerLogEntry) => void) => () => void;
+  copyToClipboard?: (text: string) => Promise<void>;
+  logsContainer?: { scrollHeight: number; scrollTop: number; clientHeight: number } | null;
+}) => {
+  snapshot: () => {
+    logs: ServerLogEntry[];
+    logsLoadState: string;
+    showLogs: boolean;
+    logsCopied: boolean;
+    logsCopyError: boolean;
+  };
+  setShowLogs: (next: boolean) => void;
+  setLogsContainer: (container: { scrollHeight: number; scrollTop: number; clientHeight: number } | null) => void;
+  retryLogs: () => Promise<void>;
+  copyLogs: () => Promise<void>;
+  flushFrames: () => void;
+  clearTimersCount: () => number;
+  dispose: () => void;
+};
+
+beforeAll(async () => {
+  serverViewUi = await loadSettingsUi('views/ServerView.svelte');
+  const rawLoaded = await loadSvelte<{ default: Component<Record<string, unknown>> }>(serverViewUrl, { generate: 'server' });
+  rawServerView = rawLoaded.module.default;
+  rawServerViewDispose = rawLoaded.dispose;
+
+  probeDir = mkdtempSync(join(tmpdir(), 'eve-server-log-probe-'));
+  const serverViewSource = readFileSync(serverViewUrl, 'utf8');
+  const script = serverViewSource.split('<script lang="ts">')[1]!.split('</script>')[0]!;
+  const parsed = ts.createSourceFile('ServerView.svelte.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+
+  const bodyStatements = parsed.statements.filter(
+    (stmt) => !ts.isImportDeclaration(stmt) && !(ts.isVariableStatement(stmt) && stmt.getText(parsed).includes('$props()')),
+  );
+  const onMountStmt = bodyStatements.find((stmt) => ts.isExpressionStatement(stmt) && stmt.getText(parsed).startsWith('onMount('));
+  const onDestroyStmt = bodyStatements.find((stmt) => ts.isExpressionStatement(stmt) && stmt.getText(parsed).startsWith('onDestroy('));
+  if (
+    !onMountStmt || !ts.isExpressionStatement(onMountStmt) || !ts.isCallExpression(onMountStmt.expression)
+    || !onDestroyStmt || !ts.isExpressionStatement(onDestroyStmt) || !ts.isCallExpression(onDestroyStmt.expression)
+  ) {
+    throw new Error('ServerView lifecycle hooks not found');
+  }
+
+  const mountCallback = onMountStmt.expression.arguments[0]!.getText(parsed);
+  const destroyCallback = onDestroyStmt.expression.arguments[0]!.getText(parsed);
+  const nonLifecycle = bodyStatements
+    .filter((stmt) => stmt !== onMountStmt && stmt !== onDestroyStmt)
+    .map((stmt) => stmt.getText(parsed).replace('$props.id()', "'probe'").replaceAll('$serverStatusState', 'get(serverStatusState)'))
+    .join('\n');
+
+  const modelProgressUrl = new URL('../src/shared/model-progress.ts', import.meta.url).href;
+  const readinessUrl = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
+  const serverStatusUrl = new URL('../src/renderer/app/server-status.ts', import.meta.url).href;
+  const serverLogUrl = new URL('../src/renderer/app/server-log.ts', import.meta.url).href;
+
+  const probeSource = `
+    import { get } from 'svelte/store';
+    import { shouldShowModelProgress } from '${modelProgressUrl}';
+    import { formatDiagnosticWarning, selectReadinessFailure } from '${readinessUrl}';
+    import { serverStatusState } from '${serverStatusUrl}';
+    import { getServerLogBodySize, getServerLogCountLabel, MAX_SERVER_LOG_ENTRIES, SERVER_LOG_LOAD_ERROR } from '${serverLogUrl}';
+
+    export function createServerLogProbe(env) {
+      let nextId = 1;
+      const frames = new Map();
+      const timers = new Map();
+      let clearedTimerCount = 0;
+
+      const window = {
+        murmurMain: {
+          getServerLogs: env.getServerLogs,
+          onServerLog: env.onServerLog ?? (() => () => {}),
+          copyToClipboard: env.copyToClipboard ?? (async () => {}),
+          copyDiagnostics: async () => {},
+          startServer: async () => {},
+          stopServer: async () => {},
+          restartServer: async () => {},
+        },
+      };
+      const requestAnimationFrame = (cb) => {
+        const id = nextId++;
+        frames.set(id, cb);
+        return id;
+      };
+      const cancelAnimationFrame = (id) => {
+        frames.delete(id);
+      };
+      const setTimeout = (cb, ms) => {
+        const id = nextId++;
+        timers.set(id, { cb, ms });
+        return id;
+      };
+      const clearTimeout = (id) => {
+        if (timers.delete(id)) clearedTimerCount += 1;
+      };
+
+      let controls;
+      let stopMount = () => {};
+      let runDestroy = () => {};
+      const disposeRoot = $effect.root(() => {
+        ${nonLifecycle}
+        logsContainer = env.logsContainer ?? null;
+        stopMount = (${mountCallback})() ?? (() => {});
+        runDestroy = ${destroyCallback};
+        controls = {
+          snapshot: () => ({ logs, logsLoadState, showLogs, logsCopied, logsCopyError }),
+          setShowLogs: (next) => { showLogs = next; },
+          setLogsContainer: (container) => { logsContainer = container; },
+          retryLogs,
+          copyLogs,
+          flushFrames: () => {
+            while (frames.size > 0) {
+              const batch = [...frames.entries()];
+              frames.clear();
+              for (const [, cb] of batch) cb(0);
+            }
+          },
+          clearTimersCount: () => clearedTimerCount,
+        };
+      });
+
+      return {
+        ...controls,
+        dispose: () => {
+          stopMount();
+          runDestroy();
+          disposeRoot();
+        },
+      };
+    }
+  `;
+
+  const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(probeSource);
+  const compiled = compileModule(js, { filename: 'server-log-probe.svelte.js', generate: 'client', dev: false }).js.code
+    .replaceAll('svelte/internal/client', import.meta.resolve('svelte/internal/client'))
+    .replace(/from ['"]svelte\/store['"]/g, `from ${JSON.stringify(import.meta.resolve('svelte/store'))}`);
+  const outPath = join(probeDir, 'server-log-probe.mjs');
+  writeFileSync(outPath, compiled);
+  ({ createServerLogProbe } = await import(pathToFileURL(outPath).href));
+});
+
+afterAll(() => {
+  serverViewUi?.dispose();
+  rawServerViewDispose?.();
+  if (probeDir) rmSync(probeDir, { recursive: true, force: true });
+});
+
+const prevWindow = globalThis.window;
+afterEach(() => {
+  globalThis.window = prevWindow;
+});
+
+function makeEntries(count: number, prefix = 'line'): ServerLogEntry[] {
+  return Array.from({ length: count }, (_, index) => ({
+    timestamp: Date.UTC(2026, 11, 7, 12, 0, index),
+    level: 'stdout',
+    message: `${prefix} ${index}`,
+  }));
 }
 
-const serverView = source('../src/renderer/app/views/ServerView.svelte');
-const fixture = source('./fixtures/ui/settings-server-fixture.ts');
+async function runServerFixtureState(state: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'eve-server-fixture-'));
+  const prevLocation = globalThis.location;
+  const prevDocument = globalThis.document;
+  const prevWindowLocal = globalThis.window;
+  try {
+    const svelteStub = join(dir, 'svelte.mjs');
+    writeFileSync(svelteStub, 'export function mount() {}\n');
+    const viewStub = join(dir, 'fixture-view.mjs');
+    writeFileSync(viewStub, 'export default {};\n');
+    const cssStub = join(dir, 'app.css.mjs');
+    writeFileSync(cssStub, '');
+
+    const rawFixture = readFileSync(fixtureUrl, 'utf8');
+    const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(rawFixture)
+      .replace(/(['"])svelte\1/g, JSON.stringify(pathToFileURL(svelteStub).href))
+      .replace(/(['"])\$shared\/types\1/g, JSON.stringify(new URL('../src/shared/types.ts', import.meta.url).href))
+      .replace(/(['"])\.\.\/\.\.\/\.\.\/src\/renderer\/app\/server-status\1/g, JSON.stringify(new URL('../src/renderer/app/server-status.ts', import.meta.url).href))
+      .replace(/(['"])\.\/SettingsServerFixture\.svelte\1/g, JSON.stringify(pathToFileURL(viewStub).href))
+      .replace(/(['"])\.\.\/\.\.\/\.\.\/src\/renderer\/app\/app\.css\1/g, JSON.stringify(pathToFileURL(cssStub).href));
+    const entry = join(dir, 'fixture.mjs');
+    writeFileSync(entry, js);
+
+    const windowObj = {} as Record<string, unknown>;
+    globalThis.location = { search: `?state=${state}` } as Location;
+    globalThis.document = { querySelector: () => ({}) } as unknown as Document;
+    globalThis.window = windowObj as unknown as Window & typeof globalThis;
+
+    await import(`${pathToFileURL(entry).href}?state=${state}&n=${Math.random()}`);
+    return windowObj.murmurMain as { getServerLogs: () => Promise<ServerLogEntry[]> };
+  } finally {
+    globalThis.location = prevLocation;
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindowLocal;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe('Server log state and sizing contracts', () => {
   test('keeps loading, empty, short, and long body states deterministic', () => {
@@ -40,52 +250,183 @@ describe('Server log state and sizing contracts', () => {
     expect(getServerLogCountLabel('ready', 3)).toBe('3 logs');
   });
 
-  test('exposes loading, empty, and unavailable states with a safe retry', () => {
-    expect(serverView).toContain("let logsLoadState = $state<ServerLogLoadState>('loading')");
-    expect(serverView).toContain('data-server-logs-state="loading"');
-    expect(serverView).toContain('role="status" aria-live="polite"');
-    expect(serverView).toContain('data-server-logs-state="empty"');
-    expect(serverView).toContain('data-server-logs-state="error"');
-    expect(serverView).toContain('role="alert"');
-    expect(serverView).toContain('onclick={retryLogs}');
-    expect(serverView).toContain('await window.murmurMain.getServerLogs()');
-    expect(serverView).toContain('SERVER_LOG_LOAD_ERROR');
+  test('exposes loading, empty, and unavailable states with a safe retry', async () => {
+    const initialHtml = render(rawServerView).body;
+    const toggleControlsId = initialHtml.match(/data-server-logs-toggle[^>]*aria-controls="([^"]+)"/)?.[1];
+    expect(toggleControlsId).toBeDefined();
+    const logPanelPos = initialHtml.indexOf(`<div id="${toggleControlsId}" hidden`);
+    const loadingPos = initialHtml.indexOf('data-server-logs-state="loading"');
+    expect(logPanelPos).toBeGreaterThanOrEqual(0);
+    expect(loadingPos).toBeGreaterThan(logPanelPos);
+    expect(initialHtml).toMatch(/data-server-logs-state="loading"[^>]*role="status"[^>]*aria-live="polite"/);
+
+    const emptyView = serverViewUi.render({}, { logs: { state: 'ready', entries: [], open: true } });
+    expect(emptyView.markup).toContain('data-server-logs-state="empty"');
+
+    const errorView = serverViewUi.render({}, { logs: { state: 'error', open: true } });
+    expect(errorView.markup).toMatch(/data-server-logs-state="error"[^>]*role="alert"/);
+    expect(errorView.markup).toContain(SERVER_LOG_LOAD_ERROR);
     expect(SERVER_LOG_LOAD_ERROR).toBe('Server logs are unavailable right now.');
+    expect(errorView.button('Retry')).toBeDefined();
+    expect(errorView.button('Retry')?.handler).toBeDefined();
 
-    const logPanelStart = serverView.indexOf('<div id={logOutputId} hidden={!showLogs}');
-    const logStateStart = serverView.indexOf('{#if logsLoadState === \'loading\'}');
-    expect(logPanelStart).toBeGreaterThanOrEqual(0);
-    expect(logStateStart).toBeGreaterThan(logPanelStart);
-  });
+    let callCount = 0;
+    const firstBatch = Promise.withResolvers<ServerLogEntry[]>();
+    const secondBatch = Promise.withResolvers<ServerLogEntry[]>();
+    const probe = createServerLogProbe({
+      getServerLogs: () => {
+        callCount += 1;
+        return callCount === 1 ? firstBatch.promise : secondBatch.promise;
+      },
+    });
+    try {
+      expect(probe.snapshot().logsLoadState).toBe('loading');
+      // Calling retry while already loading is ignored.
+      await probe.retryLogs();
+      expect(callCount).toBe(1);
 
-  test('keeps short content natural and bounds only long content to the nested log scroller', () => {
-    expect(serverView).toContain('data-log-size={logBodySize}');
-    expect(serverView).toContain("'max-h-64 overflow-y-auto overscroll-contain'");
-    expect(serverView).toContain("'min-h-16 overflow-hidden'");
-    expect(serverView).toContain('MAX_SERVER_LOG_ENTRIES');
-    expect(serverView).toContain('pendingLogs.length > MAX_SERVER_LOG_ENTRIES');
-  });
+      firstBatch.reject(new Error('IPC failed'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(probe.snapshot().logsLoadState).toBe('error');
+      expect(probe.snapshot().logs).toEqual([]);
 
-  test('preserves privacy, keyboard access, auto-follow, copy guards, and listener cleanup', () => {
-    expect(serverView).toContain('data-server-logs-privacy');
-    expect(serverView).toContain('tabindex="0"');
-    expect(serverView).toContain('role="log"');
-    expect(serverView).toContain('aria-label="Server log output"');
-    expect(serverView).toContain('aria-describedby={privacyWarningId}');
-    expect(serverView).toContain('disabled={logsLoadState !== \'ready\' || logs.length === 0}');
-    expect(serverView).toContain('if (logsLoadState !== \'ready\' || logs.length === 0) return;');
-    expect(serverView).toContain('scrollAfterLogBatch ||= showLogs && isScrolledToBottom()');
-    expect(serverView).toContain('removeLogListener?.()');
-    expect(serverView).toContain('if (logsCopiedTimer !== null) clearTimeout(logsCopiedTimer);');
-  });
-
-  test('provides deterministic fixture states without private or random log content', () => {
-    for (const state of ['managed-short', 'managed-empty', 'managed-log-error', 'managed-log-loading']) {
-      expect(fixture).toContain(`'${state}'`);
+      const retryPromise = probe.retryLogs();
+      expect(callCount).toBe(2);
+      secondBatch.resolve([]);
+      await retryPromise;
+      expect(probe.snapshot().logsLoadState).toBe('ready');
+      expect(probe.snapshot().logs).toEqual([]);
+    } finally {
+      probe.dispose();
     }
-    expect(fixture).toContain('if (logLoading) return new Promise<ServerLogEntry[]>(() => {})');
-    expect(fixture).toContain("if (logError) throw new Error('fixture log retrieval failed')");
-    expect(fixture).toContain('Array.from({ length: logCount }');
+  });
+
+  test('keeps short content natural and bounds only long content to the nested log scroller', async () => {
+    const shortHtml = serverViewUi.render({}, { logs: { state: 'ready', entries: makeEntries(SHORT_SERVER_LOG_ENTRY_LIMIT), open: true } }).markup;
+    const shortOutput = shortHtml.match(/<div data-server-log-output[^>]*>/)?.[0] ?? '';
+    expect(shortOutput).toContain('data-log-size="short"');
+    expect(shortOutput).toContain('min-h-16 overflow-hidden');
+    expect(shortOutput).not.toContain('max-h-64 overflow-y-auto overscroll-contain');
+
+    const longHtml = serverViewUi.render({}, { logs: { state: 'ready', entries: makeEntries(SHORT_SERVER_LOG_ENTRY_LIMIT + 1), open: true } }).markup;
+    const longOutput = longHtml.match(/<div data-server-log-output[^>]*>/)?.[0] ?? '';
+    expect(longOutput).toContain('data-log-size="long"');
+    expect(longOutput).toContain('max-h-64 overflow-y-auto overscroll-contain');
+
+    let emitLog: ((entry: ServerLogEntry) => void) | undefined;
+    const probe = createServerLogProbe({
+      getServerLogs: async () => makeEntries(MAX_SERVER_LOG_ENTRIES + 10, 'initial'),
+      onServerLog: (cb) => {
+        emitLog = cb;
+        return () => {};
+      },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(probe.snapshot().logs).toHaveLength(MAX_SERVER_LOG_ENTRIES);
+      expect(probe.snapshot().logs[0]!.message).toBe('initial 10');
+
+      for (let i = 0; i < MAX_SERVER_LOG_ENTRIES + 12; i += 1) {
+        emitLog!({ timestamp: i, level: 'stdout', message: `stream ${i}` });
+      }
+      probe.flushFrames();
+      expect(probe.snapshot().logs).toHaveLength(MAX_SERVER_LOG_ENTRIES);
+      expect(probe.snapshot().logs[0]!.message).toBe('stream 12');
+      expect(probe.snapshot().logs.at(-1)!.message).toBe(`stream ${MAX_SERVER_LOG_ENTRIES + 11}`);
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  test('preserves privacy, keyboard access, auto-follow, copy guards, and listener cleanup', async () => {
+    const html = serverViewUi.render({}, { logs: { state: 'ready', entries: makeEntries(2), open: true } }).markup;
+    const privacyId = html.match(/id="([^"]+)"[^>]*data-server-logs-privacy/)?.[1];
+    expect(privacyId).toBeDefined();
+    expect(html).toMatch(new RegExp(`data-server-logs-toggle[^>]*aria-describedby="${privacyId}"`));
+    expect(html).toMatch(new RegExp(`data-server-logs-copy[^>]*aria-describedby="${privacyId}"`));
+    const logRegion = html.match(/<div data-server-log-output[^>]*>/)?.[0] ?? '';
+    expect(logRegion).toContain('tabindex="0"');
+    expect(logRegion).toContain('role="log"');
+    expect(logRegion).toContain('aria-label="Server log output"');
+
+    const emptyView = serverViewUi.render({}, { logs: { state: 'ready', entries: [], open: true } });
+    expect(emptyView.button('Copy raw logs')?.disabled).toBeTrue();
+    const loadingView = serverViewUi.render({}, { logs: { state: 'loading', open: true } });
+    expect(loadingView.button('Copy raw logs')?.disabled).toBeTrue();
+
+    const copied: string[] = [];
+    let listenerCleanups = 0;
+    let emitLog: ((entry: ServerLogEntry) => void) | undefined;
+    class FakeLogContainer {
+      scrollHeight = 500;
+      scrollTop = 480;
+      clientHeight = 100;
+    }
+    const container = new FakeLogContainer();
+    const probe = createServerLogProbe({
+      getServerLogs: async () => [],
+      onServerLog: (cb) => {
+        emitLog = cb;
+        return () => { listenerCleanups += 1; };
+      },
+      copyToClipboard: async (text) => { copied.push(text); },
+      logsContainer: container,
+    });
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Empty logs: copyLogs refuses to copy.
+      await probe.copyLogs();
+      expect(copied).toEqual([]);
+
+      // Auto-follow when scrolled to bottom while logs panel is open.
+      probe.setShowLogs(true);
+      container.scrollTop = 400;
+      emitLog!({ timestamp: 1000, level: 'stdout', message: 'near bottom' });
+      container.scrollHeight = 620;
+      probe.flushFrames();
+      expect(container.scrollTop).toBe(620);
+
+      // Does not snap when user scrolled up.
+      container.scrollTop = 100;
+      emitLog!({ timestamp: 2000, level: 'stdout', message: 'scrolled up' });
+      container.scrollHeight = 720;
+      probe.flushFrames();
+      expect(container.scrollTop).toBe(100);
+
+      // Copy works once entries exist and clears prior timer on repeated copy.
+      await probe.copyLogs();
+      expect(copied).toHaveLength(1);
+      expect(probe.snapshot().logsCopied).toBeTrue();
+      await probe.copyLogs();
+      expect(probe.clearTimersCount()).toBe(1);
+    } finally {
+      probe.dispose();
+    }
+    expect(listenerCleanups).toBe(1);
+    expect(probe.clearTimersCount()).toBe(2);
+  });
+
+  test('provides deterministic fixture states without private or random log content', async () => {
+    const shortA = await (await runServerFixtureState('managed-short')).getServerLogs();
+    const shortB = await (await runServerFixtureState('managed-short')).getServerLogs();
+    expect(shortA).toHaveLength(3);
+    expect(shortA).toEqual(shortB);
+    expect(shortA.every((entry) => entry.message.startsWith('Fixture server log entry '))).toBeTrue();
+
+    const emptyLogs = await (await runServerFixtureState('managed-empty')).getServerLogs();
+    expect(emptyLogs).toEqual([]);
+
+    await expect((await runServerFixtureState('managed-log-error')).getServerLogs()).rejects.toThrow(
+      'fixture log retrieval failed',
+    );
+
+    const loadingPromise = (await runServerFixtureState('managed-log-loading')).getServerLogs();
+    const settled = await Promise.race([
+      loadingPromise.then(() => 'resolved', () => 'rejected'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 20)),
+    ]);
+    expect(settled).toBe('pending');
   });
 
   test('frames fragmented UTF-8 output and bare carriage-return progress updates', () => {
