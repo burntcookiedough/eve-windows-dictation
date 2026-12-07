@@ -26,7 +26,8 @@ declare global {
     sheetDraft: string | null;
     devicesLoading: boolean;
     logs: ServerLogSeed;
-    /** Which sheet the Settings page has open. */
+    /** The sheet the Settings page starts with, and the one it has open now. */
+    openSheet: string | null;
     activeSheet?: () => string | null;
     /** The last rendered bottom sheet, which has no DOM and gets no new props. */
     sheet?: { attach: (panel: object) => void; setOpen: (open: boolean) => void };
@@ -98,7 +99,11 @@ const holdEffect = (source: string) => replaceOnce(source, '$effect(', 'globalTh
 const SEAMS: Record<string, (source: string) => string> = {
   'settings-store.svelte.ts': (source) => replaceOnce(source, 'let settingsLoaded = $state(false);', 'let settingsLoaded = $state(globalThis.eveUi.loaded);'),
   'SettingsView.svelte': (source) => inScript(
-    replaceOnce(source, 'const engine = createEngineSettings();', 'const engine = globalThis.eveUi.engine ?? createEngineSettings();'),
+    replaceOnce(
+      replaceOnce(source, 'const engine = createEngineSettings();', 'const engine = globalThis.eveUi.engine ?? createEngineSettings();'),
+      "'removeModels' | null>(null);",
+      "'removeModels' | null>(globalThis.eveUi.openSheet as 'model' | null);",
+    ),
     'globalThis.eveUi.activeSheet = () => activeSheet;',
   ),
   'DictationSettings.svelte': (source) => replaceOnce(source, 'let isLoadingDevices = $state(true);', 'let isLoadingDevices = $state(globalThis.eveUi.devicesLoading);'),
@@ -188,13 +193,13 @@ export async function loadSettingsUi(path: string) {
     dispose,
     render(
       props: Record<string, unknown> = {},
-      { loaded = true, engine, sheetDraft = null, devicesLoading = false, logs = { state: 'loading' } }: {
-        loaded?: boolean; engine?: object; sheetDraft?: string | null; devicesLoading?: boolean; logs?: ServerLogSeed;
+      { loaded = true, engine, openSheet = null, sheetDraft = null, devicesLoading = false, logs = { state: 'loading' } }: {
+        loaded?: boolean; engine?: object; openSheet?: string | null; sheetDraft?: string | null; devicesLoading?: boolean; logs?: ServerLogSeed;
       } = {},
     ) {
       // The page starts the engine effects itself; an injected controller already owns its own.
       const injected = engine && Object.create(engine, { watch: { value: () => {} } }) as object;
-      globalThis.eveUi = { handlers: [], dropdowns: [], effects: [], loaded, engine: injected, sheetDraft, devicesLoading, logs };
+      globalThis.eveUi = { handlers: [], dropdowns: [], effects: [], loaded, engine: injected, openSheet, sheetDraft, devicesLoading, logs };
       const markup = render(module.default, { props }).body;
       return renderedPage(markup, globalThis.eveUi.handlers, globalThis.eveUi.dropdowns);
     },

@@ -220,6 +220,7 @@ describe('Settings actions', () => {
       { store: { values: DEFAULT_SETTINGS, updateSetting: (...write: unknown[]) => writes.push(write) }, hotkeys: {} },
       { devicesLoading: true },
     );
+    expect(section.button('Input device')!.disabled).toBeTrue();
     section.choose('Input device', 'default');
     expect(writes).toEqual([]);
   });
@@ -317,6 +318,26 @@ describe('sheets and keyboard controls', () => {
       await settle();
       expect(sent).toEqual([presetPatch(large!)]);
       expect(globalThis.eveUi.activeSheet!()).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  test('the page opens only the sheet it has chosen', async () => {
+    const { controller, dispose } = await connected();
+    try {
+      for (const [openSheet, titles] of [
+        [null, []],
+        ['model', ['Speech model']],
+        ['vocabulary', ['Vocabulary']],
+        ['removeGpuPack', ['Remove GPU support?']],
+        ['removeModels', ['Remove downloaded models?']],
+      ] as const) {
+        const layers = ui.page.render({}, { engine: controller, openSheet }).markup.split(/(?=<div class="sheet-layer)/).slice(1);
+        expect(layers).toHaveLength(4);
+        expect(layers.filter((layer) => !/^<div[^>]*\sinert\b/.test(layer)).map((layer) => layer.match(/<h2[^>]*>([^<]*)<\/h2>/)![1]))
+          .toEqual([...titles]);
+      }
     } finally {
       dispose();
     }
