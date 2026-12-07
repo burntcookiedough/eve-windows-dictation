@@ -1,8 +1,4 @@
-"""Client protocol layer - UI-independent, reusable.
-
-MicrophoneCapture and GlobalHotkeyListener load on first use and need
-sounddevice and pynput, which this package does not declare.
-"""
+"""Client protocol layer - UI-independent, reusable."""
 
 from .connection import VoiceClient
 from .types import (
@@ -17,8 +13,6 @@ from .types import (
 
 __all__ = [
     "VoiceClient",
-    "MicrophoneCapture",
-    "GlobalHotkeyListener",
     "ClientEvent",
     "ConnectedEvent",
     "ReadyEvent",
@@ -27,15 +21,3 @@ __all__ = [
     "ClosingEvent",
     "ErrorEvent",
 ]
-
-
-def __getattr__(name: str) -> object:
-    if name == "MicrophoneCapture":
-        from .audio import MicrophoneCapture
-
-        return MicrophoneCapture
-    if name == "GlobalHotkeyListener":
-        from .global_hotkey import GlobalHotkeyListener
-
-        return GlobalHotkeyListener
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
