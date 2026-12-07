@@ -232,9 +232,11 @@ uv run --no-sync python ../scripts/perf_regression_benchmark.py compare --before
 ```
 
 Outputs are created exclusively, never overwritten. One excluded warm-up precedes
-measured repetitions **for each clip**. Streaming uses bounded 200 ms PCM frames
-at real-time pace; first partial starts at streaming start, stop-to-final starts
-immediately before the observer sends stop and ends upon final receipt. Last-audio
+measured repetitions **for each clip**. Streaming defaults to the app's
+128-sample (8 ms) PCM frames at real-time pace (`--frame-samples` can override,
+e.g., `3200` for 200 ms legacy comparisons); first partial starts at streaming
+start, stop-to-final starts immediately before the observer sends stop and ends
+upon final receipt. Last-audio
 metric is the observer's elapsed gap from last frame send to stop. Explicit stop
 uses a declared 7,200-second silence timeout; this is a benchmark condition,
 not a production settings change or an auto-stop test. A premature final is a
@@ -244,8 +246,10 @@ The runner scores only externally supplied test reference/output in memory and
 writes numeric errors/rates. Resource, microphone, Electron display, History,
 clipboard, and insertion stages remain unavailable. Server lock/inference spans
 may be copied only from a correlated fixed-field trace; their domain stays server.
-The schema measurement policy `b4_replay_explicit_stop_v1` maps these fields to
-these domains and boundaries. Full server-side send completion is available only
+The schema measurement policy `b4_replay_explicit_stop_v1_frame_<samples>`
+(replacing the legacy 3200-sample `b4_replay_explicit_stop_v1`) maps these
+fields to these domains and boundaries while preventing cross-cadence
+comparisons. Full server-side send completion is available only
 in a separately captured server trace. The runner does not claim GPU/CPU identity
 from speed alone.
 
