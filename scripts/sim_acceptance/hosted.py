@@ -567,68 +567,70 @@ async def capture(main, process, desktop, stdout, clip, *, time_idle=False, use_
         except FIXTURE_ERRORS as error:
             after = None
             gaps["history_fixture_gap"] = fixture_reason(error)
-        keys = [stamp for key, stamp in editor["keys"] if key == mode] if editor else []
-        if len(keys) == 2 and keys[0] >= trigger and keys[1] >= stop:
-            observed_stop = keys[1]
-        insertion_times = [
-            stamp for stamp in editor["insertions"] if observed_stop is not None and stamp >= observed_stop
-        ] if editor else []
-        insertion_matches = bool(editor and final and final == editor["text"])
-        insertion_ms = ((insertion_times[0] - observed_stop) * 1000
-                        if len(insertion_times) == 1 and insertion_matches else None)
-        history_facts = {"history_correct": None, "history_before_sha256": history_digest(before),
-                         "history_after_sha256": None}
-        if after is not None:
-            history_restored = all(after.get(key) == value for key, value in before.items())
-            delta = {key: value for key, value in after.items() if key not in before}
-            history_facts = {
-                "history_correct": history_restored and list(delta.values()) == ([text_hash(final)] if final else []),
-                "history_delta": len(delta), "history_count": len(after),
-                "history_before_sha256": history_digest(before), "history_after_sha256": history_digest(after),
-            }
-        delivery_facts = {
-            "insertion_count": len(editor["insertions"]), "insert_matches_final": insertion_matches,
-            "clipboard_restored": editor["clipboard_restored"],
-            "clipboard_matches_final": editor["clipboard_matches_final"],
-        } if editor else {"insertion_count": None}
-        marks, paste_diagnostics = {}, {}
-        paste_pre_dispatch_reason = None
-        try:
-            completed = next((row for row in reversed(read_perf(stdout))
-                              if ready and row["correlationId"] == ready["correlationId"]
-                              and row["status"] == "complete"), {})
-            marks = completed.get("main", {})
-            reason = completed.get("pastePreDispatchReason")
-            if isinstance(reason, str) and reason in PASTE_PRE_DISPATCH_REASONS:
-                paste_pre_dispatch_reason = reason
-            paste_diagnostics = detect_paste_diagnostics(
-                stdout, stdout.with_name(stdout.name.replace(".out.log", ".err.log"))
-            )
-        except OSError as error:
-            gaps["paste_diagnostics_gap"] = fixture_reason(error)
-        stop_mark, final_mark = marks.get("stopRequestedAt"), marks.get("finalReceivedAt")
-        internal = final_mark - stop_mark if stop_mark is not None and final_mark is not None else None
-        difference = insertion_ms - internal if insertion_ms is not None and internal is not None else None
-        record = trial_record(
-            clip, hypothesis, output_observed=hypothesis is not None,
-            failed=timed_out or len(finals) != 1, accuracy_source="packaged-final",
-            delivery=state["delivery"], final_count=len(finals),
-            live_partial_count=state["editorDuringSpeech"], stop_to_insert_ms=insertion_ms,
-            main_stop_to_final_ms=internal, capture_elapsed_s=stop - trigger,
-            observed_insert_overhead_ms=difference if difference is not None and difference >= 0 else None,
-            capture_startup_s=start - trigger, timed_out=timed_out,
-            editor_stop_key_observed=observed_stop is not None,
-            paste_helper_request_observed=marks.get("pasteHelperRequestSentAt") is not None,
-            paste_helper_response_observed=marks.get("pasteHelperResponseAt") is not None,
-            paste_pre_dispatch_reason=paste_pre_dispatch_reason,
-            paste_diagnostics=paste_diagnostics,
-            **gaps, **history_facts, **delivery_facts,
+    # Stop Long RSS sampling before synchronous log/text scoring so scoring
+    # latency cannot starve the sampler or push `ended` past the final sample.
+    ended = time.perf_counter()
+    keys = [stamp for key, stamp in editor["keys"] if key == mode] if editor else []
+    if len(keys) == 2 and keys[0] >= trigger and keys[1] >= stop:
+        observed_stop = keys[1]
+    insertion_times = [
+        stamp for stamp in editor["insertions"] if observed_stop is not None and stamp >= observed_stop
+    ] if editor else []
+    insertion_matches = bool(editor and final and final == editor["text"])
+    insertion_ms = ((insertion_times[0] - observed_stop) * 1000
+                    if len(insertion_times) == 1 and insertion_matches else None)
+    history_facts = {"history_correct": None, "history_before_sha256": history_digest(before),
+                     "history_after_sha256": None}
+    if after is not None:
+        history_restored = all(after.get(key) == value for key, value in before.items())
+        delta = {key: value for key, value in after.items() if key not in before}
+        history_facts = {
+            "history_correct": history_restored and list(delta.values()) == ([text_hash(final)] if final else []),
+            "history_delta": len(delta), "history_count": len(after),
+            "history_before_sha256": history_digest(before), "history_after_sha256": history_digest(after),
+        }
+    delivery_facts = {
+        "insertion_count": len(editor["insertions"]), "insert_matches_final": insertion_matches,
+        "clipboard_restored": editor["clipboard_restored"],
+        "clipboard_matches_final": editor["clipboard_matches_final"],
+    } if editor else {"insertion_count": None}
+    marks, paste_diagnostics = {}, {}
+    paste_pre_dispatch_reason = None
+    try:
+        completed = next((row for row in reversed(read_perf(stdout))
+                          if ready and row["correlationId"] == ready["correlationId"]
+                          and row["status"] == "complete"), {})
+        marks = completed.get("main", {})
+        reason = completed.get("pastePreDispatchReason")
+        if isinstance(reason, str) and reason in PASTE_PRE_DISPATCH_REASONS:
+            paste_pre_dispatch_reason = reason
+        paste_diagnostics = detect_paste_diagnostics(
+            stdout, stdout.with_name(stdout.name.replace(".out.log", ".err.log"))
         )
-        if audit is not None:
-            audit.observe(clip, hypothesis, record)
-        if app_ready_at is not None:
-            record["app_ready_to_first_hotkey_ms"] = (trigger - app_ready_at) * 1000
-        ended = time.perf_counter()
+    except OSError as error:
+        gaps["paste_diagnostics_gap"] = fixture_reason(error)
+    stop_mark, final_mark = marks.get("stopRequestedAt"), marks.get("finalReceivedAt")
+    internal = final_mark - stop_mark if stop_mark is not None and final_mark is not None else None
+    difference = insertion_ms - internal if insertion_ms is not None and internal is not None else None
+    record = trial_record(
+        clip, hypothesis, output_observed=hypothesis is not None,
+        failed=timed_out or len(finals) != 1, accuracy_source="packaged-final",
+        delivery=state["delivery"], final_count=len(finals),
+        live_partial_count=state["editorDuringSpeech"], stop_to_insert_ms=insertion_ms,
+        main_stop_to_final_ms=internal, capture_elapsed_s=stop - trigger,
+        observed_insert_overhead_ms=difference if difference is not None and difference >= 0 else None,
+        capture_startup_s=start - trigger, timed_out=timed_out,
+        editor_stop_key_observed=observed_stop is not None,
+        paste_helper_request_observed=marks.get("pasteHelperRequestSentAt") is not None,
+        paste_helper_response_observed=marks.get("pasteHelperResponseAt") is not None,
+        paste_pre_dispatch_reason=paste_pre_dispatch_reason,
+        paste_diagnostics=paste_diagnostics,
+        **gaps, **history_facts, **delivery_facts,
+    )
+    if audit is not None:
+        audit.observe(clip, hypothesis, record)
+    if app_ready_at is not None:
+        record["app_ready_to_first_hotkey_ms"] = (trigger - app_ready_at) * 1000
     if sampler:
         idle.update(sampler.long(start, observed_stop, ended))
     return record, idle
