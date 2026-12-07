@@ -23,7 +23,8 @@ const stop: Event = { type: 'STOP', sessionId: ID };
 const queueLong: Event = { type: 'QUEUE_LONG', sessionId: ID, queued };
 const drained: Event = { type: 'DRAINED', sessionId: ID, ok: true };
 const drainFailed: Event = { type: 'DRAINED', sessionId: ID, ok: false };
-const final: Event = { type: 'FINAL', sessionId: ID };
+const final: Event = { type: 'FINAL', sessionId: ID, hasText: true };
+const emptyFinal: Event = { type: 'FINAL', sessionId: ID, hasText: false };
 const delivered = (delivery?: RecordingDelivery): Event => ({ type: 'DELIVERED', sessionId: ID, delivery });
 const fail = (cause: 'connect' | 'audio' | 'server' = 'server'): Event => ({ type: 'FAIL', sessionId: ID, cause });
 const closed: Event = { type: 'CLOSED', sessionId: ID };
@@ -71,6 +72,7 @@ const events = {
   'DRAINED ok': drained,
   'DRAINED failed': drainFailed,
   FINAL: final,
+  'FINAL empty': emptyFinal,
   DELIVERED: delivered('pasted'),
   FAIL: fail(),
   CLOSED: closed,
@@ -79,6 +81,9 @@ const events = {
 
 type Cell = [next: RecordingPhase, effects: readonly object[]];
 const quits: Cell = ['quitting', []];
+const deliver = (paste: boolean) => ({ type: 'deliver', paste }) as const;
+const deliversFromRecording: Cell = ['delivering', [processingPill, stopCapture, deliver(true)]];
+const deliversFromFinalizing: Cell = ['delivering', [stopCapture, deliver(true)]];
 // Every (phase, event) pair that is not listed here must be ignored.
 const table: Record<RecordingPhase, Partial<Record<keyof typeof events, Cell>>> = {
   idle: { START: ['starting', []], QUIT: quits },
@@ -93,7 +98,8 @@ const table: Record<RecordingPhase, Partial<Record<keyof typeof events, Cell>>> 
   recording: {
     STOP: ['draining', [processingPill, { type: 'drainCapture' }]],
     QUEUE_LONG: ['draining', [processingPill, { type: 'drainCapture' }]],
-    FINAL: ['delivering', [processingPill, stopCapture, { type: 'deliver' }]],
+    FINAL: deliversFromRecording,
+    'FINAL empty': deliversFromRecording,
     FAIL: ['failed', [errorPill, stopCapture, abort('server')]],
     CLOSED: ['idle', closedEarly],
     QUIT: quits,
@@ -101,13 +107,15 @@ const table: Record<RecordingPhase, Partial<Record<keyof typeof events, Cell>>> 
   draining: {
     'DRAINED ok': ['finalizing', [{ type: 'sendStop' }]],
     'DRAINED failed': ['failed', [errorPill, stopCapture, abort('audio')]],
-    FINAL: ['failed', [errorPill, stopCapture, abort('server')]],
+    FINAL: ['delivering', [stopCapture, deliver(false)]],
+    'FINAL empty': ['failed', [errorPill, stopCapture, abort('server')]],
     FAIL: ['failed', [errorPill, stopCapture, abort('server')]],
     CLOSED: ['idle', closedEarly],
     QUIT: quits,
   },
   finalizing: {
-    FINAL: ['delivering', [stopCapture, { type: 'deliver' }]],
+    FINAL: deliversFromFinalizing,
+    'FINAL empty': deliversFromFinalizing,
     FAIL: ['failed', [errorPill, abort('server')]],
     CLOSED: ['idle', closedEarly],
     QUIT: quits,
@@ -199,12 +207,48 @@ test('T6 a final is delivered exactly once', () => {
   expect(count(run([start, ready, stop, drained, final, final, delivered(), closed, final]).types, 'deliver')).toBe(1);
 });
 
-test('T7 a final before the drain completes fails the session', () => {
-  const { session, effects, types } = run([final], at('draining'));
-  expect(session).toMatchObject({ phase: 'failed', outcome: 'error' });
-  expect(effects).toContainEqual(errorPill);
-  expect(types).toContain('abort');
-  expect(types).not.toContain('deliver');
+describe('T7 a server final before the drain completes', () => {
+  test('is saved once without a paste and ends with a notice', () => {
+    const { session, effects } = run([start, ready, stop, final, drained, delivered('saved_not_pasted'), closed]);
+    expect(effects.filter(effect => effect.type === 'deliver')).toEqual([deliver(false)]);
+    expect(effects.map(effect => effect.type)).not.toContain('sendStop');
+    expect(effects).not.toContainEqual(errorPill);
+    expect(session).toMatchObject({ phase: 'idle', outcome: 'delivered', terminal: 'notice' });
+  });
+
+  test('with no text still fails the session', () => {
+    const { session, effects, types } = run([emptyFinal], at('draining'));
+    expect(session).toMatchObject({ phase: 'failed', outcome: 'error' });
+    expect(effects).toContainEqual(errorPill);
+    expect(types).toContain('abort');
+    expect(types).not.toContain('deliver');
+  });
+
+  test('any final with text before the close or quit is delivered exactly once', () => {
+    const alphabet = { STOP: stop, DRAINED: drained, FINAL: final, CLOSED: closed, QUIT: quit };
+    const names = Object.keys(alphabet) as (keyof typeof alphabet)[];
+    let orders: (keyof typeof alphabet)[][] = [[]];
+    let checked = 0;
+    for (let length = 1; length <= 5; length++) {
+      orders = orders.flatMap(order => names.map(name => [...order, name]));
+      for (const order of orders) {
+        const { effects } = run([start, ready, ...order.map(name => alphabet[name])]);
+        const ends = [order.indexOf('CLOSED'), order.indexOf('QUIT')].filter(index => index >= 0);
+        const firstFinal = order.indexOf('FINAL');
+        const expected = firstFinal >= 0 && ends.every(end => firstFinal < end) ? 1 : 0;
+        const delivers = effects.filter(effect => effect.type === 'deliver');
+        expect({ order, delivers: delivers.length }).toEqual({ order, delivers: expected });
+        if (expected) {
+          // Only a final that beat the drain is held back from pasting.
+          const before = order.slice(0, firstFinal);
+          const drainPending = before.includes('STOP') && before.lastIndexOf('DRAINED') < before.indexOf('STOP');
+          expect({ order, paste: delivers[0]!.paste }).toEqual({ order, paste: !drainPending });
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBe(3905);
+  });
 });
 
 test('T8 events from an earlier session are ignored', () => {
@@ -297,7 +341,7 @@ test.each([
   ['connect failure', [start, fail('connect')]],
   ['audio failure', [start, ready, fail('audio')]],
   ['failed drain', [start, ready, stop, drainFailed]],
-  ['final before drain', [start, ready, stop, final]],
+  ['empty final before drain', [start, ready, stop, emptyFinal]],
 ] as const)('T21 failed after %s is busy until the socket closes', (_label, path) => {
   const { session } = run([...path]);
   expect(session.phase).toBe('failed');
