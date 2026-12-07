@@ -19,7 +19,7 @@ Product invariants. A breach of any of these is P1:
 
 **Evidence.** Give each finding with file:line, a concrete failure scenario (inputs, then state, then wrong outcome) and your confidence. Prefer a few verified findings over many speculative ones. Say explicitly what you checked and found correct.
 
-**Verify.** Follow the root [Windows safety rules](../../../AGENTS.md#windows-safety) and run focused tests. Use local-safe scratch probes or mutations to check that new tests fail without the fix. Restore your scratch changes before finishing. Keep reviews read-only on Git and GitHub.
+**Verify.** Follow the root [Windows safety rules](../../../AGENTS.md#windows-safety) and run focused tests. Check [the review pitfalls catalog](../../../docs/development/review-pitfalls.md) for recurring failure modes and their regression tests. Use local-safe scratch probes or mutations to check that new tests fail without the fix. Restore your scratch changes before finishing. Keep reviews read-only on Git and GitHub.
 
 **Diagnosis.** Check timestamp units (ms vs s) before reasoning about timing. State the root cause with file:line, what the user observed, the minimal fix and what must NOT change.
 
