@@ -1,4 +1,8 @@
-"""Client protocol layer - UI-independent, reusable."""
+"""Client protocol layer - UI-independent, reusable.
+
+MicrophoneCapture and GlobalHotkeyListener load on first use and need
+sounddevice and pynput, which this package does not declare.
+"""
 
 from .connection import VoiceClient
 from .types import (

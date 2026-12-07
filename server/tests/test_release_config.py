@@ -6,7 +6,6 @@ import asyncio
 import os
 import importlib.util
 import json
-from fnmatch import fnmatchcase
 from pathlib import Path
 import socket
 import subprocess
@@ -201,6 +200,10 @@ def test_release_extra_is_cpu_whisper_closure() -> None:
         "faster-whisper": "1.2.1",
     }
 
+    # The packaging filters do not strip Qt, so it must stay out of the lock.
+    locked_names = {package["name"] for package in _load_server_lock()["package"]}
+    assert not {name for name in locked_names if name.startswith(("pyside", "shiboken"))}
+
 
 def test_server_uses_plain_uvicorn_with_explicit_websockets_runtime() -> None:
     pyproject = _load_server_pyproject()
@@ -357,15 +360,6 @@ def test_packaging_includes_relocatable_runtime() -> None:
     assert "!.venv/Lib/site-packages/pip/**" in filters
     assert "!.venv/Lib/site-packages/wheel/**" in filters
     assert "!.venv/Lib/site-packages/setuptools/**" in filters
-    excluded_patterns = [item[1:] for item in filters if item.startswith("!")]
-    for test_ui_path in (
-        ".venv/Lib/site-packages/PySide6/QtCore.pyd",
-        ".venv/Lib/site-packages/PySide6_Addons-6.10.1.dist-info/METADATA",
-        ".venv/Lib/site-packages/PySide6_Essentials-6.10.1.dist-info/METADATA",
-        ".venv/Lib/site-packages/pyside6_addons-6.10.1.dist-info/METADATA",
-        ".venv/Lib/site-packages/shiboken6-6.10.1.dist-info/METADATA",
-    ):
-        assert any(fnmatchcase(test_ui_path, pattern) for pattern in excluded_patterns)
     assert "!.venv/Lib/site-packages/**/test/**" in filters
     assert "!.venv/Lib/site-packages/**/tests/**" in filters
     assert "!.venv/Lib/site-packages/**/*.lib" in filters
