@@ -508,13 +508,15 @@ async function startRecording(
   service.onFinal(async (frame: TextFrameFinal, receivedAt?: number) => {
     const finalReceivedAtUnixMs = Date.now() - (receivedAt === undefined ? 0 : performance.now() - receivedAt);
     // Only this call's own permission lets it deliver, so one final inserts once.
-    const { effects } = dispatch({ type: 'FINAL', sessionId: sessionGeneration });
-    if (!effects.some(effect => effect.type === 'deliver')) {
+    const { effects } = dispatch({ type: 'FINAL', sessionId: sessionGeneration, hasText: Boolean(frame.text) });
+    const permit = effects.find(effect => effect.type === 'deliver');
+    if (!permit) {
       if (effects.some(effect => effect.type === 'abort')) {
-        log.warn('Server finalized before capture drained; available text is incomplete.');
+        log.warn('Server finalized with no text before capture drained.');
       }
       return 'failed';
     }
+    if (!permit.paste) log.warn('Server finalized before capture drained; saving without pasting.');
     if (receivedAt !== undefined) perfTraceManager.mark(serviceTraceId, 'finalReceivedAt', receivedAt);
     perfTraceManager.server(serviceTraceId, frame.perf);
 
@@ -526,7 +528,7 @@ async function startRecording(
       } else if (source === 'normal' && frame.text) {
         const finalSettings = () => {
           const settings = getSettings();
-          const paste = autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled);
+          const paste = permit.paste && autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled);
           return { ...settings, delivery: finalDelivery(sessionDelivery, settings.delivery, paste) };
         };
         const result = await processFinalTranscription(
@@ -547,7 +549,7 @@ async function startRecording(
             },
           },
         );
-        delivery = recordingDelivery(result);
+        delivery = recordingDelivery(result, !permit.paste);
       }
       perfTraceManager.completeTrace(serviceTraceId);
     } catch {
