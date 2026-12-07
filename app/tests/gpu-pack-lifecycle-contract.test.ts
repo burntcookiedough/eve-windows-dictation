@@ -1,8 +1,9 @@
 // Lifecycle contract for the GPU pack, observed only through createGpuPackManager
 // so it holds however the service is split into modules (#217).
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
@@ -39,9 +40,9 @@ async function temporaryRoot(): Promise<string> {
 }
 
 /** A two-DLL pack streamed in small chunks, optionally pausing after the first one. */
-function fixture({ pause = false } = {}) {
+function fixture({ pause = false, release = '' } = {}) {
   const files = [
-    { fileName: 'cudart64_fixture.dll', contents: Buffer.from('fixture CUDA runtime bytes') },
+    { fileName: 'cudart64_fixture.dll', contents: Buffer.from(`fixture CUDA runtime bytes${release}`) },
     { fileName: 'cudnn_ops64_fixture.dll', contents: Buffer.from('fixture cuDNN bytes') },
   ];
   const compressed = files.map(({ contents }) => brotliCompressSync(contents));
@@ -94,8 +95,8 @@ function managerFor(root: string, data = fixture(), seams: Partial<GpuPackManage
   });
 }
 
-async function installedPack(root: string) {
-  const manager = managerFor(root);
+async function installedPack(root: string, data = fixture()) {
+  const manager = managerFor(root, data);
   const ready = await manager.install();
   if (ready.status !== 'ready') throw new Error('Fixture did not install');
   return { manager, packId: ready.packId, directory: path.join(root, `gpu-pack-${ready.packId}`) };
@@ -354,5 +355,48 @@ describe('GPU pack lifecycle contract', () => {
 
     expect(await manager.remove()).toMatchObject({ status: 'failed', code: 'busy' });
     expect(await readdir(directory)).toHaveLength(3);
+  });
+
+  test('removal leaves every file in a pack that gained an unknown one', async () => {
+    const root = await temporaryRoot();
+    const { manager, directory } = await installedPack(root);
+    await writeFile(path.join(directory, 'user-notes.txt'), 'not ours');
+
+    expect(await manager.remove()).toEqual({ status: 'failed', code: 'pack_invalid', retryable: false });
+    expect(await readdir(directory)).toHaveLength(4);
+  });
+
+  test('retention keeps an older intact pack over a newer corrupt one', async () => {
+    const root = await temporaryRoot();
+    const intact = await installedPack(root, fixture({ release: 'A' }));
+    const corrupt = await installedPack(root, fixture({ release: 'B' }));
+    // Same size, different bytes: only a re-hash can tell.
+    await writeFile(
+      path.join(corrupt.directory, 'cudart64_fixture.dll'),
+      Buffer.alloc('fixture CUDA runtime bytesB'.length),
+    );
+    await utimes(intact.directory, new Date(1_000_000), new Date(1_000_000));
+    await utimes(corrupt.directory, new Date(2_000_000), new Date(2_000_000));
+
+    const current = await installedPack(root, fixture({ release: 'C' }));
+
+    expect((await entriesStartingWith(root, 'gpu-pack-')).sort())
+      .toEqual([intact.directory, current.directory].map((directory) => path.basename(directory)).sort());
+  });
+
+  test('a full disk while staging reports insufficient space', async () => {
+    const manager = managerFor(await temporaryRoot());
+    const writeFileOnDisk = fs.promises.writeFile;
+    const fullDisk = spyOn(fs.promises, 'writeFile').mockImplementation(async (target, data, options) => {
+      if (String(target).endsWith('.stage-marker.json')) {
+        throw Object.assign(new Error('Synthetic full disk'), { code: 'ENOSPC' });
+      }
+      return writeFileOnDisk(target, data, options);
+    });
+    try {
+      expect(await manager.install()).toEqual({ status: 'failed', code: 'insufficient_space', retryable: true });
+    } finally {
+      fullDisk.mockRestore();
+    }
   });
 });
