@@ -625,3 +625,94 @@ with boundary, (root / "launcher.log").open("wb") as out:
         self.assertEqual(summary["long_rss_breakdown"]["server"]["minute30_bytes"], 540)
         gates = {row[1]: row for row in score.assess("far-quiet", {"resources": summary})}
         self.assertEqual(gates["Long RSS growth, minute 5 → 30"][4], "FAIL")
+
+    async def _run_virtual_idle(self, app, processes, ppid_map_for_tick, *, initial_delay_s=0.0):
+        clock = {"now": 0.0, "tick": 0}
+        sample_done = asyncio.Event()
+        next_tick = asyncio.Event()
+        sleep_calls = []
+
+        async def fake_sleep(seconds):
+            sleep_calls.append(seconds)
+            for _ in range(int(seconds)):
+                await sample_done.wait()
+                sample_done.clear()
+                clock["now"] = round(clock["now"] + 1.0, 6)
+                clock["tick"] += 1
+                next_tick.set()
+                await sample_done.wait()
+
+        async def fake_wait_for(awaitable, timeout):
+            next_tick.clear()
+            sample_done.set()
+            wait_task = asyncio.ensure_future(awaitable)
+            tick_task = asyncio.create_task(next_tick.wait())
+            done, pending = await asyncio.wait(
+                {wait_task, tick_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            if wait_task in done:
+                return wait_task.result()
+            raise TimeoutError
+
+        def perf_counter():
+            if clock["tick"] == 0 and initial_delay_s and len(sleep_calls) > 0:
+                return initial_delay_s
+            return clock["now"]
+
+        def ppid_map():
+            return ppid_map_for_tick(clock["tick"])
+
+        with (patch.object(replay.time, "perf_counter", side_effect=perf_counter),
+              patch.object(replay.asyncio, "sleep", side_effect=fake_sleep),
+              patch.object(replay.asyncio, "wait_for", side_effect=fake_wait_for),
+              patch.object(replay.psutil, "Process", side_effect=processes.__getitem__),
+              patch.object(replay.psutil, "_ppid_map", side_effect=ppid_map)):
+            summary = await replay.idle_resources(app, server_identity=(2, 1.0))
+        return summary, sleep_calls
+
+    async def test_idle_resources_reaches_120_valid_seconds_with_transient_child_processes(self):
+        app = sample_process(1, 300)
+        server = sample_process(2, 400)
+        transient = sample_process(3, 25)
+        processes = {2: server, 3: transient}
+
+        # Single 1-sample transient process with slight startup delay (losing > 2 s out of 122 s,
+        # like beta.4 run 46982432202) and multiple transient spawns (6 s lost) both reach >= 120 valid s.
+        for label, transient_ticks, initial_delay in (
+            ("single-transient", {30}, 0.02),
+            ("multiple-transients", {20, 40, 60}, 0.0),
+        ):
+            with self.subTest(label=label):
+                summary, sleep_calls = await self._run_virtual_idle(
+                    app,
+                    processes,
+                    lambda tick, spikes=transient_ticks: {2: 1, 3: 1} if tick in spikes else {2: 1},
+                    initial_delay_s=initial_delay,
+                )
+                self.assertTrue(summary["idle_rss_window_covered"])
+                self.assertGreaterEqual(summary["idle_cpu_valid_s"], 120)
+                self.assertIsNotNone(summary["idle_cpu_pct"])
+                gates = {row[1]: row for row in score.assess("close-moderate", {"resources": summary})}
+                self.assertEqual(gates["Idle CPU over 120 seconds"][4], "PASS")
+                if len(transient_ticks) > 2:
+                    self.assertGreater(len(sleep_calls), 1)
+
+    async def test_idle_resources_stops_extending_when_sample_error_breaks_coverage(self):
+        app = sample_process(1, 300)
+        server = sample_process(2, 400)
+
+        def ppid_with_error(tick):
+            if tick == 10:
+                raise psutil.AccessDenied(2)
+            return {2: 1}
+
+        summary, sleep_calls = await self._run_virtual_idle(app, {2: server}, ppid_with_error)
+        self.assertEqual(len(sleep_calls), 1)
+        self.assertEqual(summary["idle_sample_errors"], 1)
+        self.assertFalse(summary["idle_rss_window_covered"])
+        self.assertIsNone(summary["idle_cpu_pct"])
+        gates = {row[1]: row for row in score.assess("close-moderate", {"resources": summary})}
+        self.assertEqual(gates["Idle CPU over 120 seconds"][4], "OPEN")

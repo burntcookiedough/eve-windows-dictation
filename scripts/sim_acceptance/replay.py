@@ -42,6 +42,9 @@ GIB = 1024**3
 HTTP = build_opener(ProxyHandler({}))
 MAX_SAMPLE_GAP_S = 2.5
 SAMPLE_BOUNDARY_TOLERANCE_S = 2
+IDLE_WINDOW_S = 120
+IDLE_SAMPLE_BUFFER_S = 5
+IDLE_EXTENSION_LIMIT_S = 15
 LONG_RSS_MEDIAN_WINDOW_S = 60
 REPLAY_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
 LOCAL_REPLAY_CONNECT = partial(connect, proxy=None)
@@ -175,21 +178,29 @@ class ProcessSamples:
                     all(after.stamp - before.stamp <= MAX_SAMPLE_GAP_S
                         for before, after in pairwise(samples)))
 
-    def idle(self, started, ended):
-        valid_time = 0
-        cpu_time = 0
-        for before_sample, after_sample in pairwise(self.samples):
+    def _idle_totals(self) -> tuple[float, float, bool]:
+        """Accumulate valid seconds and CPU time across continuous matching-process-set intervals."""
+        valid_time = 0.0
+        cpu_time = 0.0
+        has_gap = False
+        for before_sample, after_sample in pairwise(list(self.samples)):
             before, after = before_sample.cpu_by_process, after_sample.cpu_by_process
             interval = after_sample.stamp - before_sample.stamp
-            if before.keys() == after.keys() and interval <= MAX_SAMPLE_GAP_S:
+            if interval > MAX_SAMPLE_GAP_S:
+                has_gap = True
+            elif before.keys() == after.keys():
                 valid_time += interval
                 cpu_time += sum(after[key] - before[key] for key in after)
-        covered = ended - started >= 120 and self.covered(self.samples, started, ended)
+        return valid_time, cpu_time, has_gap
+
+    def idle(self, started, ended):
+        valid_time, cpu_time, _ = self._idle_totals()
+        covered = ended - started >= IDLE_WINDOW_S and self.covered(self.samples, started, ended)
         peak = max((sample.rss for sample in self.samples), default=None)
         return {
             "idle_rss_gib": peak / GIB if peak is not None else None,
             "idle_cpu_pct": 100 * cpu_time / valid_time / (os.cpu_count() or 1)
-            if covered and valid_time >= 120 else None,
+            if covered and valid_time >= IDLE_WINDOW_S else None,
             "idle_cpu_valid_s": valid_time,
             "idle_sample_count": len(self.samples),
             "idle_sample_errors": self.sample_errors,
@@ -308,7 +319,13 @@ async def idle_resources(process, server_identity: ProcessIdentity | None = None
     samples = ProcessSamples(process, server_identity=server_identity)
     started = time.perf_counter()
     async with samples.watch():
-        await asyncio.sleep(122)
+        await asyncio.sleep(IDLE_WINDOW_S + IDLE_SAMPLE_BUFFER_S)
+        # Transient child-process spawns/exits invalidate adjacent CPU intervals; extend up to the cap until 120 valid s.
+        for _ in range(IDLE_EXTENSION_LIMIT_S):
+            valid_time, _, has_gap = samples._idle_totals()
+            if samples.sample_errors or has_gap or valid_time >= IDLE_WINDOW_S:
+                break
+            await asyncio.sleep(1)
         ended = time.perf_counter()
     return samples.idle(started, ended)
 
