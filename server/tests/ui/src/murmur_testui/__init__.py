@@ -1,1 +1,1 @@
-# Test UI package - PySide6 test client
+# Voice transcription test client used by server tests.
