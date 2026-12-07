@@ -1,9 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { settingsMarkup } from './support/settings-surface';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_SETTINGS } from '../src/shared/types.js';
+import { loadEngineSettings } from './support/engine-settings-probe';
+import { loadSettingsUi, serverResponse, type SettingsUi } from './support/settings-ui';
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const mainRoot = join(appRoot, 'src', 'main');
@@ -65,6 +66,8 @@ function unreadSettings(keys: readonly string[], sources: readonly string[]): st
   return keys.filter((key) => !sources.some((source) => readsSetting(source, key)));
 }
 
+// A dead setting has no behavior to exercise, so this one check reads the main
+// process sources: it fails for a saved key that nothing ever reads.
 describe('Settings keys', () => {
   test('every saved setting changes behavior somewhere in the main process', () => {
     expect(unreadSettings(Object.keys(DEFAULT_SETTINGS), mainSources)).toEqual([]);
@@ -98,80 +101,75 @@ describe('Settings keys', () => {
   });
 });
 
-/**
- * Markup in the normal flow: everything outside collapsible SettingsGroup
- * disclosures (Advanced, Troubleshooting). A group that is always open counts.
- */
-function withoutDisclosures(markup: string): string {
-  let result = '';
-  const collapsed: boolean[] = [];
-  let index = 0;
-  for (const match of markup.matchAll(/<SettingsGroup\b|<\/SettingsGroup>/g)) {
-    if (match.index < index) continue;
-    if (!collapsed.includes(true)) result += markup.slice(index, match.index);
-    if (match[0] === '</SettingsGroup>') {
-      collapsed.pop();
-      index = match.index + match[0].length;
-      continue;
-    }
-    // Find the end of the opening tag, ignoring `>` inside {expressions}.
-    let braces = 0;
-    let end = match.index;
-    for (; end < markup.length; end++) {
-      if (markup[end] === '{') braces += 1;
-      else if (markup[end] === '}') braces -= 1;
-      else if (markup[end] === '>' && braces === 0) break;
-    }
-    collapsed.push(/\scollapsible\b(?!\s*=\s*\{?\s*false)/.test(markup.slice(match.index, end)));
-    index = end + 1;
-  }
-  return result + (collapsed.includes(true) ? '' : markup.slice(index));
+/** Rendered markup in the normal flow: everything outside collapsed disclosures. */
+function outsideDisclosures(markup: string): string {
+  let depth = 0;
+  return markup.split(/(<details\b|<\/details>)/).filter((part) => {
+    if (part === '<details') depth += 1;
+    else if (part === '</details>') depth -= 1;
+    else return depth === 0;
+    return false;
+  }).join('');
 }
 
 describe('Settings layout', () => {
-  const view = settingsMarkup();
-  const page = view.slice(view.indexOf('<PrimaryPage'), view.indexOf('</PrimaryPage>'));
-
-  const primary = withoutDisclosures(page);
-  const primaryControls = (primary.match(/<SettingsRow\b/g)?.length ?? 0) + (primary.match(/data-gpu-pack-card/g)?.length ?? 0);
-
-  test('shows at most 12 primary controls', () => {
-    for (const label of ['Quick', 'Long', 'Shortcut', 'Microphone', 'Text', 'Delivery', 'Vocabulary', 'Speech model',
-      'Open at login', 'Start in tray', 'Appearance']) {
-      expect(primary).toContain(`<SettingsRow label="${label}"`);
-    }
-    expect(primary).toContain('data-gpu-pack-card');
-    expect(primaryControls).toBeLessThanOrEqual(12);
+  let settings: SettingsUi;
+  let engine: Awaited<ReturnType<typeof loadEngineSettings>>;
+  beforeAll(async () => {
+    settings = await loadSettingsUi('views/SettingsView.svelte');
+    engine = await loadEngineSettings();
+  });
+  afterAll(() => {
+    settings?.dispose();
+    engine?.unload();
   });
 
-  test('counts controls in always-open groups and skips only collapsible ones', () => {
-    const markup = [
-      '<SettingsRow label="Top" />',
-      '<SettingsGroup title="Shown" open={a > b}><SettingsRow label="Shown row" /></SettingsGroup>',
-      '<SettingsGroup title="Hidden" collapsible summary={x}>',
-      '  <SettingsRow label="Hidden row" />',
-      '  <SettingsGroup title="Nested"><SettingsRow label="Nested row" /></SettingsGroup>',
-      '</SettingsGroup>',
-      '<SettingsRow label="Bottom" />',
-    ].join('\n');
-    const visible = withoutDisclosures(markup);
+  /** The scrolling page, without the sheets mounted after it. */
+  async function renderedSettings(status: 'running' | 'stopped') {
+    const serverState = status === 'running'
+      ? { status, managed: true, engineStatus: { current: 'whisper', status: 'ready' as const } }
+      : { status, managed: true };
+    const { controller, dispose } = engine.create({ getServerSettings: async () => serverResponse() }, { serverState });
+    try {
+      if (status === 'running') expect(await controller.loadServerSettings()).toBeTrue();
+      return settings.render({}, { engine: controller }).markup.split('<div class="sheet-layer')[0]!;
+    } finally {
+      dispose();
+    }
+  }
 
-    expect(visible.match(/<SettingsRow label="[^"]+"/g)).toEqual([
-      '<SettingsRow label="Top"', '<SettingsRow label="Shown row"', '<SettingsRow label="Bottom"',
-    ]);
+  const rows = (markup: string) => [...markup.matchAll(/<span class="settings-row-label[^"]*">([^<]*)<\/span>/g)].map(([, label]) => label);
+
+  test('shows at most 12 primary controls', async () => {
+    for (const status of ['running', 'stopped'] as const) {
+      const primary = outsideDisclosures(await renderedSettings(status));
+      for (const label of ['Quick', 'Long', 'Shortcut', 'Microphone', 'Text', 'Delivery', 'Vocabulary', 'Speech model',
+        'Open at login', 'Start in tray', 'Appearance']) {
+        expect(rows(primary)).toContain(label);
+      }
+      const gpuCards = primary.match(/data-gpu-pack-card/g)?.length ?? 0;
+      expect(gpuCards).toBe(1);
+      expect(rows(primary).length + gpuCards).toBeLessThanOrEqual(12);
+    }
   });
 
-  test('keeps engine internals in Troubleshooting', () => {
-    for (const internal of ['label="Device"', 'label="Precision"', 'label="Server"', '<ServerView />']) {
-      expect(page).toContain(internal);
-      expect(primary).not.toContain(internal);
-    }
+  test('keeps engine internals in Troubleshooting', async () => {
+    const page = await renderedSettings('running');
+    const primary = outsideDisclosures(page);
+    const heading = page.indexOf('id="troubleshooting-heading"');
+    const start = page.lastIndexOf('<details', heading);
     // Troubleshooting is its own disclosure beside Advanced, not nested inside it.
-    const advancedToTroubleshooting = page.slice(page.indexOf('title="Advanced"'), page.indexOf('title="Troubleshooting"'));
-    expect(advancedToTroubleshooting).toContain('</SettingsGroup>');
-    const troubleshooting = page.slice(page.indexOf('title="Troubleshooting"'));
-    for (const internal of ['label="Device"', 'label="Precision"', 'onclick={restartServer}', '<ServerView />']) {
+    expect(page.slice(0, start)).toContain('id="advanced-settings-heading"');
+    expect(page.slice(0, start).match(/<details\b/g)).toHaveLength(page.slice(0, start).match(/<\/details>/g)!.length);
+
+    const troubleshooting = page.slice(start, page.indexOf('id="settings-app"'));
+    for (const internal of ['Device', 'Precision', 'Server']) {
+      expect(rows(troubleshooting)).toContain(internal);
+      expect(rows(primary)).not.toContain(internal);
+    }
+    for (const internal of ['aria-label="Restart managed speech server"', 'data-server-view']) {
       expect(troubleshooting).toContain(internal);
+      expect(primary).not.toContain(internal);
     }
   });
 });
