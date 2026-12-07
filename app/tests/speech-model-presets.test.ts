@@ -1,7 +1,9 @@
-import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { settingsMarkup, settingsSource } from './support/settings-surface';
-import type { ModelCatalogItem } from '../src/shared/types';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import type { Component } from 'svelte';
+import { render } from 'svelte/server';
+import type { EngineStatus, ModelCatalogItem } from '../src/shared/types';
+import { loadEngineSettings } from './support/engine-settings-probe';
+import { loadSvelte } from './support/load-svelte';
 import { hasPendingCompatibilityChanges, presetDownloadLabel, presetIsPreparing, presetMatchesCurrentEngine, presetMatchesReadyEngine, presetPatch, speechModelPresetsFromCatalog, stagedPresetFromPending } from '../src/renderer/app/speech-model-presets';
 
 const MODEL_CATALOG: ModelCatalogItem[] = [
@@ -77,55 +79,223 @@ describe('speech model presets', () => {
     expect(presetIsPreparing(target, loadingWithoutModel, targetDownload)).toBeTrue();
   });
 
-  test('keeps selection and preparation explicit in the Settings surface', () => {
-    const settings = settingsSource();
-    const markup = settingsMarkup();
-    const chooser = readFileSync(new URL('../src/renderer/app/components/SpeechModelChooser.svelte', import.meta.url), 'utf8');
-    const modelSheet = readFileSync(new URL('../src/renderer/app/components/SpeechModelSelectionSheet.svelte', import.meta.url), 'utf8');
-    const transaction = readFileSync(new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url), 'utf8');
-    expect(chooser).toContain('type="radio"');
-    expect(chooser).toContain('name={`speech-model-preset-${componentId}`}');
-    expect(chooser).toContain('<legend class="model-legend">Choose a speech model</legend>');
-    expect(chooser).toContain('class="model-choice-control"');
-    expect(chooser).not.toMatch(/(?:text|accent)-(?:emerald|sky|amber|red)-/);
-    expect(chooser).not.toContain('rounded-xl');
-    expect(modelSheet).toContain('data-model-sheet-actions');
-    expect(modelSheet).toContain('disabled={!canUseDraft}');
-    expect(settings).toContain('<SettingsBottomSheet');
-    expect(settings).toContain('<SpeechModelSelectionSheet');
-    expect(modelSheet).toContain('description="Runs on this machine. Nothing you say leaves it."');
-    expect(settings).toContain("getSettingValue<string>('whisper_model') === preset.model");
-    expect(settings).toContain('serverStatusState');
-    expect(settings).toContain('shouldRetryServerSettings');
-    expect(settings).toContain('shouldClearServerSettings');
-    expect(settings).toContain('serverSettingsLoading');
-    expect(settings).not.toContain('async function pollEngineStatus');
-    expect(settings).toContain("enginePreparationPhase(sharedEngineStatus) === 'failed'");
-    expect(transaction).toContain("status.pending?.status === 'error'");
-    expect(settings).toContain('selectReadinessFailure(currentServerSnapshot)');
-    expect(modelSheet).toContain("? 'retry preparation' : 'use model'");
-    expect(markup).not.toContain('Nemotron');
-    expect(markup).not.toContain('nemotron_model');
-    expect(markup).not.toContain('nemotron_device');
-    expect(markup).not.toContain('unload_before_swap');
-    expect(settings).toContain("'whisper_language'");
-    const config = readFileSync(new URL('../../server/src/config.py', import.meta.url), 'utf8');
-    expect(config).toContain('model_setting_options');
-    expect(config).not.toContain('"medium"');
-    expect(config).not.toContain('"tiny"');
-    expect(settings).toContain('whisper_compute_type');
-    // Speech model is the only model selector.
-    expect(settings).not.toContain("options={toDropdownOptions(getOptions('whisper_model'))}");
-    expect(settings).not.toContain("updateEngineSetting('whisper_model', value)");
-    expect(settings).toContain('!engine.stagedPreset');
-    expect(settings).toContain('function revertEngineSettings()');
-    expect(settings).toContain('pendingEngine = {};');
-  });
-
-  test('routes only an actual staged preset through model preparation and clears the full candidate on revert', () => {
+  test('routes only an actual staged preset through model preparation', () => {
     expect(stagedPresetFromPending({ whisper_compute_type: 'int8' }, SPEECH_MODEL_PRESETS)).toBeNull();
     expect(stagedPresetFromPending({ whisper_model: 'medium' }, SPEECH_MODEL_PRESETS)).toBeNull();
     expect(stagedPresetFromPending({ whisper_model: 'large-v3-turbo', whisper_compute_type: 'int8' }, SPEECH_MODEL_PRESETS)?.id).toBe('large-v3-turbo');
     expect(stagedPresetFromPending({ whisper_model: 'custom/local-model', whisper_device: 'cuda' }, SPEECH_MODEL_PRESETS)).toBeNull();
+  });
+});
+
+type LoadedComponent = Awaited<ReturnType<typeof loadSvelte<{ default: Component<Record<string, unknown>> }>>>;
+
+declare global {
+  var eveModelSheet: { draftPresetId: string | null; useDraft?: () => void };
+}
+
+describe('speech model selection in Settings', () => {
+  const [turbo, large] = [SPEECH_MODEL_PRESETS[0]!, SPEECH_MODEL_PRESETS[1]!];
+  const ready: EngineStatus = { current: 'whisper', status: 'ready' };
+  let chooser: LoadedComponent;
+  let sheet: LoadedComponent;
+  let section: LoadedComponent;
+  let page: LoadedComponent;
+  let engine: Awaited<ReturnType<typeof loadEngineSettings>>;
+
+  const component = (path: string, transform?: (source: string, file: string) => string) => loadSvelte<{ default: Component<Record<string, unknown>> }>(
+    new URL(`../src/renderer/app/${path}`, import.meta.url),
+    { generate: 'server', transform },
+  );
+
+  beforeAll(async () => {
+    chooser = await component('components/SpeechModelChooser.svelte');
+    // A server render runs no effects and cannot click: seed the sheet's draft and hand `useDraft` to the test.
+    sheet = await component('components/SpeechModelSelectionSheet.svelte', (source, file) => (file.endsWith('SpeechModelSelectionSheet.svelte')
+      ? source.replace('</script>', 'draftPresetId = globalThis.eveModelSheet.draftPresetId;\nglobalThis.eveModelSheet.useDraft = useDraft;\n</script>')
+      : source));
+    section = await component('views/settings/EngineSettings.svelte');
+    page = await component('views/SettingsView.svelte');
+    engine = await loadEngineSettings();
+  });
+  afterAll(() => {
+    for (const loaded of [chooser, sheet, section, page]) loaded?.dispose();
+    engine?.unload();
+  });
+
+  const html = (loaded: LoadedComponent, props: Record<string, unknown> = {}) =>
+    render(loaded.module.default, { props }).body;
+  /** Attributes of the button with this text, or undefined when it is not offered. */
+  const button = (markup: string, text: string) => markup.match(new RegExp(`<button([^>]*)>\\s*${text}\\s*</button>`))?.[1];
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  // The server still sends a model setting, and an old one could send retired engine keys.
+  const serverResponse = () => ({
+    settings: {
+      whisper_model: { value: large.model, label: 'Raw model setting', options: [{ value: large.model, label: 'Raw model option' }] },
+      whisper_language: { value: null, label: 'Language hint', options: [{ value: null, label: 'Any' }] },
+      whisper_device: { value: 'cpu', label: 'Device', options: [{ value: 'cpu', label: 'Processor only' }] },
+      whisper_compute_type: { value: 'int8', label: 'Precision', options: [{ value: 'int8', label: 'Eight bit' }] },
+      nemotron_model: { value: 'retired', label: 'Nemotron model', options: [{ value: 'retired', label: 'Nemotron streaming' }] },
+      nemotron_device: { value: 'cuda', label: 'Nemotron device', options: [{ value: 'cuda', label: 'Nemotron GPU' }] },
+      unload_before_swap: { value: true, label: 'Unload before swap' },
+    },
+    model_catalog: MODEL_CATALOG,
+    engine_status: ready,
+    reload_started: false,
+  });
+
+  async function connectedEngine() {
+    const created = engine.create({ getServerSettings: async () => serverResponse() });
+    expect(await created.controller.loadServerSettings()).toBeTrue();
+    return created;
+  }
+
+  const engineSection = (controller: unknown) => html(section, {
+    engine: controller,
+    store: { values: {} },
+    gpuPack: { state: null },
+    downloadedModels: { operating: false, message: '', offerDownload: false },
+  });
+
+  test('offers one labelled radio group with a choice for each catalog preset', () => {
+    const markup = html(chooser, {
+      presets: SPEECH_MODEL_PRESETS, selected: large, engineStatus: null, preparationFailed: false, onSelect: () => {},
+    });
+    expect(markup).toMatch(/<legend[^>]*>Choose a speech model<\/legend>/);
+    const radios = [...markup.matchAll(/<input[^>]*type="radio"[^>]*>/g)].map(([radio]) => radio);
+    expect(radios.map((radio) => radio.match(/aria-label="([^"]*)"/)?.[1])).toEqual([
+      'Recommended Multilingual, Available',
+      'Maximum Multilingual Accuracy, Selected',
+      'Lightweight, Available',
+    ]);
+    expect(new Set(radios.map((radio) => radio.match(/name="([^"]*)"/)?.[1])).size).toBe(1);
+    expect(radios.map((radio) => /\schecked\b/.test(radio))).toEqual([false, true, false]);
+  });
+
+  test('the model sheet only lets a model that needs applying be used, and offers retry after a failure', () => {
+    const cases = [
+      { draft: turbo, props: {}, text: 'use model', usable: false },
+      { draft: large, props: {}, text: 'use model', usable: true },
+      { draft: turbo, props: { selectedNeedsApply: true, preparationFailed: true }, text: 'retry preparation', usable: true },
+      { draft: large, props: { preparationActive: true }, text: 'preparing…', usable: false },
+      { draft: large, props: { applying: true }, text: 'preparing…', usable: false },
+      { draft: large, props: { serverAvailable: false }, text: 'use model', usable: false },
+    ];
+    for (const { draft, props, text, usable } of cases) {
+      const used: string[] = [];
+      globalThis.eveModelSheet = { draftPresetId: draft.id };
+      const markup = html(sheet, {
+        open: true, serverAvailable: true, presets: SPEECH_MODEL_PRESETS, selected: turbo, selectedNeedsApply: false,
+        engineStatus: ready, preparationFailed: false, preparationActive: false, applying: false, canRevert: false,
+        revertDisabled: false, errorMessage: '', onClose: () => {}, onRevert: () => {},
+        onUse: (preset: { model: string }) => used.push(preset.model), ...props,
+      });
+      expect(markup).toContain('Runs on this machine. Nothing you say leaves it.');
+      const attributes = button(markup, text);
+      expect(attributes).toBeDefined();
+      expect(/\sdisabled\b/.test(attributes!)).toBe(!usable);
+      globalThis.eveModelSheet.useDraft!();
+      expect(used).toEqual(usable ? [draft.model] : []);
+    }
+  });
+
+  test('the Settings page mounts the speech model sheet', () => {
+    const markup = html(page);
+    expect(markup).toContain('role="dialog"');
+    expect(markup).toContain('Runs on this machine. Nothing you say leaves it.');
+  });
+
+  test('the Engine section has no second model selector and no retired engine controls', async () => {
+    const { controller, dispose } = await connectedEngine();
+    try {
+      const markup = engineSection(controller);
+      // The other server settings do render, so a model dropdown would show here too.
+      for (const shown of ['Language hint', 'Auto detect', 'Processor only', 'Eight bit']) expect(markup).toContain(shown);
+      for (const absent of ['Raw model', 'Nemotron', 'Unload before swap']) expect(markup).not.toContain(absent);
+    } finally {
+      dispose();
+    }
+  });
+
+  test('a staged model is handled by its sheet, so the Engine footer applies only other changes', async () => {
+    const { controller, dispose } = await connectedEngine();
+    try {
+      controller.updateEngineSetting('whisper_compute_type', 'float16');
+      const advancedOnly = engineSection(controller);
+      expect(button(advancedOnly, 'apply changes')).toBeDefined();
+      expect(button(advancedOnly, 'revert')).toBeDefined();
+
+      controller.updateEngineSetting('whisper_model', turbo.model);
+      const withModel = engineSection(controller);
+      expect(withModel).toContain('These changes require reloading the speech model.');
+      expect(button(withModel, 'apply changes')).toBeUndefined();
+      expect(button(withModel, 'revert')).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  test('shows the staged model over the saved one, and revert drops the whole candidate', async () => {
+    const { controller, dispose } = await connectedEngine();
+    try {
+      expect(controller.selectedPreset?.model).toBe(large.model);
+      controller.updateEngineSetting('whisper_model', turbo.model);
+      controller.updateEngineSetting('whisper_compute_type', 'float16');
+      expect(controller.selectedPreset?.model).toBe(turbo.model);
+
+      controller.revertEngineSettings();
+      await settle();
+      expect(controller.pendingEngine).toEqual({});
+      expect(controller.selectedPreset?.model).toBe(large.model);
+    } finally {
+      dispose();
+    }
+  });
+
+  test('reports a preparation as failed when the server says the pending model failed', () => {
+    const state = (status: 'loading' | 'error') => ({
+      status: 'running', managed: true,
+      engineStatus: { current: 'whisper', status: 'ready', pending: { engine: 'whisper', model: turbo.model, status } },
+    });
+    const { controller, dispose } = engine.create({}, { serverState: state('loading') });
+    try {
+      expect(controller.preparationFailed).toBeFalse();
+      engine.publish(state('error'));
+      expect(controller.preparationFailed).toBeTrue();
+    } finally {
+      dispose();
+    }
+  });
+
+  test('re-reads speech settings once for each new server state until one read succeeds', async () => {
+    let reads = 0;
+    let offline = true;
+    const running = (status: 'loading' | 'ready') => ({ status: 'running', managed: true, engineStatus: { current: 'whisper', status } });
+    const { controller, dispose } = engine.create({
+      getServerSettings: async () => {
+        if (++reads > 4) return new Promise(() => {}); // Bound a broken retry loop.
+        if (offline) throw new Error('Synthetic offline');
+        return serverResponse();
+      },
+    }, { serverState: running('loading'), watch: true });
+    try {
+      await settle();
+      engine.publish(running('loading'));
+      await settle();
+      expect(reads).toBe(1);
+      expect(controller.serverConnected).toBeFalse();
+
+      offline = false;
+      engine.publish(running('ready'));
+      await settle();
+      expect(reads).toBe(2);
+      expect(controller.serverConnected).toBeTrue();
+
+      engine.publish(running('loading'));
+      await settle();
+      expect(reads).toBe(2);
+    } finally {
+      dispose();
+    }
   });
 });
