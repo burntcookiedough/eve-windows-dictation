@@ -62,7 +62,7 @@ function runServerSettingsIpcProbe(
     const electronMock = {
       app: {
         getPath: () => userDataDir,
-        getVersion: () => '0.9.0-beta.5',
+        getVersion: () => '0.9.0-beta.6',
         isPackaged,
         getLoginItemSettings: () => ({ openAtLogin: false }),
         setLoginItemSettings: () => {},

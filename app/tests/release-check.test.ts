@@ -40,35 +40,35 @@ function releaseItem(tag: string, overrides: Record<string, unknown> = {}) {
 
 describe('release semver parsing and comparison', () => {
   test('orders pre-releases and stable versions according to semver', () => {
-    expect(compareSemver('0.9.0-beta.5', '0.9.0-beta.6')).toBe(-1);
+    expect(compareSemver('0.9.0-beta.6', '0.9.0-beta.7')).toBe(-1);
     expect(compareSemver('0.9.0-beta.9', '0.9.0-beta.10')).toBe(-1);
-    expect(compareSemver('0.9.0-beta.6', '0.9.0')).toBe(-1);
-    expect(compareSemver('0.9.0-beta.6', '1.0.0')).toBe(-1);
+    expect(compareSemver('0.9.0-beta.7', '0.9.0')).toBe(-1);
+    expect(compareSemver('0.9.0-beta.7', '1.0.0')).toBe(-1);
     expect(compareSemver('1.0.0-alpha.1', '1.0.0-beta.1')).toBe(-1);
     expect(compareSemver('1.0.0-beta.1', '1.0.0')).toBe(-1);
-    expect(compareSemver('v0.9.0-beta.5+build.1', '0.9.0-beta.5')).toBe(0);
-    expect(compareSemver('1.0.0', '0.9.0-beta.6')).toBe(1);
-    expect(normalizeSemverString('v0.9.0-beta.6+sha.abc')).toBe('0.9.0-beta.6');
+    expect(compareSemver('v0.9.0-beta.6+build.1', '0.9.0-beta.6')).toBe(0);
+    expect(compareSemver('1.0.0', '0.9.0-beta.7')).toBe(1);
+    expect(normalizeSemverString('v0.9.0-beta.7+sha.abc')).toBe('0.9.0-beta.7');
     expect(parseSemver('not-a-version')).toBeNull();
   });
 
-  test('finds beta.6 from beta.5 and ignores equal, older, draft, or non-matching releases', () => {
+  test('finds beta.7 from beta.6 and ignores equal, older, draft, or non-matching releases', () => {
     const notice = findNewerRelease(
       [
-        releaseItem('v0.9.0-beta.7', { draft: true }),
-        releaseItem('v0.9.0-beta.4'),
+        releaseItem('v0.9.0-beta.8', { draft: true }),
         releaseItem('v0.9.0-beta.5'),
         releaseItem('v0.9.0-beta.6'),
+        releaseItem('v0.9.0-beta.7'),
       ],
-      '0.9.0-beta.5',
+      '0.9.0-beta.6',
     );
     expect(notice).toEqual({
-      version: '0.9.0-beta.6',
-      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+      version: '0.9.0-beta.7',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
     });
 
-    expect(findNewerRelease([releaseItem('v0.9.0-beta.5')], '0.9.0-beta.5')).toBeNull();
-    expect(findNewerRelease([releaseItem('v0.9.0-beta.4')], '0.9.0-beta.5')).toBeNull();
+    expect(findNewerRelease([releaseItem('v0.9.0-beta.6')], '0.9.0-beta.6')).toBeNull();
+    expect(findNewerRelease([releaseItem('v0.9.0-beta.5')], '0.9.0-beta.6')).toBeNull();
     expect(findNewerRelease([releaseItem('v1.1.0-beta.1')], '1.0.0')).toBeNull();
     expect(findNewerRelease([releaseItem('v1.0.1')], '1.0.0')).toEqual({
       version: '1.0.1',
@@ -81,14 +81,14 @@ describe('release semver parsing and comparison', () => {
     expect(
       findNewerRelease(
         [
-          releaseItem('v0.9.0-beta.6', {
-            html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.5',
+          releaseItem('v0.9.0-beta.7', {
+            html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
           }),
-          releaseItem('v0.9.0-beta.6', {
+          releaseItem('v0.9.0-beta.7', {
             html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases',
           }),
         ],
-        '0.9.0-beta.5',
+        '0.9.0-beta.6',
       ),
     ).toBeNull();
   });
@@ -102,21 +102,21 @@ describe('release update checker', () => {
     const requests: Array<{ input: string; init?: RequestInit }> = [];
 
     const checker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => enabled,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
       now: () => currentTime,
       fetch: async (input, init) => {
         requests.push({ input: String(input), init });
-        return new Response(JSON.stringify([releaseItem('v0.9.0-beta.6')]), { status: 200 });
+        return new Response(JSON.stringify([releaseItem('v0.9.0-beta.7')]), { status: 200 });
       },
     });
 
     const first = await checker.checkOnLaunch();
     expect(first).toEqual({
-      version: '0.9.0-beta.6',
-      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+      version: '0.9.0-beta.7',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
     });
     expect(requests).toHaveLength(1);
     expect(requests[0]!.input).toBe(GITHUB_RELEASES_API_URL);
@@ -151,11 +151,11 @@ describe('release update checker', () => {
   test('suppresses dismissed versions while allowing newer releases later', async () => {
     let persisted: ReleaseCheckStoreState = {};
     let currentTime = 1_700_000_000_000;
-    let availableTag = 'v0.9.0-beta.6';
+    let availableTag = 'v0.9.0-beta.7';
     const events: Array<{ version: string; releaseUrl: string } | null> = [];
 
     const checker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => true,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
@@ -165,9 +165,9 @@ describe('release update checker', () => {
     checker.onNoticeChange((notice) => events.push(notice));
 
     const found = await checker.checkOnLaunch();
-    expect(found?.version).toBe('0.9.0-beta.6');
+    expect(found?.version).toBe('0.9.0-beta.7');
 
-    checker.dismiss('0.9.0-beta.6');
+    checker.dismiss('0.9.0-beta.7');
     expect(checker.getCurrentNotice()).toBeNull();
     expect(events.at(-1)).toBeNull();
 
@@ -177,12 +177,12 @@ describe('release update checker', () => {
     expect(await checker.checkOnLaunch()).toBeNull();
 
     // Newer version shows again.
-    availableTag = 'v0.9.0-beta.7';
+    availableTag = 'v0.9.0-beta.8';
     currentTime += RELEASE_CHECK_INTERVAL_MS;
     const newer = await checker.checkOnLaunch();
     expect(newer).toEqual({
-      version: '0.9.0-beta.7',
-      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
+      version: '0.9.0-beta.8',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.8',
     });
   });
 
@@ -190,17 +190,17 @@ describe('release update checker', () => {
     let persisted: ReleaseCheckStoreState = {
       lastCheckedAt: 1_700_000_000_000,
       cachedNotice: {
-        version: '0.9.0-beta.6',
-        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+        version: '0.9.0-beta.7',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
       },
     };
     const checker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.6',
+      currentVersion: '0.9.0-beta.7',
       isEnabled: () => true,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
       now: () => 1_700_000_010_000,
-      fetch: async () => new Response(JSON.stringify([releaseItem('v0.9.0-beta.6')]), { status: 200 }),
+      fetch: async () => new Response(JSON.stringify([releaseItem('v0.9.0-beta.7')]), { status: 200 }),
     });
 
     expect(checker.getCurrentNotice()).toBeNull();
@@ -213,7 +213,7 @@ describe('release update checker', () => {
     let offlineCalls = 0;
 
     const offlineChecker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => true,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
@@ -231,12 +231,12 @@ describe('release update checker', () => {
     let timeoutCalls = 0;
     persisted = {
       cachedNotice: {
-        version: '0.9.0-beta.6',
-        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+        version: '0.9.0-beta.7',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
       },
     };
     const timeoutChecker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => true,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
@@ -250,20 +250,20 @@ describe('release update checker', () => {
       },
     });
     await expect(timeoutChecker.checkOnLaunch()).resolves.toEqual({
-      version: '0.9.0-beta.6',
-      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+      version: '0.9.0-beta.7',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
     });
     expect(persisted.lastCheckedAt).toBe(currentTime);
     await expect(timeoutChecker.checkOnLaunch()).resolves.toEqual({
-      version: '0.9.0-beta.6',
-      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+      version: '0.9.0-beta.7',
+      releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
     });
     expect(timeoutCalls).toBe(1);
 
     persisted = {};
     let stalledAttempts = 0;
     const stalledBodyChecker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => true,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
@@ -279,7 +279,7 @@ describe('release update checker', () => {
           });
           return new Response(neverEnds, { status: 200 });
         }
-        return new Response(JSON.stringify([releaseItem('v0.9.0-beta.6')]), { status: 200 });
+        return new Response(JSON.stringify([releaseItem('v0.9.0-beta.7')]), { status: 200 });
       },
     });
     await expect(stalledBodyChecker.checkOnLaunch()).resolves.toBeNull();
@@ -289,14 +289,14 @@ describe('release update checker', () => {
     // After the throttle interval, subsequent check must not reuse a hung in-flight promise.
     currentTime += RELEASE_CHECK_INTERVAL_MS;
     const recovered = await stalledBodyChecker.checkOnLaunch();
-    expect(recovered?.version).toBe('0.9.0-beta.6');
+    expect(recovered?.version).toBe('0.9.0-beta.7');
     expect(stalledAttempts).toBe(2);
 
     let rateLimitCalls = 0;
     let nonOkCancelled = false;
     persisted = {};
     const rateLimitedChecker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => true,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
@@ -319,7 +319,7 @@ describe('release update checker', () => {
     let oversizedCancelled = false;
     persisted = {};
     const oversizedChecker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => true,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
@@ -369,7 +369,7 @@ describe('release update checker', () => {
     const events: Array<{ version: string; releaseUrl: string } | null> = [];
 
     const checker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => enabled,
       getState: () => persisted,
       setState: (next) => { persisted = next; },
@@ -382,7 +382,7 @@ describe('release update checker', () => {
     const pending = checker.checkOnLaunch();
     enabled = false;
     checker.clearNotice();
-    resolveFetch(new Response(JSON.stringify([releaseItem('v0.9.0-beta.6')]), { status: 200 }));
+    resolveFetch(new Response(JSON.stringify([releaseItem('v0.9.0-beta.7')]), { status: 200 }));
 
     await expect(pending).resolves.toBeNull();
     expect(checker.getCurrentNotice()).toBeNull();
@@ -394,14 +394,14 @@ describe('release update checker', () => {
     let persisted: ReleaseCheckStoreState = {
       lastCheckedAt: 1_700_000_000_000,
       cachedNotice: {
-        version: '0.9.0-beta.6',
-        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+        version: '0.9.0-beta.7',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
       },
     };
     let shouldFailWrite = true;
     const events: Array<ReleaseUpdateNotice | null> = [];
     const checker = createReleaseUpdateChecker({
-      currentVersion: '0.9.0-beta.5',
+      currentVersion: '0.9.0-beta.6',
       isEnabled: () => true,
       getState: () => persisted,
       setState: (next) => {
@@ -414,16 +414,16 @@ describe('release update checker', () => {
     });
     checker.onNoticeChange((notice) => events.push(notice));
 
-    expect(() => checker.dismiss('0.9.0-beta.6')).toThrow('Failed to persist dismissed release version');
+    expect(() => checker.dismiss('0.9.0-beta.7')).toThrow('Failed to persist dismissed release version');
     expect(events).toEqual([null]);
     expect(persisted.dismissedVersion).toBeUndefined();
     expect(checker.getCurrentNotice()).toBeNull();
     await expect(checker.checkOnLaunch()).resolves.toBeNull();
 
     shouldFailWrite = false;
-    expect(() => checker.dismiss('0.9.0-beta.6')).not.toThrow();
+    expect(() => checker.dismiss('0.9.0-beta.7')).not.toThrow();
     expect(events).toEqual([null]);
-    expect(persisted.dismissedVersion).toBe('0.9.0-beta.6');
+    expect(persisted.dismissedVersion).toBe('0.9.0-beta.7');
     expect(persisted.cachedNotice).toBeNull();
   });
 
@@ -440,15 +440,15 @@ describe('release update checker', () => {
     expect(
       sanitizeReleaseCheckState({
         lastCheckedAt: 1_700_000_000_000,
-        dismissedVersion: '0.9.0-beta.6',
-        cachedNotice: { version: '0.9.0-beta.7', releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7' },
+        dismissedVersion: '0.9.0-beta.7',
+        cachedNotice: { version: '0.9.0-beta.8', releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.8' },
       }),
     ).toEqual({
       lastCheckedAt: 1_700_000_000_000,
-      dismissedVersion: '0.9.0-beta.6',
+      dismissedVersion: '0.9.0-beta.7',
       cachedNotice: {
-        version: '0.9.0-beta.7',
-        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
+        version: '0.9.0-beta.8',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.8',
       },
     });
   });
@@ -458,19 +458,19 @@ describe('release update checker', () => {
       '<html>502 Bad Gateway</html>',
       JSON.stringify({ message: 'Unexpected object' }),
       JSON.stringify([
-        { tag_name: 'v0.9.0-beta.6', html_url: 'javascript:alert(1)' },
-        { tag_name: 'v0.9.0-beta.6', html_url: 'http://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6' },
-        { tag_name: 'v0.9.0-beta.6', html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.6/Eve.Web.Setup.0.9.0-beta.6.exe' },
-        { tag_name: 'v0.9.0-beta.6', html_url: 'https://evil.example/releases/tag/v0.9.0-beta.6' },
-        { tag_name: 'invalid-tag', html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6' },
-        { html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6' },
+        { tag_name: 'v0.9.0-beta.7', html_url: 'javascript:alert(1)' },
+        { tag_name: 'v0.9.0-beta.7', html_url: 'http://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7' },
+        { tag_name: 'v0.9.0-beta.7', html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.7/Eve.Web.Setup.0.9.0-beta.7.exe' },
+        { tag_name: 'v0.9.0-beta.7', html_url: 'https://evil.example/releases/tag/v0.9.0-beta.7' },
+        { tag_name: 'invalid-tag', html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7' },
+        { html_url: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7' },
       ]),
     ];
 
     for (const body of payloads) {
       let persisted: ReleaseCheckStoreState = {};
       const checker = createReleaseUpdateChecker({
-        currentVersion: '0.9.0-beta.5',
+        currentVersion: '0.9.0-beta.6',
         isEnabled: () => true,
         getState: () => persisted,
         setState: (next) => { persisted = next; },
@@ -481,8 +481,8 @@ describe('release update checker', () => {
     }
 
     expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases')).toBeTrue();
-    expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6')).toBeTrue();
-    expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.6/Eve.Web.Setup.0.9.0-beta.6.exe')).toBeFalse();
+    expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7')).toBeTrue();
+    expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.7/Eve.Web.Setup.0.9.0-beta.7.exe')).toBeFalse();
     expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/..')).toBeFalse();
     expect(isSafeReleasePageUrl('https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/%2e%2e')).toBeFalse();
     expect(isSafeReleasePageUrl('https://github.com/other/repo/releases/tag/v1.0.0')).toBeFalse();
@@ -500,19 +500,19 @@ describe('window-open policy and IPC toggle behavior', () => {
     expect(handleMainWindowOpen('https://example.com', openExternal)).toEqual({ action: 'deny' });
     expect(
       handleMainWindowOpen(
-        'https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.6/Eve.Web.Setup.0.9.0-beta.6.exe',
+        'https://github.com/burntcookiedough/eve-windows-dictation/releases/download/v0.9.0-beta.7/Eve.Web.Setup.0.9.0-beta.7.exe',
         openExternal,
       ),
     ).toEqual({ action: 'deny' });
     expect(
       handleMainWindowOpen(
-        'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+        'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
         openExternal,
       ),
     ).toEqual({ action: 'deny' });
 
     expect(opened).toEqual([
-      'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+      'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
     ]);
   });
 
@@ -712,14 +712,14 @@ describe('main wiring and Svelte rollback behavior', () => {
       setupDisplayChangeHandlers: () => {}, setupTray: () => {}, secondInstanceShowRequested: false,
       createMainWindow: async () => ({}), createOverlayWindow: async () => ({}),
       setupHotkeyService: () => {},
-      app: { isPackaged: false, getPath: () => '', getVersion: () => '0.9.0-beta.5', on: () => {} },
+      app: { isPackaged: false, getPath: () => '', getVersion: () => '0.9.0-beta.6', on: () => {} },
       process: { platform: 'win32', arch: 'x64', argv: [], env: {} },
     };
 
     await runInNewContext(script + '\nstartApplication();', context);
 
     expect(capturedDeps).toBeDefined();
-    expect(capturedDeps!.currentVersion).toBe('0.9.0-beta.5');
+    expect(capturedDeps!.currentVersion).toBe('0.9.0-beta.6');
     expect(checkOnLaunchCalls).toBe(1);
 
     // Must read normalized getSettings().checkForUpdates rather than raw getSetting().
@@ -742,13 +742,13 @@ describe('main wiring and Svelte rollback behavior', () => {
 
     try {
       const notice: ReleaseUpdateNotice = {
-        version: '0.9.0-beta.6',
-        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.6',
+        version: '0.9.0-beta.7',
+        releaseUrl: 'https://github.com/burntcookiedough/eve-windows-dictation/releases/tag/v0.9.0-beta.7',
       };
       probe.setNotice(notice);
       expect(probe.getNotice()).toEqual(notice);
 
-      probe.dismissReleaseNotice('0.9.0-beta.6');
+      probe.dismissReleaseNotice('0.9.0-beta.7');
       expect(probe.getNotice()).toBeNull();
       expect(probe.getRevision()).toBe(1);
 

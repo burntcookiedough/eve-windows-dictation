@@ -56,6 +56,21 @@ function Get-UpgradeBaselines {
                 [pscustomobject]@{ Name = 'SHA256SUMS.txt'; Id = '824550821'; Bytes = [int64]197; Digest = 'sha256:4718e17985e6627414123c681dab4b7691de3fac5f27cbd81c695eb64a11c263' }
             )
         }
+        [pscustomobject]@{
+            Id                 = 'beta5'
+            Tag                = 'v0.9.0-beta.5'
+            Version            = '0.9.0-beta.5'
+            Commit             = '93e54838ea74d677a7e23021aae3ecb7c7d8c626'
+            ReleaseId          = '468731231'
+            Prerelease         = $false
+            ManifestName       = ''
+            ManifestAssetCount = 0
+            Assets             = @(
+                [pscustomobject]@{ Name = 'Eve.Web.Setup.0.9.0-beta.5.exe'; Id = '830633945'; Bytes = [int64]683651; Digest = 'sha256:a6c8137fc034525a65cd719a6b3cddd57951df14a3e8c778c980b2de3390285f' }
+                [pscustomobject]@{ Name = 'murmur-0.9.0-beta.5-x64.nsis.7z'; Id = '830633953'; Bytes = [int64]211984864; Digest = 'sha256:e048db7cfb2a1f8c512d382b9ee4d3586291a667fd19b6357e8d404a50dac9a1' }
+                [pscustomobject]@{ Name = 'SHA256SUMS.txt'; Id = '830633943'; Bytes = [int64]197; Digest = 'sha256:8009d500dde9ff1038eff4002e6b5fd1c80d27b04ec91b9b747d032c39b2f88d' }
+            )
+        }
     )
 }
 

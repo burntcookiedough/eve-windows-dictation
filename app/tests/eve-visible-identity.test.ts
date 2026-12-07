@@ -201,7 +201,7 @@ describe('Eve visible identity', () => {
 
   test('produces Eve-branded diagnostics reports, model progress copy, and main-process dialogs', async () => {
     const report = formatDiagnosticsReport({
-      appVersion: '0.9.0-beta.5',
+      appVersion: '0.9.0-beta.6',
       windowsRelease: '10.0.22631',
       architecture: 'x64',
       serverState: { status: 'running', managed: true },
@@ -316,7 +316,7 @@ describe('Eve visible identity', () => {
       const electronMock = {
         app: {
           getPath: () => ${JSON.stringify(userDataDir)},
-          getVersion: () => '0.9.0-beta.5',
+          getVersion: () => '0.9.0-beta.6',
           isPackaged: true,
           getLoginItemSettings: () => ({ openAtLogin: false }),
           setLoginItemSettings: () => {},

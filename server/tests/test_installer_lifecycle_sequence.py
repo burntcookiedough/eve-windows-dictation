@@ -49,7 +49,71 @@ def test_collision_proof_rejects_an_unrelated_failure(tmp_path, mode):
     assert 'Expected collision rejection' in result.stderr
 
 
-def test_upgrade_baselines_pin_alpha5_beta3_and_beta4():
+BETA5_COMMIT = '93e54838ea74d677a7e23021aae3ecb7c7d8c626'
+BETA5_RELEASE_ID = '468731231'
+# name: (asset ID, bytes, digest), as published on the v0.9.0-beta.5 GitHub Release.
+BETA5_ASSETS = {
+    'Eve.Web.Setup.0.9.0-beta.5.exe': (
+        '830633945', 683651, 'sha256:a6c8137fc034525a65cd719a6b3cddd57951df14a3e8c778c980b2de3390285f',
+    ),
+    'murmur-0.9.0-beta.5-x64.nsis.7z': (
+        '830633953', 211984864, 'sha256:e048db7cfb2a1f8c512d382b9ee4d3586291a667fd19b6357e8d404a50dac9a1',
+    ),
+    'SHA256SUMS.txt': (
+        '830633943', 197, 'sha256:8009d500dde9ff1038eff4002e6b5fd1c80d27b04ec91b9b747d032c39b2f88d',
+    ),
+}
+
+
+@pytest.mark.parametrize('defect,expected', [
+    # Matching release metadata gets as far as the download, where substituted bytes are refused.
+    ('bytes', 'failed size or digest validation: Eve.Web.Setup.0.9.0-beta.5.exe'),
+    ('digest', 'asset metadata differs from its pin: murmur-0.9.0-beta.5-x64.nsis.7z'),
+    ('commit', 'tag commit differs from the pinned baseline'),
+    ('prerelease', 'release identity or state differs'),
+])
+def test_beta5_pin_accepts_only_the_published_release(tmp_path, defect, expected):
+    repo = 'burntcookiedough/eve-windows-dictation'
+    tag_ref_path = tmp_path / 'tag_ref.json'
+    tag_ref_path.write_text(json.dumps({
+        'object': {'type': 'commit', 'sha': '0' * 40 if defect == 'commit' else BETA5_COMMIT},
+    }), encoding='utf-8')
+    release_path = tmp_path / 'release.json'
+    release_path.write_text(json.dumps({
+        'id': int(BETA5_RELEASE_ID), 'draft': False, 'prerelease': defect == 'prerelease',
+        'tag_name': 'v0.9.0-beta.5', 'target_commitish': BETA5_COMMIT,
+        'assets': [{
+            'name': name, 'id': int(asset_id), 'size': size, 'state': 'uploaded',
+            'digest': 'sha256:' + '0' * 64 if defect == 'digest' and name.endswith('.7z') else digest,
+            'url': f'https://api.github.com/repos/{repo}/releases/assets/{asset_id}',
+        } for name, (asset_id, size, digest) in BETA5_ASSETS.items()],
+    }), encoding='utf-8')
+
+    command = f"""
+$ErrorActionPreference = 'Stop'
+. {ps_literal(ROOT / 'scripts/installer-candidate-artifacts.ps1')}
+function gh {{
+    $global:LASTEXITCODE = 0
+    switch ($args[1]) {{
+        'repos/{repo}/git/ref/tags/v0.9.0-beta.5' {{ Get-Content -LiteralPath {ps_literal(tag_ref_path)} -Raw }}
+        'repos/{repo}/releases/{BETA5_RELEASE_ID}' {{ Get-Content -LiteralPath {ps_literal(release_path)} -Raw }}
+        default {{ throw "Unexpected gh api endpoint: $($args[1])" }}
+    }}
+}}
+function curl.exe {{
+    $global:LASTEXITCODE = 0
+    [System.IO.File]::WriteAllBytes($args[[array]::IndexOf($args, '--output') + 1], [byte[]](1,2,3))
+}}
+$baseline = Get-UpgradeBaselines | Where-Object Tag -CEQ 'v0.9.0-beta.5'
+Download-VerifiedBaseline -Baseline $baseline -Destination {ps_literal(tmp_path)}
+"""
+    result = subprocess.run(['pwsh', '-NoProfile', '-Command', command],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode != 0
+    assert expected in result.stderr, result.stdout + result.stderr
+
+
+def test_upgrade_baselines_pin_alpha5_through_beta5():
     command = (
         f"$ErrorActionPreference='Stop'; . {ps_literal(ROOT / 'scripts/installer-candidate-artifacts.ps1')}; "
         "Get-UpgradeBaselines | ConvertTo-Json -Depth 6"
@@ -58,7 +122,23 @@ def test_upgrade_baselines_pin_alpha5_beta3_and_beta4():
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     baselines = json.loads(result.stdout)
-    assert [b['Tag'] for b in baselines] == ['v0.8.2-alpha.5', 'v0.9.0-beta.3', 'v0.9.0-beta.4']
+    assert [b['Tag'] for b in baselines] == [
+        'v0.8.2-alpha.5', 'v0.9.0-beta.3', 'v0.9.0-beta.4', 'v0.9.0-beta.5',
+    ]
+    beta5 = baselines[3]
+    assert (beta5['Id'], beta5['Version'], beta5['ReleaseId'], beta5['Commit']) == (
+        'beta5', '0.9.0-beta.5', BETA5_RELEASE_ID, BETA5_COMMIT,
+    )
+    assert (beta5['Prerelease'], beta5['ManifestName'], beta5['ManifestAssetCount']) == (False, '', 0)
+    assert {a['Name']: (a['Id'], a['Bytes'], a['Digest']) for a in beta5['Assets']} == BETA5_ASSETS
+    # The published SHA256SUMS.txt is rebuilt from the pinned digests, so all three must agree.
+    checksums = ''.join(
+        f"{a['Digest'].removeprefix('sha256:')} *{a['Name']}\r\n"
+        for a in beta5['Assets'] if a['Name'] != 'SHA256SUMS.txt'
+    ).encode('ascii')
+    assert BETA5_ASSETS['SHA256SUMS.txt'][1:] == (
+        len(checksums), 'sha256:' + hashlib.sha256(checksums).hexdigest(),
+    )
     beta3 = baselines[1]
     assert beta3['ReleaseId'] == '464495873'
     assert beta3['Commit'] == '23f123f7a2823e07e409013cdaa2312ec5e8c25b'

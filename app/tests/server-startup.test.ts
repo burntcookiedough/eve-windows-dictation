@@ -34,7 +34,7 @@ afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
 mock.module('electron', () => ({
   app: {
     getPath: () => userDataDir,
-    getVersion: () => '0.9.0-beta.5',
+    getVersion: () => '0.9.0-beta.6',
     isPackaged: true,
   },
   BrowserWindow: class {},
@@ -127,7 +127,7 @@ function runIsolatedSettingsProbe<T>(profileDir: string, probeCode: string): T {
     const electronMock = {
       app: {
         getPath: () => userDataDir,
-        getVersion: () => '0.9.0-beta.5',
+        getVersion: () => '0.9.0-beta.6',
         isPackaged: true,
         getLoginItemSettings: () => ({ openAtLogin: false }),
         setLoginItemSettings: () => {},
@@ -208,7 +208,7 @@ describe('packaged server startup timing', () => {
 
       const manager = new ServerManager(gpuPack.manager, {
         isPackaged: true,
-        appVersion: '0.9.0-beta.5',
+        appVersion: '0.9.0-beta.6',
         readPidFile: () => null,
         isProcessAlive: (pid) => ((pid === childPid || pid === reportedPid) ? childAlive : false),
         waitForProcessExit: async (pid) => (pid === childPid ? !childAlive : true),
@@ -233,8 +233,8 @@ describe('packaged server startup timing', () => {
           healthChecks += 1;
           return {
             healthy: true,
-            version: '0.9.0-beta.5',
-            runtime: { app_build: '0.9.0-beta.5', server_build: '0.9.0-beta.5', pack_id: 'startup-pack' },
+            version: '0.9.0-beta.6',
+            runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: 'startup-pack' },
           };
         },
         getHealthState: async () => {
@@ -451,7 +451,7 @@ describe('packaged server startup timing', () => {
     const child = new MockChildProcess(42001);
     const manager = new ServerManager(undefined, {
       isPackaged: true,
-      appVersion: '0.9.0-beta.5',
+      appVersion: '0.9.0-beta.6',
       readPidFile: () => null,
       isProcessAlive: (pid) => pid === 42001,
       isOwnedServerProcess: async () => true,
@@ -474,8 +474,8 @@ describe('packaged server startup timing', () => {
       waitForPidFile: async () => ({ pid: 42001, port: 9651, startedAt: Date.now() }),
       waitForHealth: async () => ({
         healthy: true,
-        version: '0.9.0-beta.5',
-        runtime: { app_build: '0.9.0-beta.5', server_build: '0.9.0-beta.5', pack_id: null },
+        version: '0.9.0-beta.6',
+        runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: null },
       }),
     });
 
