@@ -591,6 +591,10 @@ with boundary, (root / "launcher.log").open("wb") as out:
 
         summary = sampler.long(0, 1800, 1801)
         self.assertTrue(summary["long_rss_window_covered"])
+        self.assertEqual(summary["long_rss_window"], {
+            "duration_s": 1801, "sampled_s": 1801, "stop_elapsed_s": 1800,
+            "start_gap_s": 0, "end_gap_s": 0, "max_gap_s": 1,
+        })
         self.assertEqual(summary["long_rss_growth_pct"], 0.0)
         self.assertEqual(summary["long_peak_rss_gib"], 940 / replay.GIB)
         self.assertEqual(summary["long_rss_breakdown"]["server"]["peak_bytes"], 640)

@@ -6,14 +6,14 @@ import os
 import subprocess
 import tempfile
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from websockets.exceptions import ConnectionClosedError
 
-from scripts.sim_acceptance import hosted
+from scripts.sim_acceptance import hosted, replay, score
 from scripts.sim_acceptance.hosted import (
     FixtureUnavailable,
     fixture_reason,
@@ -133,6 +133,75 @@ class FixtureDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["final_count"], 2)
         self.assertEqual(record["insertion_count"], 2)
         self.assertFalse(record["insert_matches_final"])
+
+    async def test_long_capture_stops_rss_sampler_before_synchronous_scoring(self):
+        clip = {"id": "L01", "mode": "long", "sha256": "0" * 64, "duration_s": 1800,
+                "reference": "Alice arrived", "entities": [], "chunks": []}
+        clock = [0.0]
+
+        def fake_proc(pid, rss_bytes):
+            return SimpleNamespace(
+                pid=pid, is_running=lambda: True, create_time=lambda: 1.0,
+                oneshot=nullcontext,
+                cpu_times=lambda: SimpleNamespace(user=0.0, system=0.0),
+                memory_info=lambda: SimpleNamespace(rss=rss_bytes),
+            )
+
+        app = fake_proc(1, 300 * 1024 * 1024)
+        server = fake_proc(2, 512 * 1024 * 1024)
+        with (patch.object(replay.psutil, "Process", side_effect={1: app, 2: server}.__getitem__),
+              patch.object(replay.psutil, "_ppid_map", return_value={2: 1}),
+              patch.object(hosted.time, "perf_counter", side_effect=lambda: clock[0]),
+              patch.object(replay.time, "perf_counter", side_effect=lambda: clock[0])):
+            sampler = replay.ProcessSamples(1, server_identity=(2, 1.0))
+
+            async def fake_sleep(seconds):
+                if seconds == 1800:
+                    for second in range(1, 1800):
+                        clock[0] = 0.1 + second
+                        sampler.sample()
+                    clock[0] = 1800.1
+                    sampler.sample()
+                elif seconds == 1:
+                    clock[0] += 1.0
+                    sampler.sample()
+
+            def stalling_trial_record(c, hyp, **fields):
+                clock[0] += 2.0
+                return score.trial_record(c, hyp, **fields)
+
+            audit = SimpleNamespace(observe=Mock(side_effect=lambda *_args: clock.__setitem__(0, clock[0] + 2.0)))
+            main = SimpleNamespace(eval=AsyncMock(side_effect=[
+                {"recording": {"state": "listening"}},
+                {"recording": {"state": "idle"}},
+                {"finals": ["Alice arrived"], "editorDuringSpeech": 0, "delivery": "pasted"},
+            ]))
+            editor = {
+                "keys": [("long", 0.05), ("long", 1800.15)],
+                "insertions": [1801.0],
+                "text": "Alice arrived",
+                "clipboard_restored": True,
+                "clipboard_matches_final": False,
+            }
+            desktop = SimpleNamespace(send=AsyncMock(side_effect=[None, 0.0, 1800.1, editor]))
+
+            with (patch.object(hosted, "ProcessSamples", return_value=sampler),
+                  patch.object(hosted, "history", AsyncMock(return_value={})),
+                  patch.object(hosted.asyncio, "sleep", side_effect=fake_sleep),
+                  patch.object(hosted, "read_perf", return_value=[]),
+                  patch.object(hosted, "detect_paste_diagnostics", return_value={}),
+                  patch.object(hosted, "trial_record", side_effect=stalling_trial_record)):
+                _record, resources = await hosted.capture(
+                    main, SimpleNamespace(pid=1), desktop, Path("trial.out.log"),
+                    clip, use_trace=False, audit=audit, server_identity=(2, 1.0),
+                )
+
+        self.assertTrue(resources["long_rss_window_covered"])
+        self.assertEqual(resources["long_window_sample_count"], resources["long_sample_count"])
+        self.assertLessEqual(resources["long_rss_window"]["end_gap_s"], 2.0)
+        gates = {row[1]: row for row in score.assess("far-quiet", {"resources": resources})}
+        self.assertEqual(gates["Long peak RSS"][4], "PASS")
+        self.assertEqual(gates["Long RSS growth, minute 5 → 30"][4], "PASS")
 
     async def test_capture_reports_only_the_correlated_allowlisted_pre_dispatch_reason(self):
         clip = {"id": "Q01", "mode": "quick", "sha256": "0" * 64, "duration_s": 0,

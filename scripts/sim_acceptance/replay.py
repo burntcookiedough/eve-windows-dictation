@@ -28,7 +28,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.perf_regression_benchmark import replay_trial
 from scripts.sim_acceptance.owned_process import launch_owned_process
 from scripts.sim_acceptance.score import (
+    LONG_CAPTURE_DURATION_S,
+    MAX_SAMPLE_GAP_S,
     ORIGINAL_RETAINED_CANDIDATE,
+    SAMPLE_BOUNDARY_TOLERANCE_S,
     add_candidate_argument,
     load_clips,
     resolve_candidate,
@@ -40,8 +43,6 @@ from scripts.validation_harness import normalize_text
 
 GIB = 1024**3
 HTTP = build_opener(ProxyHandler({}))
-MAX_SAMPLE_GAP_S = 2.5
-SAMPLE_BOUNDARY_TOLERANCE_S = 2
 LONG_RSS_MEDIAN_WINDOW_S = 60
 REPLAY_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
 LOCAL_REPLAY_CONNECT = partial(connect, proxy=None)
@@ -199,8 +200,9 @@ class ProcessSamples:
     def long(self, capture_start, stop_time, ended):
         window = ([sample for sample in self.samples if capture_start <= sample.stamp <= ended]
                   if capture_start is not None and ended is not None else [])
+        window_summary = summarize_long_rss_window(window, capture_start, stop_time, ended)
         covered = (bool(window) and stop_time is not None and capture_start <= stop_time <= ended
-                   and abs(stop_time - capture_start - 1800) <= SAMPLE_BOUNDARY_TOLERANCE_S
+                   and abs(stop_time - capture_start - LONG_CAPTURE_DURATION_S) <= SAMPLE_BOUNDARY_TOLERANCE_S
                    and self.covered(window, capture_start, ended))
         peak = max((sample.rss for sample in window), default=None)
         minute5 = minute30 = None
@@ -221,11 +223,29 @@ class ProcessSamples:
             "long_window_sample_count": len(window),
             "long_sample_errors": self.sample_errors,
             "long_rss_window_covered": covered,
+            "long_rss_window": window_summary,
             "long_rss_breakdown": {
                 group: summarize_group_rss(group, window, minute5, minute30, instance_ids)
                 for group in ("app", "server")
             },
         }
+
+
+def summarize_long_rss_window(
+    window: list[ProcessSample],
+    capture_start: float | None,
+    stop_time: float | None,
+    ended: float | None,
+) -> dict[str, float | None]:
+    """Summarize sampled Long window bounds and gaps without wall-clock timestamps."""
+    return {
+        "duration_s": ended - capture_start if capture_start is not None and ended is not None else None,
+        "sampled_s": window[-1].stamp - window[0].stamp if window else None,
+        "stop_elapsed_s": stop_time - capture_start if stop_time is not None and capture_start is not None else None,
+        "start_gap_s": window[0].stamp - capture_start if window and capture_start is not None else None,
+        "end_gap_s": ended - window[-1].stamp if window and ended is not None else None,
+        "max_gap_s": max((after.stamp - before.stamp for before, after in pairwise(window)), default=None),
+    }
 
 
 def rss_window_samples(
@@ -366,12 +386,13 @@ async def run_replay(port, process, clips, result, result_file, audit=None):
                 hypothesis = latency = None
                 fields = {"fixture_gap": type(error).__name__}
                 transport_failed = True
-            scored = trial_record(
-                clip, hypothesis, output_observed=hypothesis is not None,
-                elapsed_s=time.perf_counter() - started, stop_to_final_ms=latency, **fields,
-            )
-            result["trials"].append(scored)
-            write_evidence(result_file, result)
+            elapsed_s = time.perf_counter() - started
+        scored = trial_record(
+            clip, hypothesis, output_observed=hypothesis is not None,
+            elapsed_s=elapsed_s, stop_to_final_ms=latency, **fields,
+        )
+        result["trials"].append(scored)
+        write_evidence(result_file, result)
         if resources:
             result["resources"].update(resources.long(
                 observation.get("stream_started_at"), observation.get("stop_requested_at"),
