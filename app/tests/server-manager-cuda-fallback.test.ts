@@ -15,6 +15,7 @@ import {
   getReadinessMessage,
   selectReadinessFailure,
 } from '../src/shared/readiness-messages.js';
+import { mainFunctions, recordingGlobals } from './support/recording-shell';
 
 const userDataDir = mkdtempSync(join(tmpdir(), 'eve-server-manager-cuda-fallback-'));
 afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
@@ -897,9 +898,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording',
     );
     expect(startRecordingNode).toBeDefined();
-    const script = ts.transpileModule(startRecordingNode!.getText(source), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    }).outputText;
+    const script = mainFunctions('dispatch', 'startRecording');
 
     for (const [serverState, expectedCode] of [
       [{ status: 'stopping', managed: true }, 'connecting'],
@@ -909,8 +908,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
       const overlayErrors: Array<{ code: string; message: string; mode: string }> = [];
       const context = {
         app: { isPackaged: true },
-        isRecording: false,
-        isStopping: false,
+        ...recordingGlobals(),
         overlayWindow: { isDestroyed: () => false },
         isPerfTraceEnabled: () => false,
         deliveryMode: 'paste_keep_clipboard',

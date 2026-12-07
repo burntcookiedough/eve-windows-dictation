@@ -14,6 +14,8 @@ import { IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../src/shared/constants.js
 import type { TextFrameFinal } from '../src/shared/protocol.js';
 import { DEFAULT_SETTINGS, finalDelivery } from '../src/shared/types.js';
 import type { Settings, TranscriptionEntry } from '../src/shared/types.js';
+import { isBusy, isCapturing } from '../src/main/services/recording-session';
+import { recordingGlobals } from './support/recording-shell';
 
 class MockClipboardItem {
   readonly types: string[];
@@ -1591,7 +1593,7 @@ describe('persistent paste helper', () => {
   test('a Quick start just before a Long keydown lets Long paste once into its own window', async () => {
     const source = ts.createSourceFile('index.ts',
       readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-    const names = ['startRecording', 'stopRecording', 'queueLongRecordingAfterStop', 'toggleLongRecording', 'showRecordingBusy'];
+    const names = ['dispatch', 'startRecording', 'stopRecording', 'queueLongRecordingAfterStop', 'toggleLongRecording', 'showRecordingBusy'];
     const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ''));
     const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -1625,9 +1627,8 @@ describe('persistent paste helper', () => {
       onConnectionState() {}
       onTranscription() {}
       connect() { return services.length === 2 ? queuedConnection.promise : Promise.resolve(); }
-      stop() { events.push('stop'); }
+      cancelConnect() { events.push('cancelConnect'); }
     }
-    let generation = 0;
     const context = {
       IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
       app: { isPackaged: false }, serverManager: null, mainWindow: null,
@@ -1637,35 +1638,34 @@ describe('persistent paste helper', () => {
           if (channel === IPC_CHANNELS.COMMAND_START_RECORDING) captureCommands.push(session);
         } },
       },
-      isRecording: false, isStopping: false, quitCleanupStarted: false, startLongAfterStop: null, recordingPerfTraceId: undefined,
+      ...recordingGlobals(), quitCleanupStarted: false, recordingPerfTraceId: undefined, overlaySessionGeneration: 0,
       currentRecordingState: { state: 'processing' },
-      recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
       transcriptionService: null, captureSession: null, latestTranscription: null,
       historyService: { save: (entry: TranscriptionEntry) => saved.push(entry) }, LOCAL_SERVER_URL: 'ws://localhost',
-      beginOverlaySession: () => ++generation, isPerfTraceEnabled: () => false,
+      beginOverlaySession: (): number => ++context.overlaySessionGeneration, isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
       autoPasteEnabled: true, deliveryMode: settings.delivery, finalDelivery, getSettings: () => settings, getSetting: () => false,
       resolveDictationTarget: (practice: unknown) => (practice === false ? undefined : practice ?? null),
       pasteHelper, stopForegrounds: new WeakMap(), isPasteWarmingUp, processFinalTranscription, recordingDelivery, CaptureSession, TranscriptionService: Service,
       updateConnectionState: () => {}, sendOverlayRecordingState: () => {},
       updateRecordingState: () => {}, scheduleOverlayDismiss: () => {},
-      positionOverlayOnActiveDisplay: () => {}, showOverlay: () => {}, log: { info: () => {} },
+      positionOverlayOnActiveDisplay: () => {}, showOverlay: () => {}, log: { info: () => {}, debug: () => {} },
     };
     await runInNewContext(script + `\nstartRecording('normal', 'long', 1, ${previousTick});`, context);
     const previous = services[0]!;
     const previousFinal = previous.final({ ...syntheticFinal, text: '' });
     const toggleLong = (at: number, tick: number) => runInNewContext(`toggleLongRecording(${at}, ${tick});`, context);
-    expect(context.isStopping).toBe(true);
+    expect(isBusy(context.session)).toBe(true);
     expect(services).toHaveLength(1);
     await previousFinal;
     previous.close();
     void runInNewContext(`startRecording('normal', 'quick', 2, ${queuedTick});`, context);
     expect(services).toHaveLength(2);
-    expect(context.startLongAfterStop).toBeNull();
+    expect(context.session.queuedLong).toBeNull();
     expect(captureCommands).toEqual([1]);
 
     expect(toggleLong(3, nextTick)).toBe(true);
-    expect(events).toEqual(['stop']);
+    expect(events).toEqual(['cancelConnect']);
     expect(services).toHaveLength(2);
     expect(snapshot.requests.slice(1).map(({ keydownTick }) => keydownTick)).toEqual([previousTick, queuedTick, nextTick]);
     snapshot.reply(snapshot.requests[2]!, 'rejected', { reason: 'focus_changed' });
@@ -1674,14 +1674,14 @@ describe('persistent paste helper', () => {
     queuedConnection.resolve();
     await settle();
     expect(services).toHaveLength(3);
-    expect(context.startLongAfterStop).toBeNull();
+    expect(context.session.queuedLong).toBeNull();
     expect(captureCommands).toEqual([1, 3]);
 
     const next = services[2]!;
     expect(await next.final(syntheticFinal)).toBe('pasted');
     next.close();
-    expect(context.isRecording).toBe(false);
-    expect(context.isStopping).toBe(false);
+    expect(isCapturing(context.session)).toBe(false);
+    expect(isBusy(context.session)).toBe(false);
     expect(saved.map(({ text, sessionMode }) => ({ text, sessionMode }))).toEqual([
       { text: syntheticFinal.text, sessionMode: 'long' },
     ]);

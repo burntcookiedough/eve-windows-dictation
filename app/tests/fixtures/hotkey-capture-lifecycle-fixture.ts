@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { DEFAULT_SETTINGS } from '../../src/shared/types.js';
+import { isCapturing, transition } from '../../src/main/services/recording-session';
+import { recordingGlobals, sessionIn } from '../support/recording-shell';
 
 type KeyboardEvent = {
   keycode: number;
@@ -685,23 +687,18 @@ function recordingProbe(holdToTalk: boolean) {
   const events: string[] = [];
   let callbacks!: HotkeyCallbacks;
   const state = {
-    isRecording: false,
-    isStopping: false,
-    recordingSessionMode: 'quick',
-    startLongAfterStop: null,
+    ...recordingGlobals(),
     setupHotkeyService: (value: HotkeyCallbacks) => { callbacks = value; },
     setupDictationTarget: () => null,
     resolveDictationTarget: (practice: unknown) => (practice === false ? undefined : practice ?? null),
     getSetting: () => holdToTalk,
-    startRecording: (_source: string, mode: string) => {
+    startRecording: (_source: string, mode: 'quick' | 'long') => {
       events.push(`start ${mode}`);
-      state.isRecording = true;
-      state.recordingSessionMode = mode;
+      state.session = sessionIn('recording', { mode });
     },
     stopRecording: () => {
-      events.push(`stop ${state.recordingSessionMode}`);
-      state.isRecording = false;
-      state.isStopping = true;
+      events.push(`stop ${state.session.mode}`);
+      state.session = transition(state.session, { type: 'STOP', sessionId: state.session.sessionId }).session;
     },
     queueLongRecordingAfterStop: () => { events.push('queue long'); },
     showRecordingBusy: () => { events.push('busy'); },
@@ -730,7 +727,7 @@ test.each(['quick', 'long'])('power transitions keep an active %s toggle recordi
     p.up(3675);
     if (mode === 'long') p.up(42);
     p.up(29);
-    expect(p.state.isRecording).toBe(true);
+    expect(isCapturing(p.state.session)).toBe(true);
     expect(p.events).toEqual([`start ${mode}`]);
 
     press();
@@ -757,7 +754,7 @@ test.each([true, false])('Shift-last Long starts and stops once with holdToTalk=
     long();
     long(); // A gesture during finalization is rejected.
     expect(p.events).toEqual(['start long', 'stop long', 'busy']);
-    expect(p.state.startLongAfterStop).toBeNull();
+    expect(p.state.session.queuedLong).toBeNull();
   } finally {
     p.close();
   }
@@ -778,7 +775,7 @@ test('toggle-mode Quick keeps recording on release and stops on the next Quick g
     p.up(3675);
     p.up(29);
     expect(p.events).toEqual(['start quick', 'stop quick']);
-    expect(p.state.startLongAfterStop).toBeNull();
+    expect(p.state.session.queuedLong).toBeNull();
   } finally {
     p.close();
   }

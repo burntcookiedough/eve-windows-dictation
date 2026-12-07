@@ -1,9 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import type { BrowserWindow } from 'electron';
-import ts from 'typescript';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { CaptureSession } from '../src/main/services/capture-session';
 import { perfTraceManager } from '../src/main/services/perf-trace';
@@ -21,6 +19,9 @@ import {
   getReadinessMessage,
   selectReadinessFailure,
 } from '../src/shared/readiness-messages';
+import {
+  mainFunctions, recordingGlobals, recordingShell, speechServer, syntheticFinalFrame, waitFor,
+} from './support/recording-shell';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -31,14 +32,7 @@ function deferred<T>() {
 }
 
 describe('Recording start silence timeout', () => {
-  const source = ts.createSourceFile('index.ts',
-    readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const startRecording = source.statements.find(node =>
-    ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording');
-  if (!startRecording) throw new Error('Missing startRecording');
-  const script = ts.transpileModule(startRecording.getText(source), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const script = mainFunctions('dispatch', 'startRecording');
 
   const cases = [
     ['Long', 'long', false, 15, 600],
@@ -73,8 +67,7 @@ describe('Recording start silence timeout', () => {
           IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
           app: { isPackaged: false }, serverManager: null,
           overlayWindow: { isDestroyed: () => false, webContents: { send: noop } },
-          isRecording: false, isStopping: false, startLongAfterStop: null,
-          recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+          ...recordingGlobals(), overlaySessionGeneration: 0,
           currentRecordingState: { state: 'processing' }, recordingPerfTraceId: undefined,
           transcriptionService: null, captureSession: null, latestTranscription: null,
           LOCAL_SERVER_URL: `ws://127.0.0.1:${address.port}`,
@@ -168,8 +161,7 @@ describe('Recording start silence timeout', () => {
       app: { isPackaged: true },
       serverManager: { getState: () => serverState },
       overlayWindow: { isDestroyed: () => false, webContents: { send: noop } },
-      isRecording: false, isStopping: false, startLongAfterStop: null,
-      recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+      ...recordingGlobals(), overlaySessionGeneration: 0,
       currentRecordingState: { state: 'idle' }, recordingPerfTraceId: undefined,
       transcriptionService: null, captureSession: null, latestTranscription: null,
       LOCAL_SERVER_URL: 'ws://127.0.0.1:1234',
@@ -210,8 +202,7 @@ startRecording('normal', 'quick');`, {
         }),
       },
       overlayWindow: { isDestroyed: () => false, webContents: { send: noop } },
-      isRecording: false, isStopping: false, startLongAfterStop: null,
-      recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+      ...recordingGlobals(), overlaySessionGeneration: 0,
       currentRecordingState: { state: 'idle' }, recordingPerfTraceId: undefined,
       transcriptionService: null, captureSession: null, latestTranscription: null,
       LOCAL_SERVER_URL: 'ws://127.0.0.1:1234',
@@ -244,8 +235,7 @@ startRecording('normal', 'quick');`, {
         getState: () => ({ status: 'error', managed: true, error: 'Cannot find server executable' }),
       },
       overlayWindow: { isDestroyed: () => false, webContents: { send: noop } },
-      isRecording: false, isStopping: false, startLongAfterStop: null,
-      recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+      ...recordingGlobals(), overlaySessionGeneration: 0,
       currentRecordingState: { state: 'idle' }, recordingPerfTraceId: undefined,
       transcriptionService: null, captureSession: null, latestTranscription: null,
       LOCAL_SERVER_URL: 'ws://127.0.0.1:1234',
@@ -449,13 +439,9 @@ describe('TranscriptionService protocol readiness', () => {
     const finalReceived = deferred<void>();
     const sessionClosed = deferred<void>();
     const states: RecordingStatePayload[] = [];
-    const overlay = {
-      isDestroyed: () => false,
-      webContents: { send: (channel: string, payload: RecordingStatePayload) => {
-        if (channel === IPC_CHANNELS.STATE_RECORDING) states.push(payload);
-      } },
-    } as unknown as BrowserWindow;
+    const overlay = { isDestroyed: () => false, webContents: { send: () => {} } } as unknown as BrowserWindow;
     const service = new TranscriptionService(`ws://127.0.0.1:${address.port}`, 10, overlay);
+    service.onRecordingState(payload => states.push(payload));
     let closes = 0;
     service.onFinal(() => {
       finalReceived.resolve();
@@ -585,61 +571,256 @@ describe('TranscriptionService protocol readiness', () => {
     }
   });
 
-  test.each([false, true])('distinguishes a user stop before readiness from a connection failure (closing frame: %s)', async (sendClosing) => {
-    const server = new WebSocketServer({ port: 0 });
-    await once(server, 'listening');
-    const address = server.address();
-    if (typeof address === 'string' || address === null) {
-      throw new Error('Expected an ephemeral TCP address');
-    }
-
-    const startReceived = deferred<void>();
-    const stopReceived = deferred<void>();
-    server.on('connection', (socket) => {
-      socket.on('message', (data, isBinary) => {
-        if (isBinary) return;
-        const frame = JSON.parse(data.toString()) as { type?: string };
-        if (frame.type === 'start') {
-          startReceived.resolve();
-        } else if (frame.type === 'stop') {
-          stopReceived.resolve();
-          if (sendClosing) socket.send(JSON.stringify({ frame: 'control', type: 'closing', reason: 'stop_received' }));
-          socket.close();
-        }
-      });
-    });
-
-    const overlay = {
-      isDestroyed: () => false,
-      webContents: { send: () => undefined },
-    } as unknown as BrowserWindow;
-    const service = new TranscriptionService(
-      `ws://127.0.0.1:${address.port}`,
-      10,
-      overlay
-    );
+  test.each(['connecting', 'open'] as const)('cancelling before readiness (socket %s) closes it without an error',async (socketState) => {
+    const server = await speechServer(() => {});
+    const overlay = { isDestroyed: () => false, webContents: { send: () => {} } } as unknown as BrowserWindow;
+    const service = new TranscriptionService(server.url, 10, overlay);
     const closed = deferred<void>();
     const recordingStates: string[] = [];
+    const connectionStates: string[] = [];
     service.onClose(() => closed.resolve());
     service.onRecordingState(payload => recordingStates.push(payload.state));
+    service.onConnectionState(payload => connectionStates.push(payload.status));
 
     try {
       const connectPromise = service.connect();
-      await startReceived.promise;
-      service.stop();
+      if (socketState === 'open') await waitFor(() => server.received.includes('start'), 'the start frame');
+      service.cancelConnect();
 
-      await expect(connectPromise).rejects.toBeInstanceOf(
-        TranscriptionConnectionCancelledError
-      );
-      await stopReceived.promise;
+      await expect(connectPromise).rejects.toBeInstanceOf(TranscriptionConnectionCancelledError);
       await closed.promise;
-      expect(recordingStates).not.toContain('error');
-      expect(recordingStates).not.toContain('success');
+      expect(recordingStates).toEqual([]);
+      expect(connectionStates).toEqual(socketState === 'open'
+        ? ['connecting', 'connected', 'disconnected']
+        : ['connecting', 'disconnected']);
     } finally {
-      for (const client of server.clients) {
-        client.terminate();
-      }
       server.close();
     }
+  });
+});
+
+describe('Recording session shell over a real socket', () => {
+  const ready = { frame: 'control', type: 'ready' };
+  const partial = { ...syntheticFinalFrame, type: 'partial' };
+  const answersStart = (type: string, send: (frame: object) => void) => {
+    if (type === 'start') send(ready);
+  };
+  const finalOnStop = (type: string, send: (frame: object) => void) => {
+    answersStart(type, send);
+    if (type === 'stop') send(syntheticFinalFrame);
+  };
+  const copiedNotPasted = { delivery: { kind: 'skipped_unsafe', reason: 'foreground_changed', copied: true } };
+
+  async function withShell(
+    server: Awaited<ReturnType<typeof speechServer>>,
+    options: Parameters<typeof recordingShell>[0],
+    run: (shell: ReturnType<typeof recordingShell>) => Promise<void>,
+  ) {
+    const shell = recordingShell({ url: server.url, ...options });
+    try {
+      await run(shell);
+    } finally {
+      server.close();
+    }
+  }
+
+  async function dictate(shell: ReturnType<typeof recordingShell>) {
+    await shell.run("startRecording('normal', 'quick')");
+    await shell.reaches('recording');
+  }
+
+  // This server never answers, so only the client can end the session.
+  test('T10 a stop during connect drops the open socket and ends quietly without starting capture', async () => {
+    const connections: string[] = [];
+    const mainWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        id: 2,
+        send: (channel: string, payload: { status: string }) => {
+          if (channel === IPC_CHANNELS.STATE_CONNECTION) connections.push(payload.status);
+        },
+      },
+    };
+    const server = await speechServer(() => {});
+    await withShell(server, { globals: { mainWindow } }, async shell => {
+      const starting = shell.run("startRecording('normal', 'quick')");
+      await waitFor(() => server.received.includes('start'), 'the start frame');
+      await shell.run('stopRecording()');
+      await starting;
+      await shell.reaches('idle');
+      await waitFor(() => server.sockets[0]!.readyState === server.sockets[0]!.CLOSED, 'the server socket to close');
+      expect(shell.context.session.outcome).toBe('cancelled');
+      expect(server.received).toEqual(['start']);
+      expect(shell.commands.filter(([channel]) => channel === IPC_CHANNELS.COMMAND_START_RECORDING)).toEqual([]);
+      expect(shell.states()).not.toContain('error');
+      expect(connections).not.toContain('error');
+      expect(connections.at(-1)).toBe('disconnected');
+    });
+  });
+
+  test('T10 a Long queued during connect starts once the unready socket is dropped', async () => {
+    const server = await speechServer((_type, send) => { if (server.sockets.length === 2) send(ready); });
+    await withShell(server, {}, async shell => {
+      const starting = shell.run("startRecording('normal', 'quick')");
+      await waitFor(() => server.received.includes('start'), 'the start frame');
+      expect(shell.run('toggleLongRecording()')).toBeTrue();
+      await starting;
+      await shell.reaches('recording');
+      expect(shell.context.session).toMatchObject({ sessionId: 2, mode: 'long' });
+      expect(shell.states()).not.toContain('error');
+    });
+  });
+
+  test('T11 a disconnect after a partial delivers nothing and shows an error', async () => {
+    let deliveries = 0;
+    const server = await speechServer(answersStart);
+    await withShell(server, { globals: { processFinalTranscription: async () => { deliveries++; } } }, async shell => {
+      await dictate(shell);
+      server.sockets[0]!.send(JSON.stringify(partial));
+      await waitFor(() => shell.states().includes('transcribing'), 'the partial');
+      server.sockets[0]!.close();
+      await shell.reaches('idle');
+      expect(deliveries).toBe(0);
+      expect(shell.states()).toEqual(['idle', 'processing', 'listening', 'transcribing', 'error']);
+    });
+  });
+
+  // The service raises its error from inside its own socket handler, where the
+  // session's abort re-enters it.
+  test('a refused connection shows one error and frees the hotkey', async () => {
+    const server = await speechServer(() => {});
+    server.close();
+    const shell = recordingShell({ url: server.url });
+    await shell.run("startRecording('normal', 'quick')");
+    await shell.reaches('idle');
+    expect(shell.states()).toEqual(['idle', 'processing', 'error']);
+    expect([...shell.timers.values()].map(timer => timer.delay)).toEqual([2200]);
+    expect(shell.context.transcriptionService).toBeNull();
+  });
+
+  test('T16 a close before ready shows one error and asks for engine advice', async () => {
+    const reasons: string[] = [];
+    const practice = { start: () => true, fail: (reason: string) => reasons.push(reason), listening: () => {} };
+    const server = await speechServer(() => {}, socket => socket.close());
+    await withShell(server, { globals: { practice } }, async shell => {
+      await shell.run("startRecording('normal', 'quick', undefined, undefined, undefined, practice)");
+      await shell.reaches('idle');
+      expect(shell.states().filter(state => state === 'error')).toHaveLength(1);
+      expect(reasons).toEqual(['engine']);
+      // The connect rejection arrives after the session has already ended.
+      expect(shell.debugLogs).toContainEqual({ event: 'FAIL', phase: 'idle', sessionId: 1 });
+    });
+  });
+
+  test('T17 a close during delivery holds the hotkey and queued Long until delivery settles', async () => {
+    const delivery = Promise.withResolvers<object>();
+    let deliveries = 0;
+    const server = await speechServer(finalOnStop);
+    const globals = { processFinalTranscription: () => { deliveries++; return delivery.promise; } };
+    await withShell(server, { globals }, async shell => {
+      await dictate(shell);
+      expect(shell.run('toggleLongRecording()')).toBeTrue();
+      await waitFor(() => deliveries === 1, 'delivery');
+      // The real service defers its close until delivery, so force the other order.
+      shell.sessions[0]!.close();
+      expect(shell.phase()).toBe('delivering');
+      expect(shell.run('toggleLongRecording()')).toBeFalse();
+      expect(shell.warnings).toContainEqual({ code: 'recording_busy', message: 'Busy' } as never);
+      expect(shell.sessions).toHaveLength(1);
+
+      delivery.resolve(copiedNotPasted);
+      await waitFor(() => shell.sessions.length === 2, 'the queued Long');
+      const states = shell.states();
+      const notice = states.indexOf('notice');
+      // The notice is the last pill before the next session resets the overlay.
+      expect(states.slice(notice - 1, notice + 2)).toEqual(['processing', 'notice', 'idle']);
+      await shell.reaches('recording');
+      expect(shell.context.session.mode).toBe('long');
+    });
+  });
+
+  test('T18 late service states cannot overwrite the pill after a stop', async () => {
+    const server = await speechServer(answersStart);
+    await withShell(server, { autoDrain: false }, async shell => {
+      await dictate(shell);
+      const stoppedAt = shell.frames.length;
+      void shell.run('stopRecording()');
+      server.sockets[0]!.send(JSON.stringify(partial));
+      server.sockets[0]!.send(JSON.stringify({ frame: 'control', type: 'error', code: 'internal', message: 'Synthetic' }));
+      await shell.reaches('idle');
+      expect(shell.states().slice(stoppedAt)).toEqual(['processing', 'error']);
+    });
+  });
+
+  test('T18 a final that beats the drain fails without delivery', async () => {
+    let deliveries = 0;
+    const server = await speechServer(answersStart);
+    const globals = { processFinalTranscription: async () => { deliveries++; } };
+    await withShell(server, { autoDrain: false, globals }, async shell => {
+      await dictate(shell);
+      const stoppedAt = shell.frames.length;
+      void shell.run('stopRecording()');
+      server.sockets[0]!.send(JSON.stringify(syntheticFinalFrame));
+      await shell.reaches('idle');
+      expect(shell.sessions[0]!.results).toEqual(['failed']);
+      expect(shell.states().slice(stoppedAt)).toEqual(['processing', 'error']);
+      expect(deliveries).toBe(0);
+    });
+  });
+
+  test.each([
+    ['history_failed', { ...copiedNotPasted, historyFailed: true }, 'error', 2200, syntheticFinalFrame.text],
+    ['copied_not_pasted', copiedNotPasted, 'notice', 1500, undefined],
+  ] as const)('T19 %s sets the pill, dwell and Lab copy', async (outcome, result, state, dwell, kept) => {
+    const server = await speechServer(finalOnStop);
+    await withShell(server, { globals: { processFinalTranscription: async () => result } }, async shell => {
+      await dictate(shell);
+      await shell.run('stopRecording()');
+      await shell.reaches('idle');
+      expect(shell.frames.at(-1)).toMatchObject({ state, delivery: outcome, isRecording: false });
+      expect([...shell.timers.values()].map(timer => timer.delay)).toEqual([dwell]);
+      expect(shell.context.latestTranscription?.text).toBe(kept);
+    });
+  });
+
+  test('T24 a re-entrant final is refused while the first is still delivering', async () => {
+    const delivery = Promise.withResolvers<object>();
+    let deliveries = 0;
+    const server = await speechServer(answersStart);
+    const globals = { processFinalTranscription: () => { deliveries++; return delivery.promise; } };
+    await withShell(server, { globals }, async shell => {
+      await dictate(shell);
+      await shell.run('stopRecording()');
+      const first = shell.sessions[0]!.final(syntheticFinalFrame);
+      const second = shell.sessions[0]!.final(syntheticFinalFrame);
+      expect(deliveries).toBe(1);
+      expect(await second).toBe('failed');
+      delivery.resolve({ delivery: { kind: 'pasted' } });
+      expect(await first).toBe('pasted');
+      expect(shell.states().filter(state => state === 'success')).toHaveLength(1);
+    });
+  });
+
+  test.each([false, true])('T25 a delivery that throws still ends the session (queued Long: %p)', async queueLong => {
+    const server = await speechServer(finalOnStop);
+    const globals = { processFinalTranscription: async () => { throw new Error('Synthetic delivery failure'); } };
+    await withShell(server, { globals }, async shell => {
+      await dictate(shell);
+      shell.run(queueLong ? 'toggleLongRecording()' : 'stopRecording()');
+      await waitFor(() => shell.sessions[0]!.results.length === 1, 'the final callback');
+      expect(shell.sessions[0]!.results).toEqual(['failed']);
+      expect(shell.frames).toContainEqual(expect.objectContaining({ state: 'error', delivery: 'failed' }));
+      if (queueLong) {
+        await waitFor(() => shell.sessions.length === 2, 'the queued Long');
+        await shell.reaches('recording');
+        expect(shell.sessions).toHaveLength(2);
+      } else {
+        await shell.reaches('idle');
+        expect([...shell.timers.values()].map(timer => timer.delay)).toEqual([2200]);
+        expect(shell.context.latestTranscription?.text).toBe(syntheticFinalFrame.text);
+        expect(shell.hotkeys.onHoldStart!()).toBeTrue();
+        expect(shell.sessions).toHaveLength(2);
+      }
+    });
   });
 });

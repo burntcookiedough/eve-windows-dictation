@@ -8,6 +8,7 @@ import { recordingDelivery } from '../src/main/services/delivery-status.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
 import { applyDataReset, clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument, prepareDataReset } from '../src/main/data-reset.js';
 import { createDiagnosticLogTransport, ensureDiagnosticLogDirectory } from '../src/main/services/diagnostic-logs.js';
+import { mainFunctions, recordingGlobals, sessionIn } from './support/recording-shell.js';
 
 function probe() {
   // Exercise the actual listener, with only Electron and the clock controlled.
@@ -115,7 +116,7 @@ test('no renderer or a destroyed window does not block ordinary quit', () => {
 function probeMainShutdown(cleanup: () => Promise<unknown>, overrides: Record<string, unknown> = {}) {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const listener = source.statements.find(node => node.getText(source).startsWith("app.on('will-quit'"));
-  const script = ts.transpileModule(listener!.getText(source), {
+  const script = mainFunctions('dispatch') + ts.transpileModule(listener!.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const events: string[] = [];
@@ -123,6 +124,7 @@ function probeMainShutdown(cleanup: () => Promise<unknown>, overrides: Record<st
   const context = {
     app: { on: (_: string, handler: typeof quit) => { quit = handler; }, exit: () => events.push('exit') },
     suspendClipboardPaste: () => events.push('helper'),
+    ...recordingGlobals(),
     quitCleanupStarted: false,
     dataResetRequested: null,
     dialog: { showErrorBox: () => events.push('reset error') },
@@ -180,7 +182,7 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
   const accepted = outcome === 'confirm';
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const statements = source.statements.filter(node =>
-    (ts.isFunctionDeclaration(node) && ['setupMainWindowHandlers', 'requestDataReset', 'relaunchForDataReset'].includes(node.name?.text ?? '')) ||
+    (ts.isFunctionDeclaration(node) && ['dispatch', 'setupMainWindowHandlers', 'requestDataReset', 'relaunchForDataReset'].includes(node.name?.text ?? '')) ||
     node.getText(source).startsWith("app.on('will-quit'"));
   const script = ts.transpileModule(statements.map(node => node.getText(source)).join('\n'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -213,6 +215,7 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
     });
     runInNewContext(script + '\nsetupMainWindowHandlers();', {
       IPC_CHANNELS,
+      ...recordingGlobals(),
       app: {
         isPackaged: true, getPath: (name: string) => name === 'userData' ? profile : appData,
         on: (_: string, handler: typeof willQuit) => { willQuit = handler; },
@@ -341,30 +344,42 @@ function recordingListener(name: 'onFinal' | 'onClose'): string {
   const startRecording = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording');
   if (!startRecording || !ts.isFunctionDeclaration(startRecording)) throw new Error('Missing startRecording');
   const listener = startRecording.body!.statements.find(node => node.getText(source).startsWith(`service.${name}(`));
-  return ts.transpileModule(listener!.getText(source), {
+  return mainFunctions('dispatch') + ts.transpileModule(listener!.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
 }
 
-test.each([false, true])('the Quick close hands off to Long only outside quit cleanup (quitting=%p)', quitCleanupStarted => {
+function queuedLongClose() {
   let close!: () => void;
   const service = { onClose: (handler: () => void) => { close = handler; } };
   const starts: unknown[][] = [];
   const context = {
-    service, transcriptionService: service, quitCleanupStarted,
-    perfTraceManager: { completeTrace: () => {} }, serviceTraceId: undefined, recordingPerfTraceId: undefined,
-    startLongAfterStop: { hotkeyAt: 9, pasteTarget: null, practice: null },
-    practice: null,
-    recordingSessionMode: 'quick', recordingTerminalOverride: null, recordingSource: 'normal',
-    currentRecordingState: { state: 'processing' }, updateRecordingState: () => {},
-    serviceCapture: null, captureSession: null, overlayWindow: null, sessionGeneration: 1,
-    latestTranscription: null, isRecording: false, isStopping: true,
+    service, transcriptionService: service,
+    ...recordingGlobals(),
+    session: sessionIn('finalizing', { queued: { hotkeyAt: 9, pasteTarget: null, practice: null } }),
+    perfTraceManager: { completeTrace: () => {} }, recordingPerfTraceId: undefined,
+    updateRecordingState: () => {}, sendOverlayRecordingState: () => {},
+    captureSession: null, overlayWindow: null, sessionGeneration: 1,
+    latestTranscription: null, log: { debug: () => {} },
     scheduleOverlayDismiss: () => {}, startRecording: (...args: unknown[]) => { starts.push(args); },
   };
   runInNewContext(recordingListener('onClose'), context);
-  close();
-  expect(starts).toEqual(quitCleanupStarted ? [] : [['normal', 'long', 9, undefined, null, null]]);
-  expect(context.startLongAfterStop).toBeNull();
+  return { context, starts, close: () => close() };
+}
+
+test.each([false, true])('the Quick close hands off to Long only outside quit cleanup (quitting=%p)', quitting => {
+  const p = queuedLongClose();
+  if (quitting) runInNewContext('dispatch({ type: "QUIT" })', p.context);
+  p.close();
+  expect(p.starts).toEqual(quitting ? [] : [['normal', 'long', 9, undefined, null, null]]);
+  expect(p.context.session.queuedLong).toBeNull();
+});
+
+test('a quitting session absorbs the close even with a Long still queued', () => {
+  const p = queuedLongClose();
+  p.context.session = { ...p.context.session, phase: 'quitting' };
+  p.close();
+  expect(p.starts).toEqual([]);
 });
 
 test('an accepted final still reaches the History pipeline if the overlay has closed', async () => {
@@ -374,9 +389,10 @@ test('an accepted final still reaches the History pipeline if the overlay has cl
   let receiveFinal!: (value: typeof frame) => Promise<string>;
   const service = { onFinal: (handler: typeof receiveFinal) => { receiveFinal = handler; } };
   runInNewContext(recordingListener('onFinal'), {
-    source: 'normal', practice: null, service, transcriptionService: service, recordingTerminalOverride: null,
-    serviceCapture: null, captureSession: null, isRecording: false, isStopping: true,
-    currentRecordingState: { state: 'processing' }, serviceSessionMode: 'quick', sessionGeneration: 1,
+    source: 'normal', practice: null, service, transcriptionService: service,
+    ...recordingGlobals(), session: sessionIn('finalizing'),
+    captureSession: null, sendOverlayRecordingState: () => {},
+    serviceSessionMode: 'quick', sessionGeneration: 1,
     overlayWindow: {
       isDestroyed: () => true,
       get webContents() { throw new Error('Object has been destroyed'); },

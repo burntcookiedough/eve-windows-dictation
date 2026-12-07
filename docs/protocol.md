@@ -405,6 +405,9 @@ These session identifiers are internal IPC metadata; the WebSocket audio and
 control frame formats are unchanged. Server-initiated terminal frames force
 capture teardown rather than requesting another successful stop.
 
+A user stop before `ready` has no capture to drain. The desktop sends no `stop`;
+it drops the connection itself without waiting for the server.
+
 Server frame writes and socket-close attempts have a five-second deadline so
 transport backpressure cannot indefinitely pin finalization or teardown. Fatal
 audio/control errors release buffered audio before awaiting network output;

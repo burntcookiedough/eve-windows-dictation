@@ -9,6 +9,8 @@ import { DEFAULT_SETTINGS, finalDelivery } from '../src/shared/types';
 import { recordingDelivery } from '../src/main/services/delivery-status';
 import { SetupPractice } from '../src/main/services/setup-practice';
 import type { SetupPracticeUpdate } from '../src/shared/types';
+import { idleSession, isBusy, isCapturing, transition } from '../src/main/services/recording-session';
+import { recordingGlobals, recordingShell, sessionIn, speechServer, waitFor } from './support/recording-shell';
 
 for (const startupAutoPaste of [true, false]) {
   test(`hotkeys are live before Ready and auto-paste toggles never gate them (auto-paste at startup: ${startupAutoPaste})`, async () => {
@@ -75,7 +77,7 @@ for (const startupAutoPaste of [true, false]) {
 test('recording keeps the destination selected at keydown, including private setup practice', async () => {
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['setupDictationTarget', 'resolveDictationTarget', 'startRecording', 'stopRecording'].includes(node.name?.text ?? ''));
+    && ['setupDictationTarget', 'resolveDictationTarget', 'dispatch', 'startRecording', 'stopRecording'].includes(node.name?.text ?? ''));
   const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -129,12 +131,12 @@ test('recording keeps the destination selected at keydown, including private set
           if (channel === IPC_CHANNELS.STATE_WARNING) warnings.push(payload);
         } },
       },
-      isRecording: false, isStopping: false, startLongAfterStop: null, recordingPerfTraceId: undefined,
+      ...recordingGlobals(), recordingPerfTraceId: undefined, overlaySessionGeneration: 0,
       currentRecordingState: { state: 'processing' },
-      recordingTerminalOverride: null, recordingSource: null, recordingSessionMode: 'quick',
+      log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
       transcriptionService: null, captureSession: null, latestTranscription: null,
       historyService: null, LOCAL_SERVER_URL: 'ws://localhost',
-      beginOverlaySession: () => 1,
+      beginOverlaySession: (): number => ++context.overlaySessionGeneration,
       isPerfTraceEnabled: () => false,
       perfTraceManager: { startTrace: () => null, mark: () => {}, server: () => {}, completeTrace: () => {} },
       finalDelivery, recordingDelivery,
@@ -200,12 +202,12 @@ test('recording keeps the destination selected at keydown, including private set
     if (source === 'normal' && initial && !queued) {
       setupVisible = true;
       await runInNewContext(script + '\nstartRecording("normal", "quick", undefined, 777);', context);
-      expect(context.isRecording).toBeFalse();
+      expect(isCapturing(context.session)).toBeFalse();
       expect(events).toEqual([]);
       setupVisible = false;
     }
     await runInNewContext(script + `\nstartRecording('${recordingSource}', '${queued ? 'long' : 'quick'}', undefined, 777, ${target}, ${practiceAtKeydown});`, context);
-    expect(context.recordingSource).toBe(isPractice ? 'setup' : recordingSource);
+    expect(context.session.source).toBe(isPractice ? 'setup' : recordingSource);
     const shouldCapture = source === 'normal' && initial && !queued;
     expect(events).toEqual(shouldCapture
       ? ['foreground', 'settings', 'overlay']
@@ -229,8 +231,8 @@ test('recording keeps the destination selected at keydown, including private set
     const finalizing = onFinal({ text: 'Synthetic final text' });
     if (failure === 'timeout') {
       await runInNewContext('startRecording("normal");', context);
-      expect(context.isRecording).toBe(false);
-      expect(context.isStopping).toBe(true);
+      expect(isCapturing(context.session)).toBe(false);
+      expect(isBusy(context.session)).toBe(true);
       timedOut.resolve();
     }
     const terminal = await finalizing;
@@ -257,12 +259,11 @@ test('recording keeps the destination selected at keydown, including private set
         : failure === 'warming' ? 'copied_not_pasted' : failure);
     }
     if (failure === 'no_outputs' || failure === 'timeout') {
-      context.currentRecordingState.state = 'error';
       onClose();
-      expect(context.isStopping).toBe(false);
+      expect(isBusy(context.session)).toBe(false);
       expect(context.latestTranscription).toEqual(payload);
       await runInNewContext(script + '\nstartRecording("normal");', context);
-      expect(context.isRecording).toBe(true);
+      expect(isCapturing(context.session)).toBe(true);
       expect(context.latestTranscription).toBeNull();
     }
   }
@@ -291,7 +292,7 @@ test('hotkeys signal Busy during finalization and retain startup timestamps when
   ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const events: unknown[] = [];
   const context = {
-    isStopping: true, isRecording: false, recordingSessionMode: 'quick', IPC_CHANNELS,
+    ...recordingGlobals(), session: sessionIn('finalizing'), IPC_CHANNELS,
     overlayWindow: { isDestroyed: () => false, webContents: { send: (...args: unknown[]) => events.push(args) } },
     queueLongRecordingAfterStop: (hotkeyAt: number, keydownTick: number) => events.push(['queued', hotkeyAt, keydownTick]),
     startRecording: (...args: unknown[]) => events.push(['started', ...args]),
@@ -307,25 +308,25 @@ test('hotkeys signal Busy during finalization and retain startup timestamps when
   expect(rejected).toEqual([false, false]);
 
   events.length = 0;
-  context.isStopping = false;
+  context.session = idleSession();
   expect(runInNewContext(script + '\n[quickHotkey(30, 301, false), toggleLongRecording(40, 401, false)];', context)).toEqual([false, false]);
   expect(events).toEqual([]);
 
   events.length = 0;
-  context.isStopping = false;
+  context.session = idleSession();
   runInNewContext(script + '\nquickHotkey(30, 301); toggleLongRecording(40, 401);', context);
   expect(events).toEqual([['started', 'normal', 'quick', 30, 301, undefined, null], ['started', 'normal', 'long', 40, 401, undefined, null]]);
 
   events.length = 0;
-  context.isRecording = true;
+  context.session = sessionIn('recording');
   runInNewContext(script + '\ntoggleLongRecording(50, 501);', context);
   expect(events).toEqual([['queued', 50, 501], 'stopped']);
 
   // Setup on screen never blocks stopping a dictation that is already running.
   events.length = 0;
-  context.recordingSessionMode = 'long';
+  context.session = sessionIn('recording', { mode: 'long' });
   expect(runInNewContext(script + '\ntoggleLongRecording(60, 601, false);', context)).toBeTrue();
-  context.recordingSessionMode = 'quick';
+  context.session = sessionIn('recording');
   expect(runInNewContext(script + '\nquickHotkey(70, 701, false);', context)).toBeTrue();
   expect(events).toEqual(['stopped', 'stopped']);
 });
@@ -342,19 +343,18 @@ test('a queued Long dictation uses the target sampled at its own hotkey', async 
   const context = {
     autoPasteEnabled: true,
     practice,
-    startLongAfterStop: null as { hotkeyAt: number; pasteTarget: Promise<{ handle: number }> | null; practice: SetupPractice | null } | null,
     pasteHelper: { foreground: async (keydownTick: number) => {
       keydownTicks.push(keydownTick);
       return { handle: focused };
     } },
   };
-  runInNewContext(script + '\nqueueLongRecordingAfterStop(50, 501, null);', context);
+  const first = runInNewContext(script + '\nqueueLongRecordingAfterStop(50, 501, null);', context);
   focused = 23456;
-  expect(context.startLongAfterStop?.hotkeyAt).toBe(50);
+  expect(first.hotkeyAt).toBe(50);
   expect(keydownTicks).toEqual([501]);
-  expect(await context.startLongAfterStop?.pasteTarget).toEqual({ handle: 12345 });
-  runInNewContext('queueLongRecordingAfterStop(60, 601, practice);', context);
-  expect(context.startLongAfterStop).toEqual({ hotkeyAt: 60, pasteTarget: null, practice });
+  expect(await first.pasteTarget).toEqual({ handle: 12345 });
+  const second = runInNewContext('queueLongRecordingAfterStop(60, 601, practice);', context);
+  expect(second).toEqual({ hotkeyAt: 60, pasteTarget: null, practice });
   expect(keydownTicks).toEqual([501]);
 });
 
@@ -363,8 +363,8 @@ test(`actual main stop/audio IPC handlers preserve queued PCM and ${outcome} pro
   // Compile the actual coordinator functions without booting Electron, hooks or a microphone.
   const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['stopRecording', 'setupAudioHandler'].includes(node.name?.text ?? ''));
-  expect(functions.length).toBe(2);
+    && ['dispatch', 'stopRecording', 'setupAudioHandler'].includes(node.name?.text ?? ''));
+  expect(functions.length).toBe(3);
   const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -374,9 +374,8 @@ test(`actual main stop/audio IPC handlers preserve queued PCM and ${outcome} pro
   const service = { sendAudioBuffer: () => events.push('audio'), stop: () => events.push('stop'), abort: () => events.push('abort') };
   const capture = new CaptureSession(7, buffer => service.sendAudioBuffer(), () => events.push('drain'));
   const context = {
-    IPC_CHANNELS, ArrayBuffer, isRecording: true, isStopping: false,
-    recordingTerminalOverride: null,
-    recordingSessionMode: 'quick', captureSession: capture, transcriptionService: service,
+    IPC_CHANNELS, ArrayBuffer, ...recordingGlobals(), session: sessionIn('recording', { sessionId: 7 }),
+    captureSession: capture, transcriptionService: service, log: { debug: () => {} },
     overlayWindow: { isDestroyed: () => false, webContents },
     ipcMain: { on: (channel: string, fn: (...args: any[]) => void) => listeners.set(channel, fn) },
     isPerfTraceEnabled: () => false, sendOverlayRecordingState: () => {},
@@ -393,10 +392,96 @@ test(`actual main stop/audio IPC handlers preserve queued PCM and ${outcome} pro
   listeners.get(IPC_CHANNELS.AUDIO_CAPTURE_STOPPED)?.({ sender: { id: 999 } }, 7, true);
   listeners.get(IPC_CHANNELS.AUDIO_CAPTURE_STOPPED)?.({ sender: webContents }, 6, true);
   expect(events).toEqual(['drain', 'audio']);
-  if (outcome === 'superseded') context.transcriptionService = { ...service };
+  if (outcome === 'superseded') context.session = { ...context.session, sessionId: 8 };
   listeners.get(IPC_CHANNELS.AUDIO_CAPTURE_STOPPED)?.({ sender: webContents }, 7, outcome !== 'failed');
   await stopped;
-  expect(events).toEqual(outcome === 'superseded' ? ['drain', 'audio'] : ['drain', 'audio', outcome === 'drained' ? 'stop' : 'abort']);
+  // A failed drain also force-stops the renderer's capture before aborting.
+  expect(events).toEqual(outcome === 'superseded' ? ['drain', 'audio']
+    : outcome === 'drained' ? ['drain', 'audio', 'stop'] : ['drain', 'audio', 'forced stop', 'abort']);
   capture.close();
 });
 }
+
+test.each(['draining', 'finalizing', 'delivering', 'idle'] as const)('T20 the overlay dismisses only an idle session (%s)', phase => {
+  const shell = recordingShell();
+  shell.context.session = sessionIn(phase);
+  shell.run("scheduleOverlayDismiss(0, 'quick', 'error')");
+  shell.expireTimers();
+  shell.expireTimers();
+  expect(shell.states()).toEqual(phase === 'idle' ? ['idle'] : []);
+  expect(shell.hidden).toEqual(phase === 'idle' ? [0] : []);
+});
+
+test('T20 a dictation that begins during the exit animation keeps the overlay', () => {
+  const shell = recordingShell();
+  shell.run("scheduleOverlayDismiss(0, 'quick', 'success')");
+  shell.expireTimers();
+  shell.context.session = sessionIn('draining');
+  shell.expireTimers();
+  expect(shell.hidden).toEqual([]);
+});
+
+// Everything a rejected start must leave alone.
+function startSnapshot(shell: ReturnType<typeof recordingShell>) {
+  const { transcriptionService, overlaySessionGeneration, latestTranscription } = shell.context;
+  return { transcriptionService, overlaySessionGeneration, latestTranscription, frames: shell.frames.length, sessions: shell.sessions.length };
+}
+
+test('T23 a failed session stays busy until its socket closes', async () => {
+  const server = await speechServer(() => {});
+  let practiceStarts = 0;
+  const practice = { start: () => { practiceStarts++; return true; }, fail: () => {} };
+  const shell = recordingShell({ url: server.url, globals: { practice } });
+  try {
+    shell.run('setupMainWindowHandlers()');
+    const starting = shell.run("startRecording('normal', 'quick')");
+    await waitFor(() => server.received.includes('start'), 'the start frame');
+    await shell.run('stopRecording()');
+    await starting;
+    expect(shell.phase()).toBe('failed');
+    shell.context.latestTranscription = { type: 'final', text: 'synthetic' };
+    const before = startSnapshot(shell);
+
+    expect(shell.hotkeys.onHoldStart!()).toBeFalse();
+    expect(shell.run('toggleLongRecording()')).toBeFalse();
+    expect(shell.warnings.map(warning => warning.code)).toEqual(['recording_busy', 'recording_busy']);
+    const labStart = shell.handlers.get(IPC_CHANNELS.RECORDING_START)!;
+    await expect(labStart({ sender: { id: 2 } }) as Promise<unknown>).rejects.toThrow('stopping');
+    await shell.run("startRecording('normal', 'quick', undefined, undefined, undefined, practice)");
+    expect(practiceStarts).toBe(0);
+    expect(startSnapshot(shell)).toEqual(before);
+
+    server.sockets[0]!.close();
+    await shell.reaches('idle');
+    const next = shell.run("startRecording('normal', 'quick')");
+    await waitFor(() => server.received.filter(type => type === 'start').length === 2, 'the next start frame');
+    expect(shell.sessions).toHaveLength(2);
+    await shell.run('stopRecording()');
+    await next;
+  } finally {
+    server.close();
+  }
+});
+
+test('T23 a start the session refuses touches no handle', async () => {
+  const refuseStart: typeof transition = (session, event, options) => event.type === 'START'
+    ? { session, effects: [{ type: 'ignored', event: 'START', phase: session.phase }] }
+    : transition(session, event, options);
+  const shell = recordingShell({ globals: { transition: refuseStart } });
+  shell.context.latestTranscription = { type: 'final', text: 'synthetic' };
+  const before = startSnapshot(shell);
+  await shell.run("startRecording('normal', 'quick')");
+  expect(startSnapshot(shell)).toEqual(before);
+});
+
+test('an event raised by an effect waits for the rest of that transition', () => {
+  const shell = recordingShell();
+  const events: string[] = [];
+  shell.context.session = sessionIn('recording');
+  shell.context.transcriptionService = { abort: () => events.push('abort') };
+  // Closing capture reports the socket closed before the abort has been issued.
+  shell.context.captureSession = { close: () => shell.run("dispatch({ type: 'CLOSED', sessionId: 1 })") };
+  shell.run("dispatch({ type: 'FAIL', cause: 'server', sessionId: 1 })");
+  expect(events).toEqual(['abort']);
+  expect(shell.phase()).toBe('idle');
+});

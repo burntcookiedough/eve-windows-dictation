@@ -157,10 +157,20 @@ export class TranscriptionService {
     }
   }
 
+  /**
+   * End a session the user stopped before `ready`. The socket is dropped here
+   * because a server that is not ready may never answer a `stop`.
+   */
+  cancelConnect(): void {
+    this.stopRequested = true;
+    this.cancelPendingConnect?.();
+    this.ws?.terminate();
+  }
+
+  /** Ask the server to finalize a ready session; it answers with `final`. */
   stop(): void {
     if (this.stopRequested || this.closed || this.failed || this.didReceiveFinal) return;
     this.stopRequested = true;
-    this.cancelPendingConnect?.();
 
     // Don't send stop if server already initiated close
     if (this.serverClosing) {
@@ -168,11 +178,6 @@ export class TranscriptionService {
     }
 
     if (!this.ws) {
-      return;
-    }
-
-    if (this.ws.readyState === WebSocket.CONNECTING) {
-      this.ws.close();
       return;
     }
 
@@ -369,7 +374,7 @@ export class TranscriptionService {
       mode: this.sessionMode,
       ...(delivery ? { delivery } : {}),
     };
-    this.broadcastToOverlay(IPC_CHANNELS.STATE_RECORDING, payload);
+    // The main process decides which states reach the overlay.
     this.onRecordingStateCallback?.(payload);
   }
 }
