@@ -26,6 +26,42 @@ export async function acquireLaunchRuntime(
   }
 }
 
+export type AdoptionLease =
+  | { kind: 'no_manager' }
+  | { kind: 'acquire_failed'; error: unknown }
+  | { kind: 'none' }
+  | { kind: 'mismatch'; lease: RuntimeLease }
+  | { kind: 'bind_failed'; lease: RuntimeLease; error: unknown }
+  | { kind: 'bound'; lease: RuntimeLease };
+
+/**
+ * Lease and bind the GPU runtime that an already running server reports.
+ * Does not log or release: each caller decides what happens to the lease.
+ */
+export async function acquireAdoptionLease(
+  gpuPackManager: GpuPackManager | undefined,
+  packId: string,
+  pid: number,
+): Promise<AdoptionLease> {
+  if (!gpuPackManager || typeof gpuPackManager.acquireRuntime !== 'function') {
+    return { kind: 'no_manager' };
+  }
+  let lease: RuntimeLease | null;
+  try {
+    lease = await gpuPackManager.acquireRuntime();
+  } catch (error) {
+    return { kind: 'acquire_failed', error };
+  }
+  if (!lease) return { kind: 'none' };
+  if (lease.runtime.packId !== packId) return { kind: 'mismatch', lease };
+  try {
+    await lease.bindServerPid(pid);
+  } catch (error) {
+    return { kind: 'bind_failed', lease, error };
+  }
+  return { kind: 'bound', lease };
+}
+
 export interface RuntimeConsumers {
   pids: number[];
   identified: boolean;

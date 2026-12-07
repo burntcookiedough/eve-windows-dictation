@@ -56,7 +56,12 @@ import {
   gpuStartupFinished,
   gpuStartupTimeoutNotice,
 } from './server-gpu-fallback.js';
-import { acquireLaunchRuntime, expectedRuntimeIdentity, RuntimeLeaseLedger } from './server-gpu-runtime.js';
+import {
+  acquireAdoptionLease,
+  acquireLaunchRuntime,
+  expectedRuntimeIdentity,
+  RuntimeLeaseLedger,
+} from './server-gpu-runtime.js';
 import { fetchHealthState, HealthPoller, waitForHealthy } from './server-health-probe.js';
 import { HealthSnapshot, serverStatePayload } from './server-health-snapshot.js';
 import { ServerLogCapture } from './server-log-capture.js';
@@ -379,36 +384,32 @@ export class ServerManager {
 
     let adoptedLease: RuntimeLease | null = null;
     if (health.runtime?.pack_id) {
-      if (!this.gpuPackManager || typeof this.gpuPackManager.acquireRuntime !== 'function') {
-        log.warn('Detected server requires GPU pack but GpuPackManager is unavailable; refusing adoption');
-        this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
-        return false;
-      }
-      try {
-        adoptedLease = await this.gpuPackManager.acquireRuntime();
-      } catch (err) {
-        log.warn('Failed to acquire runtime lease for detected server', { error: err });
-        this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
-        return false;
-      }
-      if (!adoptedLease) {
-        log.warn('Failed to acquire runtime lease for detected server; refusing adoption');
-        this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
-        return false;
-      }
-      if (adoptedLease.runtime.packId !== health.runtime.pack_id) {
-        log.warn('Acquired lease packId does not match detected server packId; releasing and refusing adoption');
-        try { await this.leases.release(adoptedLease); } catch {}
-        this.updateStatus('error', 'GPU runtime mismatch for existing server');
-        return false;
-      }
-      try {
-        await adoptedLease.bindServerPid(pidData.pid);
-      } catch (bindErr) {
-        log.warn('Failed to bind server PID to acquired lease; retaining protection and refusing adoption', { error: bindErr });
-        await this.replaceRuntimeLease(adoptedLease, [pidData.pid], true);
-        this.updateStatus('error', 'Failed to bind GPU lease to existing server');
-        return false;
+      const adoption = await acquireAdoptionLease(this.gpuPackManager, health.runtime.pack_id, pidData.pid);
+      switch (adoption.kind) {
+        case 'no_manager':
+          log.warn('Detected server requires GPU pack but GpuPackManager is unavailable; refusing adoption');
+          this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
+          return false;
+        case 'acquire_failed':
+          log.warn('Failed to acquire runtime lease for detected server', { error: adoption.error });
+          this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
+          return false;
+        case 'none':
+          log.warn('Failed to acquire runtime lease for detected server; refusing adoption');
+          this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
+          return false;
+        case 'mismatch':
+          log.warn('Acquired lease packId does not match detected server packId; releasing and refusing adoption');
+          try { await this.leases.release(adoption.lease); } catch {}
+          this.updateStatus('error', 'GPU runtime mismatch for existing server');
+          return false;
+        case 'bind_failed':
+          log.warn('Failed to bind server PID to acquired lease; retaining protection and refusing adoption', { error: adoption.error });
+          await this.replaceRuntimeLease(adoption.lease, [pidData.pid], true);
+          this.updateStatus('error', 'Failed to bind GPU lease to existing server');
+          return false;
+        case 'bound':
+          adoptedLease = adoption.lease;
       }
     }
 
@@ -502,28 +503,10 @@ export class ServerManager {
         && (!expectedRuntime || matchesExpectedRuntime(health.runtime, expectedRuntime.identity))
       ) {
         if (health.runtime?.pack_id) {
-          if (this.gpuPackManager && typeof this.gpuPackManager.acquireRuntime === 'function') {
-            try {
-              adoptedLease = await this.gpuPackManager.acquireRuntime();
-              if (adoptedLease) {
-                if (adoptedLease.runtime.packId !== health.runtime.pack_id) {
-                  leaseOk = false;
-                } else {
-                  try {
-                    await adoptedLease.bindServerPid(existingPid.pid);
-                  } catch {
-                    leaseOk = false;
-                  }
-                }
-              } else {
-                leaseOk = false;
-              }
-            } catch {
-              leaseOk = false;
-            }
-          } else {
-            leaseOk = false;
-          }
+          const adoption = await acquireAdoptionLease(this.gpuPackManager, health.runtime.pack_id, existingPid.pid);
+          // A mismatched or unbound lease stays held until the server is confirmed dead.
+          if ('lease' in adoption) adoptedLease = adoption.lease;
+          leaseOk = adoption.kind === 'bound';
         }
 
         if (leaseOk) {
