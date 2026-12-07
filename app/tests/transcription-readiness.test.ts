@@ -752,7 +752,35 @@ describe('Recording session shell over a real socket', () => {
     });
   });
 
-  test('T18 a final that beats the drain fails without delivery', async () => {
+  test.each([
+    ['paste_leave_text', 'copy_only', { kind: 'copied' }, 'copied_not_pasted'],
+    ['paste_keep_clipboard', 'history_only', { kind: 'saved' }, 'saved_not_pasted'],
+  ] as const)('T18 a server final that beats the drain is kept without a paste (%s)', async (mode, unpasted, result, outcome) => {
+    const deliveries: { text: string; delivery: string }[] = [];
+    const server = await speechServer(answersStart);
+    const globals = {
+      autoPasteEnabled: true, deliveryMode: mode,
+      getSettings: () => ({ ...DEFAULT_SETTINGS, delivery: mode }),
+      processFinalTranscription: async (frame: { text: string }, settings: { delivery: string }) => {
+        deliveries.push({ text: frame.text, delivery: settings.delivery });
+        return { delivery: result, entryWithGroup: {}, historyFailed: false };
+      },
+    };
+    await withShell(server, { autoDrain: false, globals }, async shell => {
+      await dictate(shell);
+      const stoppedAt = shell.frames.length;
+      void shell.run('stopRecording()');
+      server.sockets[0]!.send(JSON.stringify(syntheticFinalFrame));
+      await shell.reaches('idle');
+      expect(deliveries).toEqual([{ text: syntheticFinalFrame.text, delivery: unpasted }]);
+      expect(shell.sessions[0]!.results).toEqual([outcome]);
+      expect(shell.states().slice(stoppedAt)).toEqual(['processing', 'notice']);
+      expect(shell.frames.at(-1)).toMatchObject({ state: 'notice', delivery: outcome });
+      expect([...shell.timers.values()].map(timer => timer.delay)).toEqual([1500]);
+    });
+  });
+
+  test('T18 an empty server final that beats the drain fails without delivery', async () => {
     let deliveries = 0;
     const server = await speechServer(answersStart);
     const globals = { processFinalTranscription: async () => { deliveries++; } };
@@ -760,7 +788,7 @@ describe('Recording session shell over a real socket', () => {
       await dictate(shell);
       const stoppedAt = shell.frames.length;
       void shell.run('stopRecording()');
-      server.sockets[0]!.send(JSON.stringify(syntheticFinalFrame));
+      server.sockets[0]!.send(JSON.stringify({ ...syntheticFinalFrame, text: '' }));
       await shell.reaches('idle');
       expect(shell.sessions[0]!.results).toEqual(['failed']);
       expect(shell.states().slice(stoppedAt)).toEqual(['processing', 'error']);
