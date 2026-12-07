@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, onTestFinished, test } from 'bun:test';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -667,6 +667,11 @@ async function startWriteHelper(knobs: Record<string, number> = {}) {
       ...Object.fromEntries(Object.entries({ TRACE: 1, ...knobs }).map(([name, value]) => [`EVE_STUB_${name}`, String(value)])),
     },
   });
+  // A failed assertion must not leave the helper waiting for input.
+  onTestFinished(async () => {
+    child.kill();
+    await child.exited;
+  });
   const stderr = new Response(child.stderr).text();
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
@@ -756,8 +761,10 @@ test.skipIf(process.platform !== 'win32').each([
 });
 
 test.skipIf(process.platform !== 'win32')('a lock obtained after the deadline writes nothing', async () => {
-  const { reply, calls } = await nativeWrite({ OpenDelayMs: 1500 }, { deadlineUnixMs: Date.now() + 1000 });
-  expect(reply).toEqual({ id: 2, type: 'busy' });
+  const helper = await startWriteHelper({ OpenDelayMs: 1500 });
+  await helper.send({ id: 1, type: 'ready' });
+  expect(await helper.send(writeRequest({ deadlineUnixMs: Date.now() + 1000 }))).toEqual({ id: 2, type: 'busy' });
+  const { calls } = await helper.finish();
   expect([count(calls, 'Open'), count(calls, 'Empty'), count(calls, 'Close'), count(calls, 'Free')]).toEqual([1, 0, 1, 1]);
 });
 

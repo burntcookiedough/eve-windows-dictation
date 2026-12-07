@@ -73,6 +73,8 @@ app.whenReady().then(async () => {
     assert.ok(await clearFromAnotherProcess() < 1000);
 
     step = 'a stale sequence is refused';
+    // Emptying alone must move the sequence, before any new data is set.
+    assert.equal((await write(`${marker}_STALE`, { sequence: before.sequence })).type, 'changed');
     await clipboard.writeText(`${marker}_OTHER`);
     assert.equal((await write(`${marker}_STALE`, { sequence: before.sequence })).type, 'changed');
     assert.equal(await readFromClipboard(), `${marker}_OTHER`);
