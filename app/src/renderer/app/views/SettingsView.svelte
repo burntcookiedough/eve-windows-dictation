@@ -60,9 +60,11 @@
 
   interface Props {
     onReplayIntro?: () => void;
+    onRunSetup?: () => void;
+    engineRequest?: number;
   }
 
-  let { onReplayIntro = () => {} }: Props = $props();
+  let { onReplayIntro = () => {}, onRunSetup, engineRequest = 0 }: Props = $props();
 
   // Local settings state - loaded from main process on mount
   let settings = $state<Settings>({
@@ -106,6 +108,17 @@
   let isLoadingDevices = $state(true);
   let audioDeviceError = $state('');
   let settingsLoaded = $state(false);
+  let handledEngineRequest = 0;
+
+  $effect(() => {
+    if (!settingsLoaded || !engineRequest || engineRequest === handledEngineRequest) return;
+    const heading = document.getElementById('settings-engine');
+    if (!heading) return;
+    handledEngineRequest = engineRequest;
+    heading.tabIndex = -1;
+    heading.scrollIntoView({ block: 'start' });
+    heading.focus({ preventScroll: true });
+  });
   let appVersion = $state('unknown');
   let dataResetPending = $state(false);
   let hotwordsFileMessage = $state('');
@@ -1404,6 +1417,9 @@
         <span class="settings-mono">EVE · v{appVersion}</span>
         <button type="button" class="settings-link" onclick={copyVersionToClipboard} aria-label={'Copy Eve version ' + appVersion}>copy version</button>
         <span class="settings-footer-spacer"></span>
+        {#if onRunSetup}
+          <button type="button" class="settings-link" onclick={onRunSetup}>Run setup again</button>
+        {/if}
         <button type="button" class="settings-link" onclick={onReplayIntro}>replay intro</button>
       </footer>
     {:else}

@@ -54,6 +54,7 @@ app.on('before-quit', (event) => {
 
 export interface CreateMainWindowOptions {
   startMinimized?: boolean;
+  onCreated?: (window: BrowserWindow) => void;
 }
 
 export function quitForDataReset(): void {
@@ -179,6 +180,7 @@ export async function createMainWindow(options: CreateMainWindowOptions = {}): P
   });
 
   // Load the app page
+  options.onCreated?.(mainWindow);
   if (isDev) {
     await mainWindow.loadURL(`${devServerOrigin}/app/index.html`);
   } else {

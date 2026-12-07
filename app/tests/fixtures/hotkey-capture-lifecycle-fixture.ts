@@ -193,6 +193,37 @@ function recordDispatches() {
   return { ...probe, events };
 }
 
+test('a Quick chord keeps its setup destination when focus changes during chord grace', () => {
+  const setup = {};
+  let destination: object | null = setup;
+  const dispatched: unknown[] = [];
+  const probe = dispatchProbe({
+    captureContext: () => destination,
+    onHoldStart: (_trace, _tick, context) => { dispatched.push(context); return true; },
+    onHoldEnd: () => {},
+    onDoubleTap: () => true,
+    onLongShortcut: () => true,
+  });
+  try {
+    probe.down(29);
+    probe.down(3675);
+    destination = null;
+    expect(dispatched).toEqual([]);
+    probe.advance(14);
+    expect(dispatched).toEqual([setup]);
+    probe.advance(300);
+    probe.up(3675);
+    probe.up(29);
+    probe.down(29);
+    probe.down(3675);
+    destination = setup;
+    probe.advance(14);
+    expect(dispatched).toEqual([setup, null]);
+  } finally {
+    probe.close();
+  }
+});
+
 test('Ctrl+Win then Shift 9 ms later dispatches only Long, even after a Quick tap', () => {
   const p = recordDispatches();
   try {
@@ -365,6 +396,8 @@ function recordingProbe(holdToTalk: boolean) {
     recordingSessionMode: 'quick',
     startLongAfterStop: null,
     setupHotkeyService: (value: HotkeyCallbacks) => { callbacks = value; },
+    setupDictationTarget: () => null,
+    resolveDictationTarget: (practice: unknown) => (practice === false ? undefined : practice ?? null),
     getSetting: () => holdToTalk,
     startRecording: (_source: string, mode: string) => {
       events.push(`start ${mode}`);
