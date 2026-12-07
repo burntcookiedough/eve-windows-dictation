@@ -70,6 +70,10 @@ export interface HistoryExportSnapshot {
   close(): void;
 }
 
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 function buildHistoryQuery(filters?: HistoryFilters): HistoryQuery {
   const conditions: string[] = [];
   const params: Record<string, unknown> = {};
@@ -79,8 +83,8 @@ function buildHistoryQuery(filters?: HistoryFilters): HistoryQuery {
     params.sessionMode = filters.sessionMode;
   }
   if (filters?.text) {
-    conditions.push('text LIKE @textSearch');
-    params.textSearch = `%${filters.text}%`;
+    conditions.push("text LIKE @textSearch ESCAPE '\\'");
+    params.textSearch = `%${escapeLikePattern(filters.text)}%`;
   }
   if (filters?.dateFrom !== undefined) {
     conditions.push('timestamp >= @dateFrom');
