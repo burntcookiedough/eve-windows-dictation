@@ -14,7 +14,7 @@
   import ServerView from './ServerView.svelte';
   import { hasPendingCompatibilityChanges, presetMatchesReadyEngine, presetPatch, speechModelPresetsFromCatalog, stagedPresetFromPending, type SpeechModelPreset } from '../speech-model-presets';
   import { getServerStatusPhase, selectGpuFallbackWarning, serverStatusState } from '../server-status';
-  import { MODEL_REMOVAL_FAILED_MESSAGE, describeModelRemoval } from '../model-removal';
+  import { MODEL_REMOVAL_FAILED_MESSAGE, closeUnlessRemoving, describeModelRemoval } from '../model-removal';
   import {
     recoverInterruptedManagedPreparation,
     serverSettingsStateKey,
@@ -1545,7 +1545,7 @@
   open={activeSheet === 'removeModels'}
   title="Remove downloaded models?"
   description="Delete the speech models Eve downloaded to free disk space."
-  onClose={closeSettingsSheet}
+  onClose={closeUnlessRemoving(() => modelRemovalOperating, closeSettingsSheet)}
 >
   {#if activeSheet === 'removeModels'}
     <p class="settings-note">

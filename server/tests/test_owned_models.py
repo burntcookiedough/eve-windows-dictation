@@ -211,6 +211,16 @@ def test_an_eve_owned_folder_a_loaded_local_path_uses_is_kept(cache: Path) -> No
     assert small.exists()
 
 
+def test_an_in_use_repo_id_matches_without_regard_to_case(cache: Path) -> None:
+    small = _download(cache, SMALL)
+
+    result = remove_owned_models({SMALL.swapcase()})
+
+    assert result.removed == []
+    assert result.kept_in_use == ["small"]
+    assert small.exists()
+
+
 def test_whisper_claims_the_folder_before_downloading(cache: Path, monkeypatch) -> None:
     folder_existed_at_download: list[bool] = []
 

@@ -33,3 +33,10 @@ export function describeModelRemoval(result: RemoveDownloadedModelsResult, catal
   }
   return parts.join(' ');
 }
+
+/** Close handler for the removal sheet that ignores scrim clicks and Escape while models are being deleted. */
+export function closeUnlessRemoving(isRemoving: () => boolean, close: () => void): () => void {
+  return () => {
+    if (!isRemoving()) close();
+  };
+}

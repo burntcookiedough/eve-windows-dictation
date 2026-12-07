@@ -146,6 +146,7 @@ def remove_owned_models(models_in_use: Iterable[str]) -> RemovalResult:
     if record is None:
         return RemovalResult()
     in_use = set(models_in_use)
+    in_use_folded = {item.casefold() for item in in_use}
     recorded = _read_record(record)
     repos = dict(recorded)
     result = RemovalResult()
@@ -160,7 +161,7 @@ def remove_owned_models(models_in_use: Iterable[str]) -> RemovalResult:
             # Another tool recreated this folder: it is no longer Eve's.
             del repos[repo_id]
             continue
-        if model in in_use or repo_id in in_use or any(_uses_folder(item, repo_dir) for item in in_use):
+        if model in in_use or repo_id.casefold() in in_use_folded or any(_uses_folder(item, repo_dir) for item in in_use):
             result.kept_in_use.append(model)
             continue
         # Move the folder aside first, then delete only if the moved folder is

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { removeDownloadedModels } from '../src/main/services/server-settings.js';
-import { describeModelRemoval } from '../src/renderer/app/model-removal.js';
+import { closeUnlessRemoving, describeModelRemoval } from '../src/renderer/app/model-removal.js';
 import type { ModelCatalogItem } from '../src/shared/types.js';
 
 const SERVER_URL = 'ws://127.0.0.1:51717/transcribe';
@@ -84,5 +84,18 @@ describe('model removal message', () => {
 
   test('refuses plainly while a model is loading', () => {
     expect(describeModelRemoval({ status: 'busy' }, catalog)).toBe("A speech model is loading. Try again when it's ready.");
+  });
+});
+
+describe('removal sheet close guard', () => {
+  test('ignores scrim and Escape closes while models are being removed', () => {
+    let removing = true;
+    let closed = 0;
+    const onClose = closeUnlessRemoving(() => removing, () => { closed += 1; });
+    onClose();
+    expect(closed).toBe(0);
+    removing = false;
+    onClose();
+    expect(closed).toBe(1);
   });
 });

@@ -4,8 +4,9 @@ import { createLogger } from '../lib/logger.js';
 const log = createLogger('ServerSettings');
 // Engine status can include a server-side GPU probe with a two-second ceiling.
 const SERVER_SETTINGS_REQUEST_TIMEOUT_MS = 3000;
-// Deleting several gigabytes can take longer on a slow or scanned disk.
-const REMOVE_MODELS_REQUEST_TIMEOUT_MS = 60_000;
+// Deleting several gigabytes can take minutes on a slow or scanned disk. If this
+// still elapses, the server finishes deleting; a retry finds the remaining folders.
+const REMOVE_MODELS_REQUEST_TIMEOUT_MS = 300_000;
 
 /**
  * Derive the server base URL from a WebSocket endpoint.
