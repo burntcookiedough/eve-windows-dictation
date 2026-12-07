@@ -41,6 +41,9 @@ jobs:
       - name: Check version consistency
         run: python scripts/version.py check
 
+      - name: Check file size ratchet
+        run: python scripts/check_file_sizes.py
+
   app-build:
     name: App Test And Build
     runs-on: windows-latest

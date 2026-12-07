@@ -7,6 +7,7 @@
 - Treat candidate and baseline pins as evidence inputs. Verify manifests and file digests, and tie reported results to the tested build.
 - Use public-corpus or synthetic fixtures and isolated scratch profiles. Run local script tests with desktop actions stubbed. Hosted Windows CI owns installer, lifecycle, and desktop execution.
 - Follow the root release boundaries before running packaging or release tooling.
+- `check_file_sizes.py` caps source files at 800 lines and test files (including test fixtures) at 1,200. Files listed in `file-size-baseline.json` keep their recorded cap, which only goes down: after shrinking one, run `python scripts/check_file_sizes.py --update`. CI runs it in `Version Consistency`; its tests are in `server/tests/test_check_file_sizes.py`.
 
 ## How to verify
 
@@ -14,6 +15,7 @@ Run the relevant command from the repo root in Windows PowerShell.
 
 ```powershell
 python scripts/version.py check
+python scripts/check_file_sizes.py
 uv run --no-project --python 3.11 --with-requirements scripts/sim_acceptance/requirements.txt python -m unittest scripts.sim_acceptance.test_prepare_corpus scripts.sim_acceptance.test_score
 uv run --project server pytest server/tests/test_retained_history_ci.py::test_real_retained_sentinel_initializer_and_verifier
 ```
