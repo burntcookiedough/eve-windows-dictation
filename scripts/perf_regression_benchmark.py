@@ -29,6 +29,31 @@ from scripts.validation_harness import (
     load_records_file, stratify_and_summarize, validate_record_dict,
 )
 
+AUDIO_SAMPLE_RATE = 16000
+# Match the app's AudioWorklet capture cadence (128 samples = 8 ms @ 16 kHz, 125 frames/s).
+# When #405 changes the app's frame batch size, update this default to match.
+DEFAULT_FRAME_SAMPLES = 128
+LEGACY_FRAME_SAMPLES = 3200
+MAX_FRAME_SAMPLES = AUDIO_SAMPLE_RATE * 4
+
+
+def validate_frame_samples(frame_samples):
+    """Require an integer frame size within the protocol's 1..MAX_FRAME_SAMPLES bounds."""
+    if isinstance(frame_samples, bool) or not isinstance(frame_samples, int) or not 1 <= frame_samples <= MAX_FRAME_SAMPLES:
+        raise ValueError(f'frame_samples must be an integer between 1 and {MAX_FRAME_SAMPLES}')
+    return frame_samples
+
+
+def frame_pacing_delay(stream_started, samples_sent, now):
+    """Return non-negative seconds to wait to keep real-time 16 kHz cadence."""
+    return max(0.0, stream_started + samples_sent / AUDIO_SAMPLE_RATE - now)
+
+
+def measurement_policy_id_for_frame_samples(frame_samples):
+    """Encode frame cadence in measurement_policy_id so mismatched cadences cannot compare."""
+    validate_frame_samples(frame_samples)
+    return f'b4_replay_explicit_stop_v1_frame_{frame_samples}'
+
 
 def validate_url(url):
     """Allow only an explicitly selected local speech server, without credentials."""
@@ -88,8 +113,9 @@ def load_manifest(path):
     return record, clips
 
 
-async def replay_trial(url, clip, *, timeout=300, connect=None):
+async def replay_trial(url, clip, *, timeout=300, connect=None, frame_samples=DEFAULT_FRAME_SAMPLES):
     """Stream one declared WAV at real time and measure receipt using one observer clock."""
+    frame_samples = validate_frame_samples(frame_samples)
     if connect is None:
         from websockets.asyncio.client import connect
     state = {'first_partial_ms': None, 'stop_to_final_text_ms': None,
@@ -142,14 +168,15 @@ async def replay_trial(url, clip, *, timeout=300, connect=None):
             with wave.open(str(clip['audio']), 'rb') as wav:
                 sequence = 0
                 samples_sent = 0
-                while pcm := wav.readframes(3200):
+                while pcm := wav.readframes(frame_samples):
                     if final_ready.is_set():
                         break
-                    await ws.send(struct.pack('>HHB', sequence % 65536, len(pcm) // 2, 0) + pcm)
+                    sample_count = len(pcm) // 2
+                    await ws.send(struct.pack('>HHB', sequence % 65536, sample_count, 0) + pcm)
                     last_sent = time.perf_counter()
-                    samples_sent += len(pcm) // 2
+                    samples_sent += sample_count
                     sequence += 1
-                    await asyncio.sleep(max(0, stream_started + samples_sent / 16000 - time.perf_counter()))
+                    await asyncio.sleep(frame_pacing_delay(stream_started, samples_sent, time.perf_counter()))
             if not final_ready.is_set():
                 stop_requested = time.perf_counter()
                 state['stop_requested_at'] = stop_requested
@@ -182,8 +209,10 @@ def paths_collide(p1: Path, p2: Path) -> bool:
     return False
 
 
-def make_record(template, clip, observation, *, run_id, trial_id, repetition, repetitions, warmup, raw):
+def make_record(template, clip, observation, *, run_id, trial_id, repetition, repetitions, warmup, raw,
+                frame_samples=DEFAULT_FRAME_SAMPLES):
     """Translate observed replay durations into the shared schema without inventing stages."""
+    policy_id = measurement_policy_id_for_frame_samples(frame_samples)
     record = copy.deepcopy(template)
     record['run_id'] = run_id
     record['timestamp'] = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
@@ -196,7 +225,7 @@ def make_record(template, clip, observation, *, run_id, trial_id, repetition, re
         if key.endswith('_ms'):
             timings[key] = None
     timings.update(timing_clock_domain='replay_observer_perf_counter',
-        measurement_policy_id='b4_replay_explicit_stop_v1',
+        measurement_policy_id=policy_id,
         first_partial_ms=observation['first_partial_ms'],
         last_audio_ms=observation['last_audio_ms'],
         stop_to_final_text_ms=observation['stop_to_final_text_ms'])
@@ -256,8 +285,9 @@ async def run_replay(args):
             raise FileExistsError(f"Accuracy output path already exists: {accuracy_output}")
 
     validate_url(args.url)
+    frame_samples = validate_frame_samples(getattr(args, 'frame_samples', DEFAULT_FRAME_SAMPLES))
     run_id = str(uuid.uuid4())
-    accumulator = AccuracyAccumulator(template) if accuracy_output is not None else None
+    accumulator = AccuracyAccumulator(template, frame_samples=frame_samples) if accuracy_output is not None else None
 
     # Reserve/open new sidecar exclusively before first replay; never overwrite existing evidence.
     sidecar_sink = None
@@ -273,14 +303,15 @@ async def run_replay(args):
                     observation = {'first_partial_ms': None, 'stop_to_final_text_ms': None,
                         'last_audio_ms': None, 'server_perf': None, 'text': None, 'outcome': 'unexpected_failure'}
                     try:
-                        observation = await replay_trial(args.url, clip, timeout=args.timeout)
+                        observation = await replay_trial(args.url, clip, timeout=args.timeout, frame_samples=frame_samples)
                     except Exception:
                         # Failed trials stay in the denominator; never emit remote error text.
                         pass
                     is_warmup = repetition == 0
                     record = make_record(template, clip, observation, run_id=run_id,
                         trial_id=f'clip-{clip_index}-repeat-{repetition}', repetition=repetition,
-                        repetitions=args.repetitions + 1, warmup=is_warmup, raw=args.raw)
+                        repetitions=args.repetitions + 1, warmup=is_warmup, raw=args.raw,
+                        frame_samples=frame_samples)
                     sink.write(json.dumps(record) + '\n')
                     sink.flush()
                     if accumulator is not None:
@@ -330,6 +361,8 @@ def compare_records(before, after, thresholds):
             key = summary.key.to_display_dict()
             for field in ('commit', 'artifact_name', 'artifact_sha256'):
                 key.pop(field)
+            if key.get('measurement_policy_id') == 'b4_replay_explicit_stop_v1':
+                key['measurement_policy_id'] = measurement_policy_id_for_frame_samples(LEGACY_FRAME_SAMPLES)
             identity = json.dumps(key, sort_keys=True)
             if identity in grouped:
                 raise ValueError('Multiple artifacts cannot be combined in a comparison side')
@@ -377,6 +410,12 @@ def main(argv=None):
     replay.add_argument('--repetitions', type=int, default=2)
     replay.add_argument('--timeout', type=float, default=300)
     replay.add_argument('--raw', action='store_true')
+    replay.add_argument(
+        '--frame-samples',
+        type=int,
+        default=DEFAULT_FRAME_SAMPLES,
+        help=f'Audio samples per WebSocket frame (default: {DEFAULT_FRAME_SAMPLES}; legacy 200 ms: {LEGACY_FRAME_SAMPLES})',
+    )
     replay.add_argument('--accuracy-output', default=None, help='Optional path for safe aggregate accuracy report')
     compare = sub.add_parser('compare')
     compare.add_argument('--before', required=True)
@@ -387,6 +426,7 @@ def main(argv=None):
         if args.command == 'replay':
             if not 1 <= args.repetitions <= 100 or not math.isfinite(args.timeout) or args.timeout <= 0:
                 raise ValueError('Invalid replay bounds')
+            validate_frame_samples(args.frame_samples)
             asyncio.run(run_replay(args))
         else:
             thresholds = json.loads(ensure_safe_external_path(Path(args.thresholds)).read_text(encoding='utf-8-sig'))
