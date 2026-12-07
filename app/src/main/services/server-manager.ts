@@ -1,11 +1,8 @@
 import { app, BrowserWindow } from 'electron';
-import { execFile, spawn, ChildProcess } from 'child_process';
-import { promisify } from 'util';
-import fs from 'fs';
+import { spawn, ChildProcess } from 'child_process';
 import path from 'path';
-import { GPU_FALLBACK_WARNING_PREFIX, IPC_CHANNELS } from '../../shared/constants.js';
+import { IPC_CHANNELS } from '../../shared/constants.js';
 import type {
-  DiagnosticWarning,
   ServerStatus,
   ServerPidFile,
   PasteReadiness,
@@ -16,82 +13,55 @@ import type {
   EngineStatus,
   ServerRuntimeFingerprint,
 } from '../../shared/types.js';
-import { createLogger } from '../lib/logger.js';
 import { diagnosticModelFailureCode } from './diagnostics-report.js';
 import {
-  isOwnedEveServerProcess,
-  parseServerPidFile,
-  parseHealthyResponse,
   matchesExpectedRuntime,
   type HealthState,
   type ExpectedRuntimeIdentity,
-  type ServerProcessSnapshot,
 } from './server-health.js';
 import {
-  CPU_FALLBACK_MODEL,
   GPU_STARTUP_TIMEOUT_MS,
   START_HEALTH_TIMEOUT_MS,
   START_PID_TIMEOUT_MS,
   waitForPidFile,
 } from './server-startup.js';
-import { buildChildEnvironment } from './server-environment.js';
-import { BoundedLogDeliveryQueue, ServerLogFramer } from './server-log-transport.js';
 import type { GpuPackManager, RuntimeLease, ValidatedGpuRuntime } from './gpu-pack-manager.js';
+import {
+  FORCE_KILL_GRACE_MS,
+  FORCE_STOP_TIMEOUT_MS,
+  HEALTH_POLL_INTERVAL_MS,
+  HEALTH_REQUEST_TIMEOUT_MS,
+  QUIT_SERVER_GRACE_MS,
+  STOP_TIMEOUT_MS,
+  serverManagerLog as log,
+  type GpuFallbackNotice,
+  type LifecycleRequestKind,
+  type ServerCommand,
+  type ServerManagerDeps,
+  type TerminationTarget,
+} from './server-manager-contracts.js';
+import {
+  defaultIsProcessAlive,
+  pollProcessExit,
+  queryOwnedServerProcess,
+  readServerPidFile,
+  removeStalePidFile,
+  terminateProcesses as terminateServerProcesses,
+} from './server-process-control.js';
+import {
+  buildServerLaunchEnvironment,
+  resolvePackagedServerCommand,
+} from './server-launch-environment.js';
+import {
+  classifyGpuModelError,
+  gpuStartupFinished,
+  gpuStartupTimeoutNotice,
+  withGpuFallbackDiagnostics,
+} from './server-gpu-fallback.js';
+import { fetchHealthState, waitForHealthy } from './server-health-probe.js';
+import { ServerLogCapture } from './server-log-capture.js';
 
-const log = createLogger('ServerManager');
-
-const MAX_LOG_ENTRIES = 500;
-const SERVER_LOG_DELIVERY_INTERVAL_MS = 50;
-const SERVER_LOG_DELIVERY_BATCH_SIZE = 50;
-const HEALTH_POLL_INTERVAL_MS = 3000;
-// Server-side GPU probes may consume their full two-second timeout. Keep
-// enough response overhead here while still finishing before the next poll.
-const HEALTH_REQUEST_TIMEOUT_MS = 2500;
-const STOP_TIMEOUT_MS = 10000;
-const QUIT_SERVER_GRACE_MS = 2000;
-const FORCE_KILL_GRACE_MS = 5000;
-const FORCE_STOP_TIMEOUT_MS = 2000;
-const execFileAsync = promisify(execFile);
-
-interface GpuFallbackNotice {
-  code: 'cuda_dll_missing' | 'cuda_unavailable' | 'cuda_load_timeout';
-  reason: string;
-  at: string;
-}
-
-type LifecycleRequestKind = 'start' | 'stop' | 'restart' | 'gpu-fallback' | 'cleanup';
-
-interface TerminationTarget {
-  pid?: number;
-  signal: (sig: 'SIGTERM' | 'SIGKILL') => void;
-  canSignal?: () => Promise<boolean>;
-}
-
-export interface ServerManagerDeps {
-  spawn?: typeof spawn;
-  isProcessAlive?: (pid: number) => boolean;
-  isOwnedServerProcess?: (pid: number, recordedStartedAt: number) => Promise<boolean>;
-  getHealthState?: (port: number, timeoutMs?: number) => Promise<HealthState>;
-  getServerCommand?: (gpuRuntime: ValidatedGpuRuntime | null) => {
-    command: string;
-    args: string[];
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-    directRuntimeProcess?: boolean;
-  } | null;
-  waitForPidFile?: (
-    readFn: () => ServerPidFile | null,
-    timeoutMs: number,
-    spawnStartedAt?: number,
-  ) => Promise<ServerPidFile | null>;
-  waitForHealth?: (port: number, timeoutMs: number) => Promise<HealthState | null>;
-  waitForProcessExit?: (pid: number, timeoutMs: number) => Promise<boolean>;
-  readPidFile?: (requireCurrentApp?: boolean) => ServerPidFile | null;
-  healthPollIntervalMs?: number;
-  monotonicNow?: () => number;
-  appVersion?: string;
-  isPackaged?: boolean;
-}
+export type { ServerManagerDeps };
 
 export class ServerManager {
   constructor(
@@ -113,9 +83,7 @@ export class ServerManager {
   private unidentifiedLegacyLaunches = 0;
   private childProcess: ChildProcess | null = null;
   private pidFile: ServerPidFile | null = null;
-  private logs: ServerLogEntry[] = [];
-  private readonly pendingLogDelivery = new BoundedLogDeliveryQueue<ServerLogEntry>(MAX_LOG_ENTRIES);
-  private logDeliveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly logCapture = new ServerLogCapture(() => this.mainWindow);
   private healthPollInterval: ReturnType<typeof setInterval> | null = null;
   private healthPollGeneration = 0;
   private mainWindow: BrowserWindow | null = null;
@@ -167,20 +135,7 @@ export class ServerManager {
    */
   private readPidFile(strict = true): ServerPidFile | null {
     if (this.deps?.readPidFile) return this.deps.readPidFile(strict);
-    const pidPath = this.getPidFilePath();
-    try {
-      const content = fs.readFileSync(pidPath, 'utf-8');
-      return parseServerPidFile(JSON.parse(content));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return null;
-      }
-      log.warn('Failed to read PID file', { error: error as Error });
-      if (strict) {
-        throw new Error('Server PID state is invalid or inaccessible');
-      }
-      return null;
-    }
+    return readServerPidFile(this.getPidFilePath(), strict);
   }
 
   /**
@@ -188,12 +143,7 @@ export class ServerManager {
    */
   private isProcessAlive(pid: number): boolean {
     if (this.deps?.isProcessAlive) return this.deps.isProcessAlive(pid);
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-    }
+    return defaultIsProcessAlive(pid);
   }
 
   private releaseRuntimeLease(lease: RuntimeLease): Promise<void> {
@@ -232,23 +182,7 @@ export class ServerManager {
     timeoutMs = HEALTH_REQUEST_TIMEOUT_MS,
   ): Promise<HealthState> {
     if (this.deps?.getHealthState) return this.deps.getHealthState(port, timeoutMs);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const response = await fetch(`http://localhost:${port}/health`, {
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        return { healthy: false };
-      }
-
-      return parseHealthyResponse(await response.json());
-    } catch {
-      return { healthy: false };
-    } finally {
-      clearTimeout(timeout);
-    }
+    return fetchHealthState(port, timeoutMs);
   }
 
   /**
@@ -307,12 +241,12 @@ export class ServerManager {
           || matchesExpectedRuntime(health.runtime, this.runningRuntimeIdentity);
         if (gpuDeadline !== undefined) {
           const verifiedHealth = health.healthy && runtimeMatches;
-          let fallback = verifiedHealth ? this.classifyGpuModelError(health) : null;
+          let fallback = verifiedHealth ? classifyGpuModelError(health) : null;
           const now = this.monotonicNow();
-          if (verifiedHealth && this.gpuStartupFinished(health)) {
+          if (verifiedHealth && gpuStartupFinished(health)) {
             gpuDeadline = undefined;
           } else if (now >= gpuDeadline) {
-            fallback = this.gpuStartupTimeoutNotice();
+            fallback = gpuStartupTimeoutNotice();
           } else if (verifiedHealth) {
             observeDownload(health.modelDownload, now);
           }
@@ -372,37 +306,6 @@ export class ServerManager {
     return this.deps?.monotonicNow?.() ?? performance.now();
   }
 
-  private gpuStartupFinished(health: HealthState): boolean {
-    return health.engineStatus?.status === 'ready' || health.engineStatus?.status === 'error'
-      || health.runtime?.effective_device === 'cpu';
-  }
-
-  private gpuStartupTimeoutNotice(): GpuFallbackNotice {
-    return {
-      code: 'cuda_load_timeout',
-      reason: 'CUDA model startup timed out.',
-      at: new Date().toISOString(),
-    };
-  }
-
-  private classifyGpuModelError({ engineStatus, runtime }: HealthState): GpuFallbackNotice | null {
-    if (runtime?.effective_device === 'cpu' || engineStatus?.status !== 'error' || engineStatus.info) return null;
-
-    const code = engineStatus.error_code;
-    if (code !== 'cuda_dll_missing' && code !== 'cuda_unavailable') return null;
-
-    const reason = engineStatus.message?.trim() || (
-      code === 'cuda_dll_missing'
-        ? 'CUDA runtime DLLs are missing.'
-        : 'The selected model could not initialize the CUDA runtime.'
-    );
-    return {
-      code,
-      reason,
-      at: new Date().toISOString(),
-    };
-  }
-
   private async restartWithoutGpu(notice: GpuFallbackNotice): Promise<void> {
     if (this.cleaningUp || this.gpuFallbackNotice) return;
 
@@ -414,42 +317,6 @@ export class ServerManager {
     if (!this.cleaningUp && this.status === 'stopped') {
       await this.startOnce();
     }
-  }
-
-  private effectiveDiagnostics(): ServerDiagnostics | null {
-    const notice = this.gpuFallbackNotice;
-    if (!notice || this.status !== 'running' || this.engineStatus?.status !== 'ready'
-      || this.runtime?.effective_device !== 'cpu') {
-      return this.diagnostics;
-    }
-    const warning: DiagnosticWarning = {
-      code: notice.code,
-      message: `${GPU_FALLBACK_WARNING_PREFIX} ${notice.reason}`,
-      action: 'Your saved model and device settings are unchanged. Restart Eve to retry GPU.',
-      severity: 'warning',
-    };
-    if (!this.diagnostics) {
-      return {
-        generated_at: notice.at,
-        cuda: { available: false, device: 'cpu', reason: notice.reason },
-        cuda_dlls: {
-          available: notice.code !== 'cuda_dll_missing',
-          detail: notice.code === 'cuda_dll_missing' ? notice.reason : null,
-        },
-        nvidia_driver: { available: false },
-        vc_redist: { required: false },
-        warnings: [warning],
-      };
-    }
-    const existing = this.diagnostics.warnings ?? [];
-    const filtered = existing.filter((item) => item.code !== warning.code);
-    return {
-      ...this.diagnostics,
-      cuda_dlls: notice.code === 'cuda_dll_missing'
-        ? { available: false, detail: notice.reason }
-        : this.diagnostics.cuda_dlls,
-      warnings: [warning, ...filtered],
-    };
   }
 
   private setDiagnostics(next?: ServerDiagnostics): boolean {
@@ -484,50 +351,7 @@ export class ServerManager {
   private async isOwnedServerProcess(pid: number, recordedStartedAt: number): Promise<boolean> {
     if (this.childProcess?.pid === pid) return true;
     if (this.deps?.isOwnedServerProcess) return this.deps.isOwnedServerProcess(pid, recordedStartedAt);
-    if (process.platform !== 'win32') return false;
-
-    try {
-      const { stdout } = await execFileAsync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($p) { [pscustomobject]@{ ProcessId = $p.ProcessId; CreationTimeMs = ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds(); ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine } | ConvertTo-Json -Compress }`,
-        ],
-        { encoding: 'utf8', timeout: 3000, windowsHide: true }
-      );
-      const snapshot = JSON.parse(stdout.trim()) as {
-        ProcessId?: unknown;
-        CreationTimeMs?: unknown;
-        ExecutablePath?: unknown;
-        CommandLine?: unknown;
-      };
-      if (
-        typeof snapshot.ProcessId !== 'number'
-        || typeof snapshot.CreationTimeMs !== 'number'
-        || typeof snapshot.ExecutablePath !== 'string'
-        || typeof snapshot.CommandLine !== 'string'
-      ) {
-        return false;
-      }
-      return isOwnedEveServerProcess(
-        {
-          processId: snapshot.ProcessId,
-          creationTimeMs: snapshot.CreationTimeMs,
-          executablePath: snapshot.ExecutablePath,
-          commandLine: snapshot.CommandLine,
-        } satisfies ServerProcessSnapshot,
-        pid,
-        recordedStartedAt
-      );
-    } catch (error) {
-      log.warn('Could not verify stale server process ownership', {
-        pid,
-        error: error as Error,
-      });
-      return false;
-    }
+    return queryOwnedServerProcess(pid, recordedStartedAt);
   }
 
   private setEngineStatus(next?: EngineStatus): boolean {
@@ -557,58 +381,6 @@ export class ServerManager {
   }
 
   /**
-   * Add a log entry and broadcast to renderer.
-   */
-  private addLog(level: 'stdout' | 'stderr', message: string): void {
-    const entry: ServerLogEntry = {
-      timestamp: Date.now(),
-      level,
-      message: message.trimEnd(),
-    };
-    this.logs.push(entry);
-    if (this.logs.length > MAX_LOG_ENTRIES) {
-      this.logs.shift();
-    }
-    this.broadcastLog(entry);
-  }
-
-  private clearPendingLogDelivery(): void {
-    if (this.logDeliveryTimer !== null) {
-      clearTimeout(this.logDeliveryTimer);
-      this.logDeliveryTimer = null;
-    }
-    this.pendingLogDelivery.clear();
-  }
-
-  private scheduleLogDelivery(): void {
-    if (this.logDeliveryTimer !== null) return;
-
-    this.logDeliveryTimer = setTimeout(() => {
-      this.logDeliveryTimer = null;
-      this.flushLogDelivery();
-    }, SERVER_LOG_DELIVERY_INTERVAL_MS);
-  }
-
-  private flushLogDelivery(): void {
-    if (!this.mainWindow || this.mainWindow.isDestroyed()) {
-      this.pendingLogDelivery.clear();
-      return;
-    }
-
-    for (const entry of this.pendingLogDelivery.drain(SERVER_LOG_DELIVERY_BATCH_SIZE)) {
-      if (!this.mainWindow || this.mainWindow.isDestroyed()) {
-        this.pendingLogDelivery.clear();
-        return;
-      }
-      this.mainWindow.webContents.send(IPC_CHANNELS.SERVER_LOG, entry);
-    }
-
-    if (this.pendingLogDelivery.size > 0) {
-      this.scheduleLogDelivery();
-    }
-  }
-
-  /**
    * Update status and broadcast to renderer.
    */
   private updateStatus(status: ServerStatus, error?: string): void {
@@ -625,15 +397,6 @@ export class ServerManager {
 
     const payload = this.getState(error);
     this.mainWindow.webContents.send(IPC_CHANNELS.SERVER_STATE_CHANGE, payload);
-  }
-
-  /**
-   * Broadcast a log entry to renderer.
-   */
-  private broadcastLog(entry: ServerLogEntry): void {
-    if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
-    this.pendingLogDelivery.enqueue(entry);
-    this.scheduleLogDelivery();
   }
 
   /**
@@ -657,7 +420,11 @@ export class ServerManager {
         : undefined,
       managed: this.managed,
       engineStatus: this.engineStatus ?? undefined,
-      diagnostics: this.effectiveDiagnostics() ?? undefined,
+      diagnostics: withGpuFallbackDiagnostics(this.diagnostics, this.gpuFallbackNotice, {
+        status: this.status,
+        engineStatus: this.engineStatus,
+        runtime: this.runtime,
+      }) ?? undefined,
       modelDownload: this.modelDownload ?? undefined,
       runtime: this.runtime ?? undefined,
       pasteReadiness: this.pasteReadiness,
@@ -668,7 +435,7 @@ export class ServerManager {
    * Get buffered logs.
    */
   getLogs(): ServerLogEntry[] {
-    return [...this.logs];
+    return this.logCapture.snapshot();
   }
 
   /**
@@ -693,7 +460,7 @@ export class ServerManager {
     // Check if process is alive
     if (!this.isProcessAlive(pidData.pid)) {
       log.info('PID file exists but process is dead, cleaning up');
-      this.cleanupStalePidFile();
+      removeStalePidFile(this.getPidFilePath());
       this.serverVersion = null;
       this.setDiagnostics(undefined);
       this.setModelDownload(undefined);
@@ -787,95 +554,12 @@ export class ServerManager {
   }
 
   /**
-   * Clean up a stale PID file.
-   */
-  private cleanupStalePidFile(): void {
-    const pidPath = this.getPidFilePath();
-    try {
-      if (fs.existsSync(pidPath)) {
-        fs.unlinkSync(pidPath);
-        log.info('Removed stale PID file');
-      }
-    } catch (error) {
-      log.warn('Failed to remove stale PID file', { error: error as Error });
-    }
-  }
-
-  /**
    * Get the command and arguments to spawn the server.
    * Returns null if server path cannot be determined.
    */
-  private getServerCommand(gpuRuntime: ValidatedGpuRuntime | null): {
-    command: string;
-    args: string[];
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-    directRuntimeProcess?: boolean;
-  } | null {
+  private getServerCommand(gpuRuntime: ValidatedGpuRuntime | null): ServerCommand | null {
     if (this.deps?.getServerCommand) return this.deps.getServerCommand(gpuRuntime);
-    // In production, the server is bundled with the app
-    // The exact path depends on how the app is packaged
-
-    // For now, assume the server is in resources/server relative to app path
-    const isPackaged = app.isPackaged;
-
-    if (isPackaged) {
-      // Production: server is in resources
-      const resourcesPath = process.resourcesPath;
-      const serverDir = path.join(resourcesPath, 'server');
-      const runtimePython = path.join(serverDir, '.runtime', 'python.exe');
-      const legacyPython = path.join(serverDir, '.venv', 'Scripts', 'python.exe');
-      const sitePackages = path.join(serverDir, '.venv', 'Lib', 'site-packages');
-      const mainPy = path.join(serverDir, 'src', 'main.py');
-
-      let pythonExe = runtimePython;
-      if (!fs.existsSync(runtimePython)) {
-        if (!fs.existsSync(legacyPython)) {
-          log.error('Server Python runtime not found', {
-            runtimePath: runtimePython,
-            legacyPath: legacyPython,
-          });
-          return null;
-        }
-        pythonExe = legacyPython;
-        log.warn('Using legacy virtual-environment Python; packaged builds should include .runtime', {
-          path: legacyPython,
-        });
-      } else if (!fs.existsSync(sitePackages)) {
-        log.error('Bundled server site-packages not found', { path: sitePackages });
-        return null;
-      }
-
-      const systemPath = Object.entries(process.env).find(
-        ([key]) => key.toLowerCase() === 'path',
-      )?.[1];
-      const bundledRuntimePath = gpuRuntime
-        ? [gpuRuntime.directory, systemPath].filter(Boolean).join(path.delimiter)
-        : systemPath;
-
-      return {
-        command: pythonExe,
-        directRuntimeProcess: pythonExe === runtimePython,
-        args: [mainPy],
-        cwd: serverDir,
-        env: {
-          PYTHONNOUSERSITE: '1',
-          PYTHONUTF8: '1',
-          PYTHONPATH: fs.existsSync(sitePackages)
-            ? [sitePackages, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter)
-            : process.env.PYTHONPATH,
-          PATH: bundledRuntimePath,
-          MURMUR_APP_BUILD_ID: app.getVersion(),
-          MURMUR_GPU_RUNTIME_DIR: gpuRuntime?.directory,
-          MURMUR_GPU_PACK_ID: gpuRuntime?.packId,
-        },
-      };
-    } else {
-      // Development mode - this shouldn't be called, but provide fallback
-      // In dev, run Python manually with the matching MURMUR_PID_FILE override.
-      log.warn('getServerCommand called in development mode');
-      return null;
-    }
+    return resolvePackagedServerCommand(gpuRuntime);
   }
 
   /**
@@ -1012,9 +696,9 @@ export class ServerManager {
           if (this.activeRuntimeLease === adoptedLease) this.activeRuntimeLease = null;
         }
       }
-      this.cleanupStalePidFile();
+      removeStalePidFile(this.getPidFilePath());
     } else if (existingPid) {
-      this.cleanupStalePidFile();
+      removeStalePidFile(this.getPidFilePath());
     }
 
     // Cleanup can begin while runtime validation or an existing-server probe awaits.
@@ -1066,8 +750,7 @@ export class ServerManager {
     this.setModelDownload(undefined);
     this.setEngineStatus(undefined);
     this.setRuntime(undefined);
-    this.clearPendingLogDelivery();
-    this.logs = []; // Clear logs for new session
+    this.logCapture.reset();
     await this.replaceRuntimeLease(processLease, [], false);
     if (this.cleaningUp) {
       if (processLease) await this.releaseRuntimeLease(processLease);
@@ -1086,29 +769,13 @@ export class ServerManager {
     const processGeneration = ++this.processGeneration;
     try {
       const spawnStartedAt = Date.now();
-      const sessionOverrides: NodeJS.ProcessEnv = {
-        MURMUR_PID_FILE: this.getPidFilePath(),
-        MURMUR_SETTINGS_FILE: path.join(app.getPath('userData'), 'server-settings.json'),
-        MURMUR_HOST: '127.0.0.1',
-        MURMUR_PORT: '0',
-      };
-      if (this.gpuFallbackNotice) {
-        sessionOverrides.MURMUR_WHISPER_DEVICE = 'cpu';
-        sessionOverrides.MURMUR_WHISPER_MODEL = CPU_FALLBACK_MODEL;
-      }
-      const childEnv = buildChildEnvironment(process.env, serverCmd.env, sessionOverrides);
-      if (!effectiveGpuRuntime) {
-        // Never inherit a user-supplied DLL path or pack ID into the CPU server.
-        for (const key of Object.keys(childEnv)) {
-          const upper = key.toUpperCase();
-          if (upper === 'MURMUR_GPU_RUNTIME_DIR' || upper === 'MURMUR_GPU_PACK_ID') {
-            delete childEnv[key];
-          }
-        }
-      }
-      // Transformers v5 removes this deprecated variable. HF_HOME and the
-      // standard Hugging Face cache discovery continue to work normally.
-      delete childEnv.TRANSFORMERS_CACHE;
+      const childEnv = buildServerLaunchEnvironment({
+        cmdEnv: serverCmd.env,
+        pidFilePath: this.getPidFilePath(),
+        settingsFilePath: path.join(app.getPath('userData'), 'server-settings.json'),
+        cpuFallback: Boolean(this.gpuFallbackNotice),
+        gpuRuntime: effectiveGpuRuntime,
+      });
 
       const spawnFn = this.deps?.spawn ?? spawn;
       const gpuDeadline = isPackaged && effectiveGpuRuntime
@@ -1123,34 +790,7 @@ export class ServerManager {
         env: childEnv,
       });
 
-      const stdoutFramer = new ServerLogFramer();
-      const stderrFramer = new ServerLogFramer();
-      const emitFramedLogs = (framer: ServerLogFramer, level: 'stdout' | 'stderr') => {
-        for (const line of framer.flush()) {
-          this.addLog(level, line);
-        }
-      };
-
-      // Capture stdout
-      this.childProcess.stdout?.on('data', (data: Buffer) => {
-        for (const line of stdoutFramer.push(data)) {
-          this.addLog('stdout', line);
-        }
-      });
-      this.childProcess.stdout?.once('end', () => emitFramedLogs(stdoutFramer, 'stdout'));
-
-      // Capture stderr
-      this.childProcess.stderr?.on('data', (data: Buffer) => {
-        for (const line of stderrFramer.push(data)) {
-          this.addLog('stderr', line);
-        }
-      });
-      this.childProcess.stderr?.once('end', () => emitFramedLogs(stderrFramer, 'stderr'));
-
-      this.childProcess.once('close', () => {
-        emitFramedLogs(stdoutFramer, 'stdout');
-        emitFramedLogs(stderrFramer, 'stderr');
-      });
+      this.logCapture.attach(this.childProcess);
 
       const child = this.childProcess;
       childPid = child.pid;
@@ -1311,7 +951,7 @@ export class ServerManager {
       );
       if (!pidData) {
         if (gpuDeadline !== undefined && directRuntimeProcess && childPid && this.isProcessAlive(childPid)) {
-          return this.restartWithoutGpu(this.gpuStartupTimeoutNotice());
+          return this.restartWithoutGpu(gpuStartupTimeoutNotice());
         }
         throw new Error('Server did not write PID file within timeout');
       }
@@ -1343,7 +983,7 @@ export class ServerManager {
       const health = await this.waitForHealth(pidData.port, startupWait(START_HEALTH_TIMEOUT_MS), gpuDeadline !== undefined);
       if (!health) {
         if (gpuDeadline !== undefined && this.isProcessAlive(pidData.pid)) {
-          return this.restartWithoutGpu(this.gpuStartupTimeoutNotice());
+          return this.restartWithoutGpu(gpuStartupTimeoutNotice());
         }
         throw new Error('Server health check did not pass within timeout');
       }
@@ -1357,7 +997,7 @@ export class ServerManager {
       }
 
       if (effectiveGpuRuntime) {
-        immediateGpuFallback = this.classifyGpuModelError(health);
+        immediateGpuFallback = classifyGpuModelError(health);
       }
 
       if (!immediateGpuFallback) {
@@ -1370,7 +1010,7 @@ export class ServerManager {
         this.setRuntime(health.runtime);
         this.runningRuntimeIdentity = effectiveExpectedIdentity;
         this.updateStatus('running');
-        this.startHealthPolling(pidData.port, this.gpuStartupFinished(health) ? undefined : gpuDeadline,
+        this.startHealthPolling(pidData.port, gpuStartupFinished(health) ? undefined : gpuDeadline,
           health.modelDownload);
 
         log.info('Server started successfully', { pid: pidData.pid, port: pidData.port });
@@ -1421,33 +1061,12 @@ export class ServerManager {
    */
   private async waitForHealth(port: number, timeoutMs: number, fullProbeWindow = false): Promise<HealthState | null> {
     if (this.deps?.waitForHealth) return this.deps.waitForHealth(port, timeoutMs);
-    const deadline = performance.now() + timeoutMs;
-    do {
-      const remainingMs = deadline - performance.now();
-      if (!fullProbeWindow && remainingMs <= 0) return null;
-      // CUDA startup gets a complete probe before declaring a timeout.
-      const probeTimeoutMs = fullProbeWindow ? HEALTH_REQUEST_TIMEOUT_MS : Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingMs);
-      let probeTimer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const health = await Promise.race([
-          this.getHealthState(port, probeTimeoutMs),
-          new Promise<null>((resolve) => {
-            probeTimer = setTimeout(() => resolve(null), probeTimeoutMs);
-          }),
-        ]);
-        if (health?.healthy) return health;
-      } finally {
-        if (probeTimer !== undefined) clearTimeout(probeTimer);
-      }
-
-      const remainingAfterCheckMs = deadline - performance.now();
-      if (remainingAfterCheckMs <= 0) return null;
-
-      await new Promise((resolve) => {
-        setTimeout(resolve, Math.min(500, remainingAfterCheckMs));
-      });
-    } while (performance.now() < deadline);
-    return null;
+    return waitForHealthy(
+      (targetPort, probeTimeoutMs) => this.getHealthState(targetPort, probeTimeoutMs),
+      port,
+      timeoutMs,
+      fullProbeWindow,
+    );
   }
 
   /**
@@ -1455,14 +1074,7 @@ export class ServerManager {
    */
   private async waitForProcessExit(pid: number, timeoutMs: number): Promise<boolean> {
     if (this.deps?.waitForProcessExit) return this.deps.waitForProcessExit(pid, timeoutMs);
-    const startTime = Date.now();
-    while (Date.now() - startTime < timeoutMs) {
-      if (!this.isProcessAlive(pid)) {
-        return true;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    return false;
+    return pollProcessExit({ isProcessAlive: (targetPid) => this.isProcessAlive(targetPid) }, pid, timeoutMs);
   }
 
   /**
@@ -1473,34 +1085,18 @@ export class ServerManager {
     graceMs = FORCE_KILL_GRACE_MS,
     options?: { abortIfCleaningUp?: boolean },
   ): Promise<{ exited: boolean; remainingPids: number[]; aborted?: boolean }> {
-    for (const target of targets) {
-      if (target.canSignal && !(await target.canSignal())) continue;
-      try { target.signal('SIGTERM'); } catch {}
-    }
-
-    const tracked = targets.filter((target): target is TerminationTarget & { pid: number } => target.pid !== undefined);
-    const waitRemaining = async (candidates: Array<TerminationTarget & { pid: number }>, timeoutMs: number) => {
-      if (candidates.length === 0) return [];
-      const exited = await Promise.all(candidates.map((target) => this.waitForProcessExit(target.pid, timeoutMs)));
-      return candidates.filter((_, index) => !exited[index]);
-    };
-
-    let remaining = await waitRemaining(tracked, graceMs);
-    if (options?.abortIfCleaningUp && this.cleaningUp) {
-      return { exited: remaining.length === 0, remainingPids: remaining.map((t) => t.pid), aborted: true };
-    }
-    if (remaining.length === 0) {
-      return { exited: true, remainingPids: [] };
-    }
-
-    for (const target of remaining) {
-      if (!this.isProcessAlive(target.pid)) continue;
-      if (target.canSignal && !(await target.canSignal())) continue;
-      try { target.signal('SIGKILL'); } catch {}
-    }
-
-    remaining = await waitRemaining(remaining, FORCE_STOP_TIMEOUT_MS);
-    return { exited: remaining.length === 0, remainingPids: remaining.map((t) => t.pid) };
+    return terminateServerProcesses(
+      targets,
+      graceMs,
+      {
+        isProcessAlive: (pid) => this.isProcessAlive(pid),
+        waitForProcessExit: (pid, timeoutMs) => this.waitForProcessExit(pid, timeoutMs),
+      },
+      {
+        abortIfCleaningUp: options?.abortIfCleaningUp,
+        shouldAbort: () => this.cleaningUp,
+      },
+    );
   }
 
   /**
@@ -1653,7 +1249,7 @@ export class ServerManager {
       await this.enqueueLifecycle('cleanup', () => this.stopOnce(QUIT_SERVER_GRACE_MS, { allowAdopted }));
     }
 
-    this.clearPendingLogDelivery();
+    this.logCapture.clearPendingDelivery();
     const stopped = !this.childProcess && !(this.managed && this.pidFile) &&
       !this.activeRuntimeLease && this.retainedRuntimeLeases.size === 0;
     if (!stopped || !forDataReset) return stopped;
