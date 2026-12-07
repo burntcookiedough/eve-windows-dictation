@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
+import { settingsMarkup } from './support/settings-surface';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_SETTINGS } from '../src/shared/types.js';
 
@@ -128,7 +129,7 @@ function withoutDisclosures(markup: string): string {
 }
 
 describe('Settings layout', () => {
-  const view = readFileSync(join(appRoot, 'src/renderer/app/views/SettingsView.svelte'), 'utf8');
+  const view = settingsMarkup();
   const page = view.slice(view.indexOf('<PrimaryPage'), view.indexOf('</PrimaryPage>'));
 
   const primary = withoutDisclosures(page);

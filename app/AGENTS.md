@@ -1,6 +1,6 @@
 # App guide
 
-[Root guidance](../AGENTS.md) applies here. `src/main/` owns lifecycle, IPC, and native integration. `src/renderer/` holds the Svelte app and overlay, `src/shared/` holds their contracts, and `tests/` holds Bun and hosted desktop fixtures.
+[Root guidance](../AGENTS.md) applies here. `src/main/` owns lifecycle, IPC, and native integration. `src/renderer/` holds the Svelte app and overlay, `src/shared/` holds their contracts, and `tests/` holds Bun and hosted desktop fixtures. Settings is a shell, `views/SettingsView.svelte`, over section components and `.svelte.ts` state in `views/settings/`; mount sheets from the shell, outside the scrolling page.
 
 ## Invariants
 
