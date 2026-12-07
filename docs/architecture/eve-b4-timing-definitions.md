@@ -30,7 +30,7 @@ subtracting a sum of internal spans. Missing observations are null, not zero.
 | Receipt / display | Main final receipt; separately overlay final receipt through Svelte DOM commit after tick. DOM commit does not establish paint. |
 | History | Final receipt through save completion within main, plus save call duration separately. History is saved before clipboard and paste delivery. |
 | Clipboard | Native write start through return, plus final receipt through `clipboardCompletedAt` within main where observed. |
-| Paste dispatch | `pasteSettleCompletedAt` follows the focus delay. `pasteOwnershipCheckedAt` records the clipboard signature check. The helper span goes from `pasteHelperRequestSentAt` (prepare or one-shot launch) to `pasteHelperResponseAt` (terminal reply or callback). If Eve launches a one-shot fallback, its launch and callback replace the persistent attempt's markers. The final span measures the one-shot attempt. |
+| Paste dispatch | `pasteSettleCompletedAt` follows the focus delay. `pasteOwnershipCheckedAt` records the pre-dispatch sequence check. The clipboard write's own helper request sets no markers. The helper span goes from `pasteHelperRequestSentAt` (prepare or one-shot launch) to `pasteHelperResponseAt` (terminal reply or callback). If Eve launches a one-shot fallback, its launch and callback replace the persistent attempt's markers. The final span measures the one-shot attempt. |
 | Actual insertion | Verified insertion into the explicitly isolated editor after a trusted input event and value change. Beforeinput, delete, unchanged value, key request, or paste promise are insufficient. Editor timestamps cannot be subtracted from main stop. |
 
 The wired runtime is covered by default-wire, correlated-session, lock/executor,

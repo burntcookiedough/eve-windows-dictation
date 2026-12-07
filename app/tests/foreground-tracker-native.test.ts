@@ -222,11 +222,14 @@ public static class OrderingProbe {
 `;
 
 function compileOrderingProbeExe(runnerBody: string): string {
-  const source = readFileSync(PASTE_HELPER_SOURCE, 'utf8')
+  // The clipboard owner has a message loop too, so patch only the tracker's.
+  const [before, tracker] = readFileSync(PASTE_HELPER_SOURCE, 'utf8')
     .replace(/\r\n/g, '\n')
-    .replace('    while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) {', `
+    .split('public static class ForegroundTracker {');
+  const probedTracker = tracker!.replace('    while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) {', `
     while (OrderingProbe.BeforeGetMessage() && GetMessage(out message, IntPtr.Zero, 0, 0) > 0) {
-      if (OrderingProbe.PauseBetweenReads(message.hwnd, message.message)) continue;`)
+      if (OrderingProbe.PauseBetweenReads(message.hwnd, message.message)) continue;`);
+  const source = `${before}public static class ForegroundTracker {${probedTracker}`
     .replace('    ulong installed;', '    OrderingProbe.MarkerQueued();\n    ulong installed;')
     .replace('public static class PasteHelperProgram {', `${ORDERING_PROBE}\n\npublic static class PasteHelperProgram {`);
   expect(source).toContain('OrderingProbe.BeforeGetMessage()');

@@ -35,9 +35,7 @@ const foregroundSnapshotFailures = [
 export type ForegroundSnapshotFailure = typeof foregroundSnapshotFailures[number];
 const pastePreDispatchReasons = [
   ...foregroundSnapshotFailures, 'no_target', 'superseded', 'clipboard_baseline_read_failed',
-  'clipboard_write_failed', 'clipboard_written_read_failed', 'clipboard_written_text_changed',
-  'clipboard_ownership_read_failed', 'clipboard_ownership_changed', 'clipboard_sequence_unavailable',
-  'clipboard_authorization_read_failed', 'clipboard_authorization_changed', 'paste_expired',
+  'clipboard_write_failed', 'clipboard_ownership_changed', 'clipboard_sequence_unavailable', 'paste_expired',
   'native_clipboard_changed', 'native_foreground_changed', 'native_target_elevated', 'native_input_blocked', 'native_target_unverified',
   'paste_helper_not_ready', 'paste_prepare_failed', 'paste_not_authorized',
   'clipboard_finalization_timeout', 'clipboard_delivery_failed',

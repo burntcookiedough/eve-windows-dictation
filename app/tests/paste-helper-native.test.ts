@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, onTestFinished, test } from 'bun:test';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -30,7 +30,22 @@ const NATIVE_STATE = `
   public static bool TargetReadable = true;
   public static bool OwnReadable = true;
   public static int TargetIntegrity = 0x2000;
-  public static int OwnIntegrity = 0x2000;`;
+  public static int OwnIntegrity = 0x2000;
+  // The simulated clipboard. EVE_STUB_* variables script what other apps do.
+  public static IntPtr ClipboardOwnerWindow = IntPtr.Zero;
+  public static string ClipboardText = null;
+  public static List<uint> Formats = new List<uint>();
+  public static int Opens = 0;
+  public static int Closes = 0;
+  public static int Delivered = 0;
+  public static readonly System.Collections.Concurrent.BlockingCollection<uint> Messages = new System.Collections.Concurrent.BlockingCollection<uint>();
+  public static int Knob(string name) {
+    string value = Environment.GetEnvironmentVariable("EVE_STUB_" + name);
+    return value == null ? 0 : int.Parse(value);
+  }
+  public static void Call(string name) {
+    if (Knob("TRACE") != 0) Console.Error.WriteLine("CALL " + name);
+  }`;
 
 // Win32 imports replaced by the state above. GetTokenInformation writes a
 // TOKEN_MANDATORY_LABEL whose SID (S-1-16-RID) follows it in the same buffer.
@@ -48,7 +63,7 @@ const NATIVE_API: Record<string, string> = {
   ShowWindow: 'Restores++; if (ForegroundAfterRestore != 0) Foreground = new IntPtr(ForegroundAfterRestore); return true;',
   GetForegroundWindow: 'return Foreground;',
   IsIconic: 'return Iconic;',
-  GetClipboardSequenceNumber: 'return SequenceNow;',
+  GetClipboardSequenceNumber: 'Call("Seq"); return SequenceNow;',
   CountClipboardFormats: 'return FormatCount;',
   SetLastError: '',
   GetWindowThreadProcessId: 'processId = TargetProcess; return 1;',
@@ -62,6 +77,35 @@ const NATIVE_API: Record<string, string> = {
     Marshal.WriteInt32(info, 24, token.ToInt64() == TargetProcess ? TargetIntegrity : OwnIntegrity);
     return true;`,
   CloseHandle: 'return true;',
+  CreateWindowEx: 'Call("Window"); return Knob("NoWindow") != 0 ? IntPtr.Zero : new IntPtr(555);',
+  PostMessage: 'Messages.Add(message); return true;',
+  GetMessage: `message = new MSG(); message.message = Messages.Take();
+    if (++Delivered == 1 && Knob("OwnerDelayMs") > 0) Thread.Sleep(Knob("OwnerDelayMs"));
+    return 1;`,
+  PeekMessage: 'message = new MSG(); Call("Peek"); return false;',
+  DispatchMessage: 'return IntPtr.Zero;',
+  OpenClipboard: `if (++Opens <= Knob("BusyOpens") || (Knob("BusyAfterClose") != 0 && Closes > 0)) { Call("OpenBusy"); return false; }
+    if (Knob("OpenDelayMs") > 0) Thread.Sleep(Knob("OpenDelayMs"));
+    if (Knob("CopyOnOpen") != 0) SequenceNow++;
+    Call("Open"); return true;`,
+  CloseClipboard: `Call("Close"); Closes++;
+    if (Closes == Knob("ForeignOwnerAtClose")) ClipboardOwnerWindow = new IntPtr(999);
+    if (Closes == Knob("ExtraFormatAtClose")) { Formats.Add(49500); FormatCount++; }
+    if (Closes == Knob("NewTextAtClose")) ClipboardText = "Another app's text";
+    return true;`,
+  EmptyClipboard: `Call("Empty"); if (Knob("EmptyFails") != 0) return false;
+    Formats.Clear(); FormatCount = 0; ClipboardText = null; ClipboardOwnerWindow = new IntPtr(555); SequenceNow++; return true;`,
+  SetClipboardData: `Call("Set"); if (Knob("SetFails") != 0) return IntPtr.Zero;
+    ClipboardText = Marshal.PtrToStringUni(memory); Formats.Add(format); FormatCount = Formats.Count; SequenceNow++; return memory;`,
+  GetClipboardData: 'Call("GetData"); return Marshal.StringToHGlobalUni(ClipboardText);',
+  GetClipboardOwner: 'Call("Owner"); return ClipboardOwnerWindow;',
+  EnumClipboardFormats: `if (format == 0) Call("Enum");
+    int next = format == 0 ? 0 : Formats.IndexOf(format) + 1;
+    return next < Formats.Count ? Formats[next] : 0u;`,
+  GlobalAlloc: 'Call("Alloc:" + bytes.ToUInt64()); return Marshal.AllocHGlobal((int)bytes.ToUInt64());',
+  GlobalLock: 'return Knob("LockFails") != 0 ? IntPtr.Zero : memory;',
+  GlobalUnlock: 'return true;',
+  GlobalFree: 'Call("Free"); return IntPtr.Zero;',
 };
 
 const TEST_RUNNER_CS = `
@@ -216,6 +260,8 @@ test.skipIf(process.platform !== 'win32')('shipped paste-helper.exe answers read
   const result = Bun.spawnSync([shippedExe, 'paste'], {
     stdin: Buffer.from('{"id":1,"type":"ready"}\n{"id":2,"type":"sequence"}\n{"id":3,"type":"formats"}\n'),
     windowsHide: true,
+    // The clipboard owner thread must not keep the helper alive once input ends.
+    timeout: 20_000,
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   const replies = result.stdout.toString().trim().split(/\r?\n/).map(line => JSON.parse(line));
@@ -607,3 +653,266 @@ test.skipIf(process.platform !== 'win32')('the persistent helper reports a faile
     { id: 2, type: 'formats', formats: -1 },
   ]);
 });
+
+let writeStubExe = '';
+
+// Drives the compiled paste loop over stdin against the simulated clipboard.
+// Deadlines are set after Ready, so a slow helper start cannot expire them.
+async function startWriteHelper(knobs: Record<string, number> = {}) {
+  writeStubExe ||= compileStubExe();
+  const child = Bun.spawn([writeStubExe, 'paste'], {
+    stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true,
+    env: {
+      ...process.env,
+      ...Object.fromEntries(Object.entries({ TRACE: 1, ...knobs }).map(([name, value]) => [`EVE_STUB_${name}`, String(value)])),
+    },
+  });
+  // A failed assertion must not leave the helper waiting for input.
+  onTestFinished(async () => {
+    child.kill();
+    await child.exited;
+  });
+  const stderr = new Response(child.stderr).text();
+  const reader = child.stdout.getReader();
+  const decoder = new TextDecoder();
+  let output = '';
+  const nextReply = async (): Promise<Record<string, unknown> | null> => {
+    while (!output.includes('\n')) {
+      const { value, done } = await reader.read();
+      if (done) return null;
+      output += decoder.decode(value, { stream: true });
+    }
+    const line = output.slice(0, output.indexOf('\n'));
+    output = output.slice(line.length + 1);
+    return JSON.parse(line);
+  };
+  const send = async (request: object) => {
+    child.stdin.write(JSON.stringify(request) + '\n');
+    await child.stdin.flush();
+    return nextReply();
+  };
+  const finish = async () => {
+    child.stdin.end();
+    const exitCode = await child.exited;
+    const log = await stderr;
+    const calls = log.split(/\r?\n/).filter(line => line.startsWith('CALL ')).map(line => line.slice(5));
+    // Only what the owner thread did for requests, not the startup calls.
+    return { exitCode, log, calls: calls.slice(calls.indexOf('Window') + 1) };
+  };
+  return { send, finish };
+}
+
+const TEXT = 'Synthetic dictation';
+const writeRequest = (fields: Record<string, unknown> = {}) => ({
+  id: 2, type: 'write', text: TEXT, condition: 'sequence', expectedSequence: 77,
+  deadlineUnixMs: Date.now() + 60_000, ...fields,
+});
+const unconditional = { condition: 'none', expectedSequence: undefined };
+const owned = { condition: 'owned', expectedSequence: undefined };
+
+async function nativeWrite(knobs: Record<string, number> = {}, fields: Record<string, unknown> = {}) {
+  const helper = await startWriteHelper(knobs);
+  await helper.send({ id: 1, type: 'ready' });
+  const reply = await helper.send(writeRequest(fields));
+  return { reply, ...await helper.finish() };
+}
+
+const count = (calls: string[], name: string) => calls.filter(call => call === name).length;
+
+test.skipIf(process.platform !== 'win32')('a matching write compares and replaces under one lock, then proves it owns the result', async () => {
+  const { reply, calls, exitCode } = await nativeWrite();
+  expect(reply).toEqual({ id: 2, type: 'written', sequence: 79 });
+  expect(calls).toEqual(['Alloc:40', 'Open', 'Seq', 'Empty', 'Set', 'Close', 'Open', 'Owner', 'Enum', 'GetData', 'Seq', 'Close']);
+  expect(exitCode).toBe(0);
+});
+
+test.skipIf(process.platform !== 'win32')('a copy that lands before Eve opens the clipboard is never replaced', async () => {
+  const { reply, calls } = await nativeWrite({ CopyOnOpen: 1 });
+  expect(reply).toEqual({ id: 2, type: 'changed', sequence: 78 });
+  expect([count(calls, 'Empty'), count(calls, 'Set'), count(calls, 'Close'), count(calls, 'Free')]).toEqual([0, 0, 1, 1]);
+});
+
+test.skipIf(process.platform !== 'win32')('a clipboard held past the deadline is reported busy and left alone', async () => {
+  const { reply, calls } = await nativeWrite({ BusyOpens: 1_000_000 }, { deadlineUnixMs: Date.now() + 1500 });
+  expect(reply).toEqual({ id: 2, type: 'busy' });
+  expect([count(calls, 'Empty'), count(calls, 'Close'), count(calls, 'Free')]).toEqual([0, 0, 1]);
+});
+
+test.skipIf(process.platform !== 'win32')('a busy clipboard is retried while the owner thread keeps answering messages', async () => {
+  const { reply, calls } = await nativeWrite({ BusyOpens: 3 });
+  expect(reply).toMatchObject({ type: 'written', sequence: 79 });
+  expect(calls.slice(1, 8)).toEqual(['OpenBusy', 'Peek', 'OpenBusy', 'Peek', 'OpenBusy', 'Peek', 'Open']);
+});
+
+test.skipIf(process.platform !== 'win32')('a failed set is reported with the emptied clipboard Eve owns and never echoes the text', async () => {
+  const { reply, calls, log } = await nativeWrite({ SetFails: 1 });
+  expect(reply).toEqual({ id: 2, type: 'failed', sequence: 78, emptied: true, error: 'set_failed' });
+  expect([count(calls, 'Free'), count(calls, 'Close')]).toEqual([1, 2]);
+  expect(JSON.stringify(reply) + log).not.toContain(TEXT);
+});
+
+test.skipIf(process.platform !== 'win32').each([
+  ['another app owns the clipboard', { ForeignOwnerAtClose: 1 }],
+  ['another format was added without taking ownership', { ExtraFormatAtClose: 1 }],
+  ['the text was replaced without taking ownership', { NewTextAtClose: 1 }],
+] as const)('a write is left unproven when %s', async (_case, knobs) => {
+  const { reply } = await nativeWrite(knobs);
+  expect(reply).toEqual({ id: 2, type: 'written', sequence: null });
+});
+
+test.skipIf(process.platform !== 'win32')('a lock obtained after the deadline writes nothing', async () => {
+  const helper = await startWriteHelper({ OpenDelayMs: 1500 });
+  await helper.send({ id: 1, type: 'ready' });
+  expect(await helper.send(writeRequest({ deadlineUnixMs: Date.now() + 1000 }))).toEqual({ id: 2, type: 'busy' });
+  const { calls } = await helper.finish();
+  expect([count(calls, 'Open'), count(calls, 'Empty'), count(calls, 'Close'), count(calls, 'Free')]).toEqual([1, 0, 1, 1]);
+});
+
+test.skipIf(process.platform !== 'win32')('a null text empties the clipboard and proves it holds no format', async () => {
+  const cleared = await nativeWrite({}, { text: null, ...unconditional });
+  expect(cleared.reply).toEqual({ id: 2, type: 'written', sequence: 78 });
+  expect([count(cleared.calls, 'Empty'), count(cleared.calls, 'Set'), count(cleared.calls, 'GetData')]).toEqual([1, 0, 0]);
+  const refilled = await nativeWrite({ ExtraFormatAtClose: 1 }, { text: null, ...unconditional });
+  expect(refilled.reply).toEqual({ id: 2, type: 'written', sequence: null });
+});
+
+test.skipIf(process.platform !== 'win32')('an empty text is set as a lone terminator, not as a clear', async () => {
+  const { reply, calls } = await nativeWrite({}, { text: '' });
+  expect(reply).toEqual({ id: 2, type: 'written', sequence: 79 });
+  expect([calls[0], count(calls, 'Set')]).toEqual(['Alloc:2', 1]);
+});
+
+test.skipIf(process.platform !== 'win32')('a 2.5 million character write is answered without echoing it', async () => {
+  const helper = await startWriteHelper();
+  await helper.send({ id: 1, type: 'ready' });
+  const reply = await helper.send(writeRequest({ text: 'x'.repeat(2_500_000) }));
+  expect(reply).toEqual({ id: 2, type: 'written', sequence: 79 });
+  expect(await helper.send({ id: 3, type: 'ready' })).toEqual({ id: 3, type: 'ready' });
+  expect((await helper.finish()).exitCode).toBe(0);
+});
+
+test.skipIf(process.platform !== 'win32')('a helper without a clipboard owner window never reports ready', async () => {
+  const helper = await startWriteHelper({ NoWindow: 1 });
+  expect(await helper.send({ id: 1, type: 'ready' })).toBeNull();
+  const { exitCode, log } = await helper.finish();
+  expect(exitCode).toBe(1);
+  expect(log.split(/\r?\n/)).toContain('EVE_HELPER_CLIPBOARD_OWNER_START_FAILED');
+});
+
+test.skipIf(process.platform !== 'win32')('a refused empty never sets data and leaves the clipboard alone', async () => {
+  const { reply, calls } = await nativeWrite({ EmptyFails: 1 });
+  expect(reply).toEqual({ id: 2, type: 'failed', sequence: null, emptied: false, error: 'empty_failed' });
+  expect([count(calls, 'Set'), count(calls, 'Free'), count(calls, 'Close')]).toEqual([0, 1, 1]);
+});
+
+test.skipIf(process.platform !== 'win32')('an unavailable proof lock leaves the write unproven within its own budget', async () => {
+  const startedAt = performance.now();
+  const { reply } = await nativeWrite({ BusyAfterClose: 1 });
+  expect(reply).toEqual({ id: 2, type: 'written', sequence: null });
+  expect(performance.now() - startedAt).toBeLessThan(4000);
+});
+
+test.skipIf(process.platform !== 'win32')('a failed memory lock fails before the clipboard is opened', async () => {
+  const { reply, calls } = await nativeWrite({ LockFails: 1 });
+  expect(reply).toEqual({ id: 2, type: 'failed', sequence: null, emptied: false, error: 'alloc_failed' });
+  expect([count(calls, 'Open'), count(calls, 'Free')]).toEqual([0, 1]);
+});
+
+test.skipIf(process.platform !== 'win32').each([
+  ["Eve's last write is still in place", {}, { type: 'written', sequence: 81 }, 2],
+  ['another app took the clipboard', { ForeignOwnerAtClose: 2 }, { type: 'changed', sequence: 79 }, 1],
+] as const)('an owned write when %s', async (_case, knobs, expected, empties) => {
+  const helper = await startWriteHelper(knobs);
+  await helper.send({ id: 1, type: 'ready' });
+  await helper.send(writeRequest(unconditional));
+  expect(await helper.send(writeRequest({ id: 3, text: 'Previous copy', ...owned }))).toEqual({ id: 3, ...expected });
+  expect(count((await helper.finish()).calls, 'Empty')).toBe(empties);
+});
+
+test.skipIf(process.platform !== 'win32')('an owned write by a helper that never wrote changes nothing', async () => {
+  const { reply, calls } = await nativeWrite({}, owned);
+  expect(reply).toEqual({ id: 2, type: 'changed', sequence: 77 });
+  expect(count(calls, 'Empty')).toBe(0);
+});
+
+test.skipIf(process.platform !== 'win32').each([
+  ['no text', { text: undefined }],
+  ['a numeric text', { text: 5 }],
+  ['no condition', { condition: undefined, expectedSequence: undefined }],
+  ['an unknown condition', { condition: 'always', expectedSequence: undefined }],
+  ['no expected sequence', { expectedSequence: undefined }],
+  ['a null expected sequence', { expectedSequence: null }],
+  ['a negative expected sequence', { expectedSequence: -1 }],
+  ['an expected sequence past 32 bits', { expectedSequence: 2 ** 32 }],
+  ['a fractional expected sequence', { expectedSequence: 77.5 }],
+  ['a text expected sequence', { expectedSequence: '77' }],
+  ['a sequence for an unconditional write', { condition: 'none' }],
+  ['no deadline', { deadlineUnixMs: undefined }],
+] as const)('a write request with %s ends the helper without touching the clipboard', async (_case, fields) => {
+  const { reply, calls, exitCode, log } = await nativeWrite({}, fields);
+  expect(reply).toBeNull();
+  expect(exitCode).toBe(1);
+  expect(count(calls, 'Open')).toBe(0);
+  expect(log).not.toContain(TEXT);
+});
+
+test.skipIf(process.platform !== 'win32')('a fresh-session expected sequence of 0 is accepted', async () => {
+  const { reply, exitCode } = await nativeWrite({}, { expectedSequence: 0 });
+  expect(reply).toEqual({ id: 2, type: 'changed', sequence: 77 });
+  expect(exitCode).toBe(0);
+});
+
+test.skipIf(process.platform !== 'win32')('a write the owner thread never started in time is cancelled for good', async () => {
+  const helper = await startWriteHelper({ OwnerDelayMs: 3000 });
+  await helper.send({ id: 1, type: 'ready' });
+  expect(await helper.send(writeRequest({ deadlineUnixMs: Date.now() + 100 }))).toEqual({ id: 2, type: 'busy' });
+  // The owner thread wakes after the reply and must drop the cancelled write.
+  await Bun.sleep(2500);
+  await helper.send({ id: 3, type: 'ready' });
+  expect(count((await helper.finish()).calls, 'Open')).toBe(0);
+}, 15_000);
+
+test.skipIf(process.platform !== 'win32').each([
+  ['written, cleared and refused writes', {}, [
+    { type: 'written', sequence: 79 }, { type: 'written', sequence: 80 }, { type: 'changed' },
+  ]],
+  ['a write that emptied the clipboard but could not fill it', { SetFails: 1 }, [
+    { type: 'failed', emptied: true, sequence: 78 }, { type: 'written', sequence: 79 }, { type: 'changed' },
+  ]],
+] as const)('the app reads the helper replies for %s', async (_case, knobs, expected) => {
+  const esbuild = await import('esbuild');
+  const appRoot = resolve(import.meta.dir, '..');
+  const cloneAppRoot = mkdtempSync(join(tempDir, 'write-clone-'));
+  const generatedDir = join(cloneAppRoot, 'resources', 'generated');
+  mkdirSync(generatedDir, { recursive: true });
+  writeStubExe ||= compileStubExe();
+  copyFileSync(writeStubExe, join(generatedDir, 'paste-helper.exe'));
+  const bundleOut = join(cloneAppRoot, 'dist', 'main', 'index.mjs');
+  await esbuild.build({
+    stdin: {
+      resolveDir: appRoot,
+      loader: 'ts',
+      contents: `
+        import { PersistentPasteHelper } from ${JSON.stringify(join(appRoot, 'src/main/services/paste-helper.ts'))};
+        const helper = new PersistentPasteHelper();
+        await helper.warmUp();
+        const results = [
+          await helper.writeClipboard('Synthetic dictation', 'none', Date.now() + 5000),
+          await helper.writeClipboard(null, 'owned', Date.now() + 5000),
+          await helper.writeClipboard('Stale', { sequence: 1 }, Date.now() + 5000),
+        ];
+        helper.shutdown();
+        process.stdout.write('RESULTS ' + JSON.stringify(results) + '\\n');
+        process.exit(0);
+      `,
+    },
+    bundle: true, platform: 'node', target: 'node20', format: 'esm', outfile: bundleOut,
+  });
+  const run = Bun.spawnSync([process.execPath, bundleOut], {
+    windowsHide: true, timeout: 30_000,
+    env: { ...process.env, ...Object.fromEntries(Object.entries(knobs).map(([name, value]) => [`EVE_STUB_${name}`, String(value)])) },
+  });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  const line = run.stdout.toString().split(/\r?\n/).find(output => output.startsWith('RESULTS '))!;
+  expect(JSON.parse(line.slice('RESULTS '.length))).toEqual([...expected]);
+}, 40_000);

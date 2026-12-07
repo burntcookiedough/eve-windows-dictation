@@ -93,6 +93,38 @@ public class NativePaste {
   public static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returnLength);
   [DllImport("kernel32.dll")]
   public static extern bool CloseHandle(IntPtr handle);
+  [DllImport("user32.dll")]
+  public static extern bool OpenClipboard(IntPtr newOwner);
+  [DllImport("user32.dll")]
+  public static extern bool CloseClipboard();
+  [DllImport("user32.dll")]
+  public static extern bool EmptyClipboard();
+  [DllImport("user32.dll")]
+  public static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetClipboardData(uint format);
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetClipboardOwner();
+  [DllImport("user32.dll")]
+  public static extern uint EnumClipboardFormats(uint format);
+  [DllImport("kernel32.dll")]
+  public static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+  [DllImport("kernel32.dll")]
+  public static extern IntPtr GlobalLock(IntPtr memory);
+  [DllImport("kernel32.dll")]
+  public static extern bool GlobalUnlock(IntPtr memory);
+  [DllImport("kernel32.dll")]
+  public static extern IntPtr GlobalFree(IntPtr memory);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern int GetMessage(out MSG message, IntPtr hwnd, uint filterMin, uint filterMax);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern bool PeekMessage(out MSG message, IntPtr hwnd, uint filterMin, uint filterMax, uint remove);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern IntPtr DispatchMessage(ref MSG message);
 
   public const uint INPUT_KEYBOARD = 1;
   public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -266,6 +298,197 @@ public class NativePaste {
       throw new Win32Exception(Marshal.GetLastWin32Error());
     }
     return 0;
+  }
+
+  // Compare-and-write: Eve checks and replaces the clipboard while it holds
+  // OpenClipboard, so no copy can land between the two. One thread owns the
+  // message-only window that owns Eve's writes and makes every clipboard call,
+  // so emptying Eve's own clipboard delivers WM_DESTROYCLIPBOARD in-thread.
+  private const uint CF_TEXT = 1;
+  private const uint CF_OEMTEXT = 7;
+  private const uint CF_UNICODETEXT = 13;
+  private const uint CF_LOCALE = 16;
+  private const uint GMEM_MOVEABLE = 0x0002;
+  private const uint PM_NOREMOVE = 0;
+  private const uint WM_APP_WRITE = 0x8000;
+  private const int CLIPBOARD_RETRY_MS = 10;
+  // Mirrors PROOF_BUDGET_MS in paste-helper.ts.
+  private const int PROOF_BUDGET_MS = 250;
+  private const int HANDOFF_GRACE_MS = 1000;
+  private const int WRITE_PENDING = 0;
+  private const int WRITE_RUNNING = 1;
+  private const int WRITE_CANCELLED = 2;
+  private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MSG {
+    public IntPtr hwnd;
+    public uint message;
+    public IntPtr wParam;
+    public IntPtr lParam;
+    public uint time;
+    public int x;
+    public int y;
+  }
+
+  public sealed class ClipboardWrite {
+    public string Text;       // null clears the clipboard
+    public string Condition;  // "none", "sequence" or "owned"
+    public uint ExpectedSequence;
+    public long DeadlineUnixMs;
+    // The reply: "written", "changed", "busy" or "failed". Error is a fixed code.
+    public string Outcome = "busy";
+    public uint? Sequence;
+    public bool Emptied;
+    public string Error;
+    internal int State = WRITE_PENDING;
+    internal readonly ManualResetEvent Done = new ManualResetEvent(false);
+
+    internal void Fail(string error) {
+      Outcome = "failed";
+      Error = error;
+    }
+  }
+
+  private static IntPtr ownerWindow;
+  private static ClipboardWrite queuedWrite;
+  // What Eve last put on the clipboard, held in memory only. Null text means
+  // Eve emptied it.
+  private static bool hasLastWrite;
+  private static string lastWrite;
+
+  public static bool StartClipboardOwner(int timeoutMs) {
+    ManualResetEvent started = new ManualResetEvent(false);
+    Thread thread = new Thread(delegate() { RunClipboardOwner(started); });
+    thread.IsBackground = true;
+    thread.Start();
+    return started.WaitOne(timeoutMs) && ownerWindow != IntPtr.Zero;
+  }
+
+  private static void RunClipboardOwner(ManualResetEvent started) {
+    MSG message;
+    PeekMessage(out message, IntPtr.Zero, 0, 0, PM_NOREMOVE);
+    ownerWindow = CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    started.Set();
+    if (ownerWindow == IntPtr.Zero) return;
+    while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) {
+      if (message.message != WM_APP_WRITE) {
+        DispatchMessage(ref message);
+        continue;
+      }
+      ClipboardWrite write = Interlocked.Exchange(ref queuedWrite, null);
+      if (write == null || Interlocked.CompareExchange(ref write.State, WRITE_RUNNING, WRITE_PENDING) != WRITE_PENDING) continue;
+      PerformWrite(write);
+      write.Done.Set();
+    }
+    // Without its window the helper cannot own a write. Eve starts a replacement.
+    Environment.Exit(4);
+  }
+
+  // Hands the write to the owner thread. A write that has not started in time
+  // is cancelled and reported busy; one already running is waited for.
+  public static void WriteClipboard(ClipboardWrite write) {
+    Interlocked.Exchange(ref queuedWrite, write);
+    bool posted = PostMessage(ownerWindow, WM_APP_WRITE, IntPtr.Zero, IntPtr.Zero);
+    long waitMs = write.DeadlineUnixMs - UnixNow() + PROOF_BUDGET_MS + HANDOFF_GRACE_MS;
+    if (write.Done.WaitOne(posted ? (int)Math.Max(0, Math.Min(waitMs, int.MaxValue)) : 0)) return;
+    if (Interlocked.CompareExchange(ref write.State, WRITE_CANCELLED, WRITE_PENDING) == WRITE_PENDING) return;
+    write.Done.WaitOne();
+  }
+
+  private static long UnixNow() { return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
+
+  private static bool OpenClipboardBy(long deadlineUnixMs) {
+    while (!OpenClipboard(ownerWindow)) {
+      if (UnixNow() >= deadlineUnixMs) return false;
+      // Answers another app's WM_DESTROYCLIPBOARD while Eve waits for the lock.
+      MSG message;
+      PeekMessage(out message, IntPtr.Zero, 0, 0, PM_NOREMOVE);
+      Thread.Sleep(CLIPBOARD_RETRY_MS);
+    }
+    return true;
+  }
+
+  private static void PerformWrite(ClipboardWrite write) {
+    IntPtr memory = IntPtr.Zero;
+    try {
+      if (write.Text != null) {
+        memory = GlobalAlloc(GMEM_MOVEABLE, new UIntPtr(((ulong)write.Text.Length + 1) * 2));
+        IntPtr buffer = memory == IntPtr.Zero ? IntPtr.Zero : GlobalLock(memory);
+        if (buffer == IntPtr.Zero) {
+          write.Fail("alloc_failed");
+          return;
+        }
+        Marshal.Copy(write.Text.ToCharArray(), 0, buffer, write.Text.Length);
+        Marshal.WriteInt16(buffer, write.Text.Length * 2, 0);
+        GlobalUnlock(memory);
+      }
+      if (!OpenClipboardBy(write.DeadlineUnixMs)) return;
+      try {
+        // A late write never lands.
+        if (UnixNow() >= write.DeadlineUnixMs) return;
+        if ((write.Condition == "sequence" && GetClipboardSequenceNumber() != write.ExpectedSequence)
+            || (write.Condition == "owned" && !OwnsLastWrite())) {
+          write.Outcome = "changed";
+          write.Sequence = GetClipboardSequenceNumber();
+          return;
+        }
+        if (!EmptyClipboard()) {
+          write.Fail("empty_failed");
+          return;
+        }
+        write.Emptied = true;
+        hasLastWrite = true;
+        lastWrite = null;
+        if (write.Text != null && SetClipboardData(CF_UNICODETEXT, memory) == IntPtr.Zero) {
+          write.Fail("set_failed");
+        } else {
+          // The clipboard owns the memory now.
+          memory = IntPtr.Zero;
+          lastWrite = write.Text;
+          write.Outcome = "written";
+        }
+      } finally {
+        CloseClipboard();
+      }
+      if (write.Emptied) write.Sequence = ProveOwnership();
+    } catch {
+      write.Sequence = null;
+      write.Fail("exception");
+    } finally {
+      if (memory != IntPtr.Zero) GlobalFree(memory);
+    }
+  }
+
+  // The sequence of Eve's write, or null when it cannot be proven. Content and
+  // sequence are read under one lock, with a budget of its own.
+  private static uint? ProveOwnership() {
+    if (!OpenClipboardBy(UnixNow() + PROOF_BUDGET_MS)) return null;
+    try {
+      return OwnsLastWrite() ? (uint?)GetClipboardSequenceNumber() : null;
+    } finally {
+      CloseClipboard();
+    }
+  }
+
+  // True only while Eve's window owns exactly what Eve last wrote. Call with
+  // the clipboard open.
+  private static bool OwnsLastWrite() {
+    if (!hasLastWrite || GetClipboardOwner() != ownerWindow) return false;
+    for (uint format = EnumClipboardFormats(0); format != 0; format = EnumClipboardFormats(format)) {
+      // Windows synthesizes the other three from CF_UNICODETEXT.
+      if (format != CF_UNICODETEXT && format != CF_TEXT && format != CF_OEMTEXT && format != CF_LOCALE) return false;
+    }
+    if (lastWrite == null) return CountClipboardFormats() == 0;
+    IntPtr memory = GetClipboardData(CF_UNICODETEXT);
+    if (memory == IntPtr.Zero) return false;
+    IntPtr buffer = GlobalLock(memory);
+    if (buffer == IntPtr.Zero) return false;
+    try {
+      return string.Equals(Marshal.PtrToStringUni(buffer), lastWrite, StringComparison.Ordinal);
+    } finally {
+      GlobalUnlock(memory);
+    }
   }
 }
 
@@ -517,6 +740,8 @@ public static class PasteHelperProgram {
 
   private static int RunPasteLoop() {
     JavaScriptSerializer serializer = new JavaScriptSerializer();
+    // A write request carries a whole dictation or clipboard baseline.
+    serializer.MaxJsonLength = int.MaxValue;
     // Run the sequence reply path once before Ready so the first request is warm.
     try {
       Dictionary<string, object> warm = serializer.DeserializeObject("{\"id\":0,\"type\":\"sequence\"}") as Dictionary<string, object>;
@@ -529,10 +754,24 @@ public static class PasteHelperProgram {
       }
     } catch {}
 
+    // Ready means writes can be owned.
+    bool ownerStarted = false;
+    try {
+      ownerStarted = NativePaste.StartClipboardOwner(2000);
+    } catch {}
+    if (!ownerStarted) {
+      Console.Error.WriteLine("EVE_HELPER_CLIPBOARD_OWNER_START_FAILED");
+      return 1;
+    }
+
     Dictionary<long, PreparedPaste> prepared = new Dictionary<long, PreparedPaste>();
     string line;
     while ((line = Console.ReadLine()) != null) {
-      Dictionary<string, object> request = serializer.DeserializeObject(line) as Dictionary<string, object>;
+      Dictionary<string, object> request = null;
+      // A parser error can quote its input, which may hold clipboard text.
+      try {
+        request = serializer.DeserializeObject(line) as Dictionary<string, object>;
+      } catch {}
       if (request == null) throw new InvalidOperationException("Invalid paste helper request.");
       long id = GetLong(request, "id");
       string type = GetString(request, "type");
@@ -552,6 +791,17 @@ public static class PasteHelperProgram {
         case "formats":
           reply["formats"] = NativePaste.CountFormats();
           break;
+        case "write": {
+          NativePaste.ClipboardWrite write = ParseClipboardWrite(request);
+          NativePaste.WriteClipboard(write);
+          reply["type"] = write.Outcome;
+          if (write.Outcome != "busy") reply["sequence"] = write.Sequence;
+          if (write.Outcome == "failed") {
+            reply["emptied"] = write.Emptied;
+            reply["error"] = write.Error;
+          }
+          break;
+        }
         case "paste": {
           long target = GetLong(request, "targetWindowHandle");
           if (target <= 0) throw new ArgumentException("Invalid paste target window handle.");
@@ -589,6 +839,25 @@ public static class PasteHelperProgram {
       Console.WriteLine(serializer.Serialize(reply));
     }
     return 0;
+  }
+
+  // A malformed write ends the helper, like an unknown request.
+  private static NativePaste.ClipboardWrite ParseClipboardWrite(Dictionary<string, object> request) {
+    object text;
+    object condition;
+    if (!request.TryGetValue("text", out text) || (text != null && !(text is string))
+        || !request.TryGetValue("condition", out condition)
+        || !("none".Equals(condition) || "sequence".Equals(condition) || "owned".Equals(condition))
+        || "sequence".Equals(condition) != request.ContainsKey("expectedSequence")
+        || !request.ContainsKey("deadlineUnixMs")) {
+      throw new InvalidOperationException("Invalid clipboard write request.");
+    }
+    NativePaste.ClipboardWrite write = new NativePaste.ClipboardWrite();
+    write.Text = (string)text;
+    write.Condition = (string)condition;
+    if (write.Condition == "sequence") write.ExpectedSequence = GetRequiredUInt32(request, "expectedSequence");
+    write.DeadlineUnixMs = GetLong(request, "deadlineUnixMs");
+    return write;
   }
 
   private static string GetSnapshotReply(JavaScriptSerializer serializer, string line) {
@@ -666,6 +935,16 @@ public static class PasteHelperProgram {
   private static long GetLong(Dictionary<string, object> dict, string key) {
     object value;
     return dict.TryGetValue(key, out value) && value != null ? Convert.ToInt64(value, CultureInfo.InvariantCulture) : 0L;
+  }
+
+  // 0 is a real baseline sequence, so a missing or null value never reads as 0.
+  private static uint GetRequiredUInt32(Dictionary<string, object> dict, string key) {
+    object value;
+    if (dict.TryGetValue(key, out value) && (value is int || value is long || value is decimal)) {
+      decimal number = Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+      if (number >= 0 && number <= uint.MaxValue && number == decimal.Truncate(number)) return (uint)number;
+    }
+    throw new InvalidOperationException("Invalid clipboard write request.");
   }
 
   private static uint GetUInt32(Dictionary<string, object> dict, string key) {

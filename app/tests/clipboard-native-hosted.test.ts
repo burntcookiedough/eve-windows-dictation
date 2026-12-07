@@ -22,7 +22,8 @@ test.skipIf(!hostedWindows || !isElectronLaunchAllowed())(
       const { exitCode, stdout, stderr } = await runElectronFixture({
         runnerPath: resolve(import.meta.dir, 'fixtures/clipboard-native-hosted.cjs'),
         env: { EVE_HOSTED_CLIPBOARD_ROOT: root },
-        timeoutMs: 20_000,
+        // A cold hosted runner builds and starts the helper first.
+        timeoutMs: 90_000,
         label: 'Hosted clipboard fixture',
       });
       expect(exitCode, stderr).toBe(0);
@@ -31,5 +32,5 @@ test.skipIf(!hostedWindows || !isElectronLaunchAllowed())(
       rmSync(root, { recursive: true, force: true });
     }
   },
-  25_000,
+  100_000,
 );
