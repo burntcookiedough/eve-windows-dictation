@@ -52,10 +52,11 @@ import {
 } from './server-launch-environment.js';
 import {
   classifyGpuModelError,
+  GpuStartupDeadline,
   gpuStartupFinished,
   gpuStartupTimeoutNotice,
 } from './server-gpu-fallback.js';
-import { fetchHealthState, waitForHealthy } from './server-health-probe.js';
+import { fetchHealthState, HealthPoller, waitForHealthy } from './server-health-probe.js';
 import { HealthSnapshot, serverStatePayload } from './server-health-snapshot.js';
 import { ServerLogCapture } from './server-log-capture.js';
 
@@ -82,8 +83,7 @@ export class ServerManager {
   private childProcess: ChildProcess | null = null;
   private pidFile: ServerPidFile | null = null;
   private readonly logCapture = new ServerLogCapture(() => this.mainWindow);
-  private healthPollInterval: ReturnType<typeof setInterval> | null = null;
-  private healthPollGeneration = 0;
+  private readonly healthPoller = new HealthPoller();
   private mainWindow: BrowserWindow | null = null;
   private managed = false; // Whether we spawned the server (production) vs detected it (dev)
   private startedAt: number | null = null;
@@ -199,42 +199,24 @@ export class ServerManager {
    * Start health polling for a running server.
    */
   private startHealthPolling(port: number, gpuDeadline?: number, initialDownload?: ModelDownloadState): void {
-    this.stopHealthPolling();
-    const generation = this.healthPollGeneration;
-    const serverPid = this.pidFile?.pid;
-    const childPid = this.childProcess?.pid;
-    const pollIntervalMs = this.deps?.healthPollIntervalMs ?? HEALTH_POLL_INTERVAL_MS;
-    let downloadPhase: 'checking' | 'downloading' | 'loading' = 'checking';
-    let downloadedBytes: number | undefined;
-    const observeDownload = (download: ModelDownloadState | undefined, now: number) => {
-      if (downloadPhase === 'loading') return;
-      if (download?.phase === 'downloading') {
-        downloadPhase = 'downloading';
-        const bytes = download.downloaded_bytes;
-        if (bytes !== undefined) {
-          // The first count can include cached bytes. Only subsequent growth
-          // proves progress, and repeated/stale health snapshots buy no time.
-          if (downloadedBytes !== undefined && bytes > downloadedBytes) {
-            gpuDeadline = now + GPU_STARTUP_TIMEOUT_MS;
-          }
-          downloadedBytes = Math.max(downloadedBytes ?? 0, bytes);
-        }
-      } else if (downloadPhase === 'downloading' && download?.phase === 'loading') {
-        downloadPhase = 'loading';
-        gpuDeadline = now + GPU_STARTUP_TIMEOUT_MS;
-      }
-    };
-    if (gpuDeadline !== undefined) observeDownload(initialDownload, this.monotonicNow());
-    let pollInFlight = false;
-    this.healthPollInterval = setInterval(async () => {
-      if (pollInFlight || generation !== this.healthPollGeneration) return;
-      pollInFlight = true;
-      try {
-        // Give the final probe its normal response window so we can distinguish
-        // a completed load or a reported error from a server that is still stuck.
-        const health = await this.getHealthState(port);
-        if (generation !== this.healthPollGeneration) return;
-        if (serverPid && !this.isProcessAlive(serverPid) && (!childPid || !this.isProcessAlive(childPid))) {
+    const deadline = gpuDeadline !== undefined
+      ? new GpuStartupDeadline(gpuDeadline, this.monotonicNow(), initialDownload)
+      : undefined;
+    this.healthPoller.start(
+      port,
+      {
+        serverPid: this.pidFile?.pid,
+        childPid: this.childProcess?.pid,
+        intervalMs: this.deps?.healthPollIntervalMs ?? HEALTH_POLL_INTERVAL_MS,
+        deadline,
+      },
+      {
+        probeHealth: (targetPort) => this.getHealthState(targetPort),
+        isProcessAlive: (pid) => this.isProcessAlive(pid),
+        runtimeMatches: (health) => !(this.deps?.isPackaged ?? app.isPackaged) || !this.runningRuntimeIdentity
+          || matchesExpectedRuntime(health.runtime, this.runningRuntimeIdentity),
+        monotonicNow: () => this.monotonicNow(),
+        onProcessLost: async () => {
           log.warn('Server process no longer running');
           this.stopHealthPolling();
           this.childProcess = null;
@@ -242,65 +224,43 @@ export class ServerManager {
           this.snapshot.clear();
           this.updateStatus('error', 'Server process exited unexpectedly');
           await this.replaceRuntimeLease(null, [], false);
-          return;
-        }
-        const runtimeMatches = !(this.deps?.isPackaged ?? app.isPackaged) || !this.runningRuntimeIdentity
-          || matchesExpectedRuntime(health.runtime, this.runningRuntimeIdentity);
-        if (gpuDeadline !== undefined) {
-          const verifiedHealth = health.healthy && runtimeMatches;
-          let fallback = verifiedHealth ? classifyGpuModelError(health) : null;
-          const now = this.monotonicNow();
-          if (verifiedHealth && gpuStartupFinished(health)) {
-            gpuDeadline = undefined;
-          } else if (now >= gpuDeadline) {
-            fallback = gpuStartupTimeoutNotice();
-          } else if (verifiedHealth) {
-            observeDownload(health.modelDownload, now);
-          }
-          if (fallback) {
-            gpuDeadline = undefined;
-            await this.enqueueLifecycle('gpu-fallback', async () => {
-              if (generation === this.healthPollGeneration) await this.restartWithoutGpu(fallback);
-            });
-            return;
-          }
-        }
-
-        if (!health.healthy) {
+        },
+        onGpuFallback: async (fallback, generation) => {
+          await this.enqueueLifecycle('gpu-fallback', async () => {
+            if (this.healthPoller.isCurrent(generation)) await this.restartWithoutGpu(fallback);
+          });
+        },
+        onUnhealthy: () => {
           if (this.status === 'running') {
             log.warn('Server health check failed');
             this.snapshot.clear();
             this.updateStatus('error', 'Health check failed');
           }
-          return;
-        }
-
-        if (!runtimeMatches) {
+        },
+        onIdentityChanged: () => {
           log.warn('Server runtime identity changed during health polling');
           this.updateStatus('error', 'Server runtime identity changed');
-          return;
-        }
+        },
+        onHealthy: (health) => {
+          const recovered = this.status === 'error';
+          if (recovered) {
+            this.status = 'running';
+            this.currentError = null;
+          }
+          const snapshotChanged = this.snapshot.apply(health);
+          let shouldBroadcast = recovered || snapshotChanged;
 
-        const recovered = this.status === 'error';
-        if (recovered) {
-          this.status = 'running';
-          this.currentError = null;
-        }
-        const snapshotChanged = this.snapshot.apply(health);
-        let shouldBroadcast = recovered || snapshotChanged;
+          if (health.version && health.version !== this.snapshot.version) {
+            this.snapshot.version = health.version;
+            shouldBroadcast = true;
+          }
 
-        if (health.version && health.version !== this.snapshot.version) {
-          this.snapshot.version = health.version;
-          shouldBroadcast = true;
-        }
-
-        if (shouldBroadcast) {
-          this.broadcastState();
-        }
-      } finally {
-        pollInFlight = false;
-      }
-    }, pollIntervalMs);
+          if (shouldBroadcast) {
+            this.broadcastState();
+          }
+        },
+      },
+    );
   }
 
   private monotonicNow(): number {
@@ -330,11 +290,7 @@ export class ServerManager {
    * Stop health polling.
    */
   private stopHealthPolling(): void {
-    this.healthPollGeneration += 1;
-    if (this.healthPollInterval) {
-      clearInterval(this.healthPollInterval);
-      this.healthPollInterval = null;
-    }
+    this.healthPoller.stop();
   }
 
   /**

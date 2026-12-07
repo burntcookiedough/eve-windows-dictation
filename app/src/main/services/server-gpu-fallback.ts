@@ -2,12 +2,14 @@ import { GPU_FALLBACK_WARNING_PREFIX } from '../../shared/constants.js';
 import type {
   DiagnosticWarning,
   EngineStatus,
+  ModelDownloadState,
   ServerDiagnostics,
   ServerRuntimeFingerprint,
   ServerStatus,
 } from '../../shared/types.js';
 import type { HealthState } from './server-health.js';
 import type { GpuFallbackNotice } from './server-manager-contracts.js';
+import { GPU_STARTUP_TIMEOUT_MS } from './server-startup.js';
 
 export function gpuStartupFinished(health: HealthState): boolean {
   return health.engineStatus?.status === 'ready' || health.engineStatus?.status === 'error'
@@ -81,4 +83,51 @@ export function withGpuFallbackDiagnostics(
       : diagnostics.cuda_dlls,
     warnings: [warning, ...filtered],
   };
+}
+
+export class GpuStartupDeadline {
+  private deadline: number | undefined;
+  private downloadPhase: 'checking' | 'downloading' | 'loading' = 'checking';
+  private downloadedBytes: number | undefined;
+
+  constructor(deadline: number, now: number, initialDownload?: ModelDownloadState) {
+    this.deadline = deadline;
+    this.observeDownload(initialDownload, now);
+  }
+
+  private observeDownload(download: ModelDownloadState | undefined, now: number): void {
+    if (this.downloadPhase === 'loading') return;
+    if (download?.phase === 'downloading') {
+      this.downloadPhase = 'downloading';
+      const bytes = download.downloaded_bytes;
+      if (bytes !== undefined) {
+        // The first count can include cached bytes. Only subsequent growth
+        // proves progress, and repeated/stale health snapshots buy no time.
+        if (this.downloadedBytes !== undefined && bytes > this.downloadedBytes) {
+          this.deadline = now + GPU_STARTUP_TIMEOUT_MS;
+        }
+        this.downloadedBytes = Math.max(this.downloadedBytes ?? 0, bytes);
+      }
+    } else if (this.downloadPhase === 'downloading' && download?.phase === 'loading') {
+      this.downloadPhase = 'loading';
+      this.deadline = now + GPU_STARTUP_TIMEOUT_MS;
+    }
+  }
+
+  check(health: HealthState, verified: boolean, now: number): GpuFallbackNotice | null {
+    if (this.deadline === undefined) return null;
+    let fallback = verified ? classifyGpuModelError(health) : null;
+    if (verified && gpuStartupFinished(health)) {
+      this.deadline = undefined;
+    } else if (now >= this.deadline) {
+      fallback = gpuStartupTimeoutNotice();
+    } else if (verified) {
+      this.observeDownload(health.modelDownload, now);
+    }
+    if (fallback) {
+      this.deadline = undefined;
+      return fallback;
+    }
+    return null;
+  }
 }
