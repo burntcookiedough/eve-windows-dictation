@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { compile } from 'svelte/compiler';
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -144,5 +145,18 @@ describe('Settings redesign contracts', () => {
     expect(group).toContain('<details data-settings-group');
     expect(group).toContain('grid-template-rows: 0fr;');
     expect(group).toContain('prefers-reduced-motion: reduce');
+  });
+
+  test('selected segments show a filled dot in every theme, keyed to the pressed state', () => {
+    const css = compile(settings, { css: 'external', filename: 'SettingsView.svelte' }).css!.code.replace(/\.svelte-[\w-]+/g, '');
+    const rule = (selector: string, from = css) => from.match(new RegExp(`${selector.replace(/[.[\]"=:()]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    expect(rule('.settings-segment::before')).toMatch(/border:\s*1px solid currentColor/);
+    expect(rule('.settings-segment[aria-pressed="true"]::before')).toMatch(/background:\s*currentColor/);
+    // The dot follows aria-pressed itself, so it cannot drift from what assistive technology hears.
+    expect(settings.match(/class="settings-segment"[^>]*>/g)?.every(tag => tag.includes('aria-pressed='))).toBe(true);
+    const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
+    expect(forced.length).toBeLessThan(css.length);
+    expect(rule('.settings-segment[aria-pressed="true"]::before', forced)).toMatch(/background:\s*Highlight/);
+    expect(rule('.settings-segment::before', forced)).toMatch(/forced-color-adjust:\s*none/);
   });
 });

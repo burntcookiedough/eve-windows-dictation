@@ -25,6 +25,27 @@ app.commandLine.appendSwitch('disable-gpu');
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const rendererLog = [];
+
+function recordRenderer(line) {
+  rendererLog.push(line);
+  if (rendererLog.length > 50) rendererLog.shift();
+  process.stderr.write(`${line}\n`);
+}
+
+async function assertFixtureMounted(window, context) {
+  const page = await window.webContents.executeJavaScript(`({
+    url: location.href,
+    readyState: document.readyState,
+    mounted: !!document.querySelector('[data-server-fixture-scroll-owner]'),
+    bodyLength: document.body?.innerHTML.length ?? 0,
+  })`);
+  if (page.mounted) return;
+  throw new Error(
+    `Settings Server fixture is not mounted (${context}): ${JSON.stringify(page)}\n` +
+    `Renderer console and load failures:\n${rendererLog.join('\n') || '(none)'}`
+  );
+}
 
 async function waitForViewport(window, expectedWidth, timeoutMs = 2000) {
   const deadline = Date.now() + timeoutMs;
@@ -66,6 +87,7 @@ async function loadFixture(window, state, logsExpanded) {
   await window.webContents.setZoomFactor(1);
   await window.loadURL(fixtureUrl(state));
   await wait(300);
+  await assertFixtureMounted(window, `load ${state}`);
   if (logsExpanded) {
     await window.webContents.executeJavaScript(`document.querySelector('[data-server-logs-toggle]')?.click()`);
     await wait(120);
@@ -77,6 +99,7 @@ async function measure(window, state, logsExpanded, zoom) {
   await wait(80);
   window.focus();
   window.webContents.focus();
+  await assertFixtureMounted(window, `measure ${state} logsExpanded=${logsExpanded} zoom=${zoom}`);
   const serialized = JSON.stringify({ state, logsExpanded, zoom });
   return window.webContents.executeJavaScript(`(() => {
     const meta = ${serialized};
@@ -183,10 +206,10 @@ async function main() {
       webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true },
     });
     window.webContents.on('console-message', ({ level, message, lineNumber: line, sourceId }) => {
-      process.stderr.write(`renderer console ${level} ${sourceId}:${line}: ${message}\n`);
+      recordRenderer(`renderer console ${level} ${sourceId}:${line}: ${message}`);
     });
     window.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
-      process.stderr.write(`renderer load failed ${errorCode} ${errorDescription} ${validatedURL}\n`);
+      recordRenderer(`renderer load failed ${errorCode} ${errorDescription} ${validatedURL}`);
     });
     await wait(500);
 

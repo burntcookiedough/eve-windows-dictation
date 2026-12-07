@@ -2,13 +2,14 @@ import { app, dialog } from 'electron';
 import { readdirSync } from 'node:fs';
 import { bootstrapApplication } from './bootstrap-core.js';
 import { EVE_USER_DATA_DIRECTORY_NAME } from './identity.js';
-import { createLogger } from './lib/logger.js';
+import { addTransport, createLogger } from './lib/logger.js';
 import { resolveQaProfileIsolation } from './qa-profile-isolation.js';
 import { seedFreshCpuProfile } from './fresh-profile-model.js';
 import { prepareUserDataRootSync } from './user-data-root.js';
 import { applyDataReset, clearGpuPackData, isResetRelaunchArgument } from './data-reset.js';
 import { createAppGpuPackManager } from './services/gpu-pack-manager.js';
 import { applyLaunchOnBoot } from './login-item-policy.js';
+import { createDiagnosticLogTransport } from './services/diagnostic-logs.js';
 
 const log = createLogger('Bootstrap');
 
@@ -19,8 +20,13 @@ try {
     app.setPath('appData', qaProfileIsolation.appDataPath);
   }
 
-  await bootstrapApplication(app, () => {
-    if (seedFreshCpuProfile(app.getPath('userData'), {
+  await bootstrapApplication(app, async () => {
+    const userData = app.getPath('userData');
+    // Load settings after any reset and before importing the rest of main.
+    const { getSetting } = await import('./services/settings.js');
+    addTransport(createDiagnosticLogTransport(userData, () => getSetting('diagnosticLogs')));
+    process.on('uncaughtExceptionMonitor', () => log.error('Uncaught main process exception'));
+    if (seedFreshCpuProfile(userData, {
       freshProfile,
       packaged: app.isPackaged,
       platform: process.platform,

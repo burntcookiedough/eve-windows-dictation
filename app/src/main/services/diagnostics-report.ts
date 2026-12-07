@@ -1,3 +1,5 @@
+import type { LogEntry } from '../lib/logger.js';
+
 type UnknownRecord = Record<string, unknown>;
 
 export interface DiagnosticsReportInput {
@@ -41,6 +43,35 @@ const WARNING_MESSAGES: Record<string, string> = {
   nvidia_driver_old: 'The NVIDIA driver is older than the supported minimum.',
 };
 
+const MODEL_FAILURE_CODES = new Set([
+  'model_load_failed', 'preparation_failed', 'authentication_failed', 'repository_unavailable',
+  'offline_cache_miss', 'provider_unreachable', 'insufficient_space', 'download_failed',
+  'disk_check_failed', 'vram_exhausted',
+]);
+const PROCESS_ERROR_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'ENOMEM', 'EIO']);
+const PROCESS_SIGNALS = new Set(['SIGABRT', 'SIGBUS', 'SIGILL', 'SIGINT', 'SIGKILL', 'SIGSEGV', 'SIGTERM']);
+
+// The file transport accepts only these structured events. The copy report can
+// include additional fields such as GPU names that do not belong in the logs.
+const LOG_EVENTS: ReadonlyMap<string, string> = new Map([
+  ['Bootstrap:Application data bootstrap failed', 'eve_bootstrap_failed'],
+  ['Bootstrap:Uncaught main process exception', 'eve_main_exception'],
+  ['App:Eve starting', 'eve_starting'],
+  ['App:Eve ready', 'eve_ready'],
+  ['App:Application startup failed', 'eve_startup_failed'],
+  ['IpcHandlers:Diagnostic logging enabled', 'diagnostic_logging_enabled'],
+  ['ServerManager:Starting server', 'server_starting'],
+  ['ServerManager:Server started successfully', 'server_started'],
+  ['ServerManager:Server executable unavailable', 'server_executable_unavailable'],
+  ['ServerManager:Failed to start server', 'server_startup_failed'],
+  ['ServerManager:Failed to start server process or child stream error', 'server_process_error'],
+  ['ServerManager:Server process exited', 'server_process_exited'],
+  ['ServerManager:Server process no longer running', 'server_process_lost'],
+  ['ServerManager:Server health check failed', 'server_health_failed'],
+  ['ServerManager:Speech model preparation failed', 'model_preparation_failed'],
+  ['ServerManager:GPU model initialization failed; restarting once in CPU-only mode', 'server_cpu_fallback'],
+]);
+
 function asRecord(value: unknown): UnknownRecord | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as UnknownRecord
@@ -53,6 +84,33 @@ function matchingString(value: unknown, pattern: RegExp): string | null {
 
 function enumString(value: unknown, allowed: Set<string>): string | null {
   return typeof value === 'string' && allowed.has(value) ? value : null;
+}
+
+export function diagnosticModelFailureCode(value: unknown): string {
+  return typeof value === 'string' && Object.hasOwn(WARNING_MESSAGES, value)
+    ? value : enumString(value, MODEL_FAILURE_CODES) ?? 'unknown';
+}
+
+export function formatDiagnosticLogEvent(entry: LogEntry): string | null {
+  const event = LOG_EVENTS.get(`${entry.context}:${entry.message}`);
+  if (!event) return null;
+
+  const record: Record<string, string | number> = { time: entry.timestamp.toISOString(), event };
+  if (event === 'server_process_exited') {
+    const code = entry.data?.code;
+    // Windows process exit codes are 32-bit status values.
+    if (typeof code === 'number' && Number.isInteger(code) && code >= -0x80000000 && code <= 0xffffffff) {
+      record.exitCode = code;
+    }
+    const signal = enumString(entry.data?.signal, PROCESS_SIGNALS);
+    if (signal) record.signal = signal;
+  } else if (event === 'server_process_error' || event === 'server_startup_failed') {
+    const code = enumString(asRecord(entry.data?.error)?.code, PROCESS_ERROR_CODES);
+    if (code) record.code = code;
+  } else if (event === 'model_preparation_failed' || event === 'server_cpu_fallback') {
+    record.code = diagnosticModelFailureCode(entry.data?.code);
+  }
+  return `${JSON.stringify(record)}\n`;
 }
 
 function finiteNonNegative(value: unknown): number | null {
