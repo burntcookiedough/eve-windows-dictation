@@ -3,7 +3,7 @@
   "app/src/main/native/paste-helper.cs": 954,
   "app/src/main/services/gpu-pack-manager.ts": 1596,
   "app/src/main/services/history.ts": 1679,
-  "app/src/main/services/server-manager.ts": 1267,
+  "app/src/main/services/server-manager.ts": 1137,
   "app/src/renderer/app/app.css": 1124,
   "app/src/renderer/app/views/HistoryView.svelte": 1031,
   "app/tests/clipboard.test.ts": 3633,
