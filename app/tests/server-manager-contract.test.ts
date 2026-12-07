@@ -10,7 +10,7 @@ import type { HealthState } from '../src/main/services/server-health.js';
 import type { ServerManagerDeps } from '../src/main/services/server-manager.js';
 import { formatDiagnosticLogEvent } from '../src/main/services/diagnostics-report.js';
 import { addTransport, type LogEntry } from '../src/main/lib/logger.js';
-import { CPU_FALLBACK_MODEL, GPU_STARTUP_TIMEOUT_MS } from '../src/main/services/server-startup.js';
+import { GPU_STARTUP_TIMEOUT_MS } from '../src/main/services/server-startup.js';
 import { GPU_FALLBACK_WARNING_PREFIX, IPC_CHANNELS } from '../src/shared/constants.js';
 import type { ServerDiagnostics, ServerStatePayload } from '../src/shared/types.js';
 
@@ -68,7 +68,7 @@ function restoreDescriptor(obj: object, prop: PropertyKey, desc: PropertyDescrip
 }
 
 function makeRuntime(packId = 'pack-gpu-1', directory = 'C:\\mock-gpu-pack'): ValidatedGpuRuntime {
-  return { packId, directory, ctranslate2BuildId: 'ct2-4.6.3' };
+  return { packId, directory, ctranslate2BuildId: 'ct2-4.6.3' } as ValidatedGpuRuntime;
 }
 
 function makeGpuManager(opts: {
@@ -642,7 +642,19 @@ describe('ServerManager characterization contracts (C1-C10)', () => {
         health: {
           healthy: true,
           runtime: { app_build: '0.9.0-beta.6', server_build: '0.9.0-beta.6', pack_id: 'pack-c6', effective_device: null },
-          engineStatus: { current: 'whisper', status: 'error', error_code: 'cuda_unavailable', info: 'details' },
+          engineStatus: {
+            current: 'whisper',
+            status: 'error',
+            error_code: 'cuda_unavailable',
+            info: {
+              id: 'whisper',
+              name: 'Whisper',
+              model: 'large-v3-turbo',
+              supports_hotwords: true,
+              languages: ['en'],
+              model_size_gb: 1.6,
+            },
+          },
         },
       }])).toBe(1);
 

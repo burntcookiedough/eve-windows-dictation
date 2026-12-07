@@ -8,7 +8,6 @@ import {
   type ServerProcessSnapshot,
 } from './server-health.js';
 import {
-  FORCE_KILL_GRACE_MS,
   FORCE_STOP_TIMEOUT_MS,
   serverManagerLog,
   type ProcessProbe,
@@ -135,7 +134,7 @@ export async function pollProcessExit(
  */
 export async function terminateProcesses(
   targets: TerminationTarget[],
-  graceMs = FORCE_KILL_GRACE_MS,
+  graceMs: number,
   probe: Pick<ProcessProbe, 'isProcessAlive' | 'waitForProcessExit'>,
   options?: { abortIfCleaningUp?: boolean; shouldAbort?: () => boolean },
 ): Promise<{ exited: boolean; remainingPids: number[]; aborted?: boolean }> {

@@ -425,14 +425,22 @@ def test_ci_runs_app_and_server_tests() -> None:
 
 
 def test_server_manager_uses_portable_runtime_and_user_settings() -> None:
-    contents = (ROOT / "app" / "src" / "main" / "services" / "server-manager.ts").read_text(
+    services_dir = ROOT / "app" / "src" / "main" / "services"
+    manager_contents = (services_dir / "server-manager.ts").read_text(encoding="utf-8")
+    launch_env_contents = (services_dir / "server-launch-environment.ts").read_text(
         encoding="utf-8"
     )
-    assert "path.join(serverDir, '.runtime', 'python.exe')" in contents
-    assert "path.join(serverDir, '.venv', 'Lib', 'site-packages')" in contents
-    assert "PYTHONPATH" in contents
-    assert "MURMUR_SETTINGS_FILE" in contents
-    assert "path.join(app.getPath('userData'), 'server-settings.json')" in contents
+    assert "path.join(serverDir, '.runtime', 'python.exe')" in launch_env_contents
+    assert "path.join(serverDir, '.venv', 'Lib', 'site-packages')" in launch_env_contents
+    assert "PYTHONPATH" in launch_env_contents
+    assert "MURMUR_SETTINGS_FILE: options.settingsFilePath" in launch_env_contents
+    assert "from './server-launch-environment.js'" in manager_contents
+    assert "resolvePackagedServerCommand(" in manager_contents
+    assert "buildServerLaunchEnvironment(" in manager_contents
+    assert (
+        "settingsFilePath: path.join(app.getPath('userData'), 'server-settings.json')"
+        in manager_contents
+    )
 
 
 def test_release_verify_uses_packaged_runtime_and_controlled_environment() -> None:
