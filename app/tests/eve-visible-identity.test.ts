@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { SETTINGS_SURFACE_FILES } from './support/settings-surface';
 
 const APP_ROOT = path.resolve(import.meta.dir, '..');
 
@@ -11,7 +12,7 @@ const VISIBLE_PRODUCT_FILES = [
   'src/main/services/tray.ts',
   'src/renderer/app/components/TitleBar.svelte',
   'src/renderer/app/index.html',
-  'src/renderer/app/views/SettingsView.svelte',
+  ...SETTINGS_SURFACE_FILES,
   'src/renderer/overlay/index.html',
   'src/shared/model-progress.ts',
 ];

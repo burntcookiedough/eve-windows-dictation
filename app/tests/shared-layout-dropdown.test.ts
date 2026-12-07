@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { settingsSource } from './support/settings-surface';
 import {
   calculateDropdownPosition,
   findFirstEnabledIndex,
@@ -19,7 +20,7 @@ const appCss = source('../src/renderer/app/app.css');
 const home = source('../src/renderer/app/views/HomeView.svelte');
 const history = source('../src/renderer/app/views/HistoryView.svelte');
 const insights = source('../src/renderer/app/views/InsightsView.svelte');
-const settings = source('../src/renderer/app/views/SettingsView.svelte');
+const settings = settingsSource();
 const layoutFixture = source('./fixtures/ui/SettingsLayoutFixture.svelte');
 const speechFixture = source('./fixtures/ui/SettingsSpeechFixture.svelte');
 

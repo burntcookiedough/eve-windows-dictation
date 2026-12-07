@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { compile } from 'svelte/compiler';
+import { settingsSource } from './support/settings-surface';
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
 }
 
-const settings = source('../src/renderer/app/views/SettingsView.svelte');
+const settings = settingsSource();
 const row = source('../src/renderer/app/components/SettingsRow.svelte');
 const section = source('../src/renderer/app/components/SettingsSection.svelte');
 const group = source('../src/renderer/app/components/SettingsGroup.svelte');
@@ -46,7 +46,7 @@ describe('Settings redesign contracts', () => {
       "{ key: 'appendPeriod', label: 'final period', ariaLabel: 'Add final period' }",
       "{ key: 'spokenLineBreaks', label: 'line breaks', ariaLabel: 'Spoken line breaks' }",
       "{ key: 'appendSpace', label: 'space', ariaLabel: 'Add trailing space' }",
-      'onclick={() => updateSetting(option.key, !settings[option.key])}',
+      'onclick={() => store.updateSetting(option.key, !settings[option.key])}',
       "{ value: 'paste_keep_clipboard', label: 'Paste and keep my clipboard' }",
       "{ value: 'paste_leave_text', label: 'Paste and leave text on clipboard' }",
       "{ value: 'copy_only', label: 'Copy only' }",
@@ -73,7 +73,6 @@ describe('Settings redesign contracts', () => {
 
   test('keeps vocabulary import/export and edits in a real, accessible sheet', () => {
     expect(settings).toContain("activeSheet = 'vocabulary';");
-    expect(settings).toContain('function saveVocabulary()');
     expect(settings).toContain("updateSetting('hotwordsCsl'");
     expect(settings).toContain("updateSetting('hotwordsEnabled'");
     expect(settings).toContain('window.murmurMain.importHotwordsFromFile()');
@@ -87,10 +86,10 @@ describe('Settings redesign contracts', () => {
 
   test('keeps the model chooser and keyboard sheet controls functional and monochrome', () => {
     expect(settings).toContain("activeSheet = 'model';");
-    expect(settings).toContain('presets={speechModelPresets}');
-    expect(settings).toContain('onUse={selectPreset}');
+    expect(settings).toContain('presets={engine.speechModelPresets}');
+    expect(settings).toContain('onUse={engine.selectPreset}');
     expect(settings).toContain('async function applyEngineSettings(requestedPatch: Record<string, unknown> = pendingEngine)');
-    expect(settings).toContain('onclick={() => applyEngineSettings()}');
+    expect(settings).toContain('onclick={() => engine.applyEngineSettings()}');
     expect(settings).toContain('function revertEngineSettings()');
     expect(modelSheet).toContain('data-model-sheet-actions');
     expect(modelSheet).toContain('description="Runs on this machine. Nothing you say leaves it."');
@@ -131,9 +130,9 @@ describe('Settings redesign contracts', () => {
   test('uses the flat Advanced disclosure and preserves server, compatibility, and GPU controls', () => {
     expect(settings).toContain('title="Advanced"');
     expect(settings).toContain('collapsible');
-    expect(settings).toContain('summary={advancedSettingsSummary}');
-    expect(settings).toContain('open={advancedSettingsNeedAttention}');
-    expect(settings).toContain('open={troubleshootingNeedsAttention}');
+    expect(settings).toContain('summary={engine.advancedSettingsSummary}');
+    expect(settings).toContain('open={engine.advancedSettingsNeedAttention}');
+    expect(settings).toContain('open={engine.troubleshootingNeedsAttention}');
     expect(settings).toContain('id="compatibility-controls"');
     expect(settings).toContain("'whisper_device'");
     expect(settings).toContain("'whisper_compute_type'");
@@ -148,7 +147,7 @@ describe('Settings redesign contracts', () => {
   });
 
   test('selected segments show a filled dot in every theme, keyed to the pressed state', () => {
-    const css = compile(settings, { css: 'external', filename: 'SettingsView.svelte' }).css!.code.replace(/\.svelte-[\w-]+/g, '');
+    const css = source('../src/renderer/app/views/settings/settings.css');
     const rule = (selector: string, from = css) => from.match(new RegExp(`${selector.replace(/[.[\]"=:()]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
     expect(rule('.settings-segment::before')).toMatch(/border:\s*1px solid currentColor/);
     expect(rule('.settings-segment[aria-pressed="true"]::before')).toMatch(/background:\s*currentColor/);

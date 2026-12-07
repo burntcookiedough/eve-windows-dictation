@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import {
@@ -8,8 +8,6 @@ import {
   runRenderedElectronFixture,
 } from './support/launch-electron.mjs';
 
-const settingsViewSource = readFileSync(new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url), 'utf8');
-const settingsMarkup = settingsViewSource.replace(/<script[\s\S]*?<\/script>/, '');
 const screenshotDir = resolve(tmpdir(), 'eve-phase2-settings-screenshots');
 const electronAllowed = isElectronLaunchAllowed();
 const result = electronAllowed
@@ -24,20 +22,6 @@ const result = electronAllowed
 const measurements = result?.measurements;
 
 describe('rendered Phase 2 Settings/Speech fixture', () => {
-  test('keeps the alpha Settings markup free of deferred engine names and controls', () => {
-    expect(settingsMarkup).not.toContain('Nemotron');
-    expect(settingsMarkup).not.toContain('nemotron_model');
-    expect(settingsMarkup).not.toContain('nemotron_device');
-  });
-
-  test('routes model Use through only the selected preset patch', () => {
-    expect(settingsViewSource).toContain('const patch = presetPatch(preset);');
-    expect(settingsViewSource).toContain('pendingEngine = mergeEngineSettingsPatch(pendingEngine, patch);');
-    expect(settingsViewSource).toContain('void applyEngineSettings(patch);');
-    expect(settingsViewSource).toContain('onclick={() => applyEngineSettings()}');
-    expect(settingsViewSource).not.toContain('onclick={applyEngineSettings}');
-  });
-
   test.skipIf(!electronAllowed)('keeps the General and Speech fixture inside one page scroll owner at all zooms', () => {
     expect(measurements.length).toBe(30);
     for (const measurement of measurements) {

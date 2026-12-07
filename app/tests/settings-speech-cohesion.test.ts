@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { settingsSource } from './support/settings-surface';
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
 }
 
-const settings = source('../src/renderer/app/views/SettingsView.svelte');
+const settings = settingsSource();
 const chooser = source('../src/renderer/app/components/SpeechModelChooser.svelte');
 const modelSheet = source('../src/renderer/app/components/SpeechModelSelectionSheet.svelte');
 const group = source('../src/renderer/app/components/SettingsGroup.svelte');
@@ -52,8 +53,8 @@ describe('Settings engine and speech controls', () => {
     expect(chooser).toContain('presetMatchesCurrentEngine');
     expect(chooser).toContain('presetMatchesPreparationTarget');
     expect(chooser).toContain('presetIsPreparing');
-    expect(settings).toContain('{preparationFailed}');
-    expect(settings).toContain('modelDownload={currentServerSnapshot?.modelDownload}');
+    expect(settings).toContain('preparationFailed={engine.preparationFailed}');
+    expect(settings).toContain('modelDownload={engine.currentServerSnapshot?.modelDownload}');
   });
 
   test('stages model choices and retains explicit apply, retry, and revert behavior', () => {
@@ -61,7 +62,7 @@ describe('Settings engine and speech controls', () => {
     expect(settings).toContain('const patch = presetPatch(preset);');
     expect(settings).toContain('pendingEngine = mergeEngineSettingsPatch(pendingEngine, patch);');
     expect(settings).toContain('async function applyEngineSettings(requestedPatch: Record<string, unknown> = pendingEngine)');
-    expect(settings).toContain('onclick={() => applyEngineSettings()}');
+    expect(settings).toContain('onclick={() => engine.applyEngineSettings()}');
     expect(settings).toContain('function revertEngineSettings()');
     expect(settings).toContain('void applyEngineSettings(patch);');
     expect(modelSheet).toContain('onUse(draftPreset);');
@@ -78,9 +79,9 @@ describe('Settings engine and speech controls', () => {
 
   test('keeps compatibility controls and attention-aware Advanced disclosure', () => {
     expect(settings).toContain('title="Advanced"');
-    expect(settings).toContain('summary={advancedSettingsSummary}');
-    expect(settings).toContain('open={advancedSettingsNeedAttention}');
-    expect(settings).toContain('open={troubleshootingNeedsAttention}');
+    expect(settings).toContain('summary={engine.advancedSettingsSummary}');
+    expect(settings).toContain('open={engine.advancedSettingsNeedAttention}');
+    expect(settings).toContain('open={engine.troubleshootingNeedsAttention}');
     expect(settings).toContain('id="compatibility-controls"');
     expect(settings).not.toContain("updateEngineSetting('whisper_model'");
     expect(settings).toContain("'whisper_device'");
