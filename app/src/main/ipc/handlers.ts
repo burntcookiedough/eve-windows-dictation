@@ -22,6 +22,7 @@ import { getSetting, getSettings, updateSetting } from '../services/settings.js'
 import { applyMainWindowAppearance } from '../windows/main.js';
 import {
   getServerSettings,
+  removeDownloadedModels,
   updateServerSettings,
 } from '../services/server-settings.js';
 import { startHotkeyCapture, cancelHotkeyCapture } from '../services/hotkey.js';
@@ -419,6 +420,10 @@ export function setupIpcHandlers(
       return updateServerSettings(patch, getServerApiUrl());
     }
   );
+
+  ipcMain.handle(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS, async (_event, request: unknown) => {
+    return removeDownloadedModels(request, getServerApiUrl());
+  });
 
   // Notify-only release update check
   ipcMain.handle(IPC_CHANNELS.RELEASE_UPDATE_GET, () => {

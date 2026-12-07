@@ -210,6 +210,44 @@ class ModelRuntime:
             generation.drained.clear()
             return SessionLease(self, generation, session)
 
+    async def run_while_idle(
+        self,
+        work: Callable[[frozenset[ModelId]], _SnapshotValue],
+    ) -> _SnapshotValue:
+        """Run model-cache work in a thread while no model can be prepared.
+
+        ``work`` receives every model a generation still holds. Holding the
+        preparation lock keeps those generations fixed and makes a later
+        preparation wait, so a download can't race the work. Raises
+        ``RuntimeError`` while a model is starting, preparing, or stopping.
+        """
+
+        with self._state_lock:
+            if self._shutting_down or self._preparation_reserved or self._prepare_lock.locked():
+                raise RuntimeError("A speech model is loading")
+        async with self._prepare_lock:
+            with self._state_lock:
+                generations = [g for g in (self._active, *self._draining.values()) if g is not None]
+                # The configured ID and the folder actually loaded, which can differ.
+                in_use = frozenset(
+                    item
+                    for g in generations
+                    for item in (g.config.model, g.model.info.model_path)
+                    if item
+                )
+            worker = asyncio.ensure_future(asyncio.to_thread(work, in_use))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # The thread can't be stopped. Keep the lock until it finishes
+                # so no preparation overlaps the work, then propagate.
+                while not worker.done():
+                    try:
+                        await asyncio.wait({worker})
+                    except asyncio.CancelledError:
+                        pass
+                raise
+
     async def prepare_and_activate(
         self,
         config: WhisperConfig,

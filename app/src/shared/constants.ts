@@ -82,6 +82,7 @@ export const IPC_CHANNELS = {
   // Server settings (REST API proxy)
   GET_SERVER_SETTINGS: 'server:get-settings',
   UPDATE_SERVER_SETTINGS: 'server:update-settings',
+  REMOVE_DOWNLOADED_MODELS: 'server:remove-downloaded-models',
 
   // Notify-only release update check
   RELEASE_UPDATE_GET: 'release-update:get',
