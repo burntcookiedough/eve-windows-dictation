@@ -20,7 +20,7 @@ Run the root baseline checks on every change, plus the matching area checks:
 
 | Changed Area | Working Dir | Local-Safe PowerShell Commands |
 | --- | --- | --- |
-| **All changes (baseline)** | Repo root | `python scripts/version.py check`<br>`git diff --check` |
+| **All changes (baseline)** | Repo root | `python scripts/version.py check`<br>`python scripts/check_file_sizes.py`<br>`git diff --check` |
 | **`app/`** (Electron, Svelte, shared contracts) | `app/` | Fresh checkout: `bun install --frozen-lockfile`<br>Focused test: `bun test tests/<file>.test.ts`<br>Static checks: `bun run typecheck`; `bun run build` |
 | **`app/src/main/index.ts` or `App.svelte`** | `app/` | Find affected non-rendered tests:<br>`Get-ChildItem tests -File \| Select-String -List -Pattern 'index\.ts\|App\.svelte' \| Where-Object Path -NotMatch 'rendered'`<br>Update stubs if needed and run each matching `bun test tests/<file>`. |
 | **`server/`** (FastAPI, WebSockets, transcription) | `server/` | Prepare env: `uv sync --python 3.11 --extra whisper --group dev --frozen`<br>Focused test: `uv run --no-sync pytest tests/<test_file>.py`<br>Full suite & lint: `uv run --no-sync pytest`; `uv run --no-sync ruff check` |
