@@ -11,9 +11,7 @@ import type {
   ServerDiagnostics,
   ModelDownloadState,
   EngineStatus,
-  ServerRuntimeFingerprint,
 } from '../../shared/types.js';
-import { diagnosticModelFailureCode } from './diagnostics-report.js';
 import {
   matchesExpectedRuntime,
   type HealthState,
@@ -56,9 +54,9 @@ import {
   classifyGpuModelError,
   gpuStartupFinished,
   gpuStartupTimeoutNotice,
-  withGpuFallbackDiagnostics,
 } from './server-gpu-fallback.js';
 import { fetchHealthState, waitForHealthy } from './server-health-probe.js';
+import { HealthSnapshot, serverStatePayload } from './server-health-snapshot.js';
 import { ServerLogCapture } from './server-log-capture.js';
 
 export type { ServerManagerDeps };
@@ -89,14 +87,26 @@ export class ServerManager {
   private mainWindow: BrowserWindow | null = null;
   private managed = false; // Whether we spawned the server (production) vs detected it (dev)
   private startedAt: number | null = null;
-  private serverVersion: string | null = null;
-  private diagnostics: ServerDiagnostics | null = null;
-  private modelDownload: ModelDownloadState | null = null;
-  private engineStatus: EngineStatus | null = null;
-  private runtime: ServerRuntimeFingerprint | null = null;
+  private readonly snapshot = new HealthSnapshot();
   private runningRuntimeIdentity: ExpectedRuntimeIdentity | null = null;
   private pasteReadiness: PasteReadiness | undefined;
   private gpuFallbackNotice: GpuFallbackNotice | null = null;
+
+  private get diagnostics(): ServerDiagnostics | null {
+    return this.snapshot.diagnostics;
+  }
+
+  private set diagnostics(value: ServerDiagnostics | null) {
+    this.snapshot.diagnostics = value;
+  }
+
+  private get engineStatus(): EngineStatus | null {
+    return this.snapshot.engineStatus;
+  }
+
+  private set engineStatus(value: EngineStatus | null) {
+    this.snapshot.engineStatus = value;
+  }
 
   private async expectedRuntime(): Promise<{
     identity: ExpectedRuntimeIdentity;
@@ -229,10 +239,7 @@ export class ServerManager {
           this.stopHealthPolling();
           this.childProcess = null;
           this.pidFile = null;
-          this.setRuntime(undefined);
-          this.setEngineStatus(undefined);
-          this.setModelDownload(undefined);
-          this.setDiagnostics(undefined);
+          this.snapshot.clear();
           this.updateStatus('error', 'Server process exited unexpectedly');
           await this.replaceRuntimeLease(null, [], false);
           return;
@@ -262,10 +269,7 @@ export class ServerManager {
         if (!health.healthy) {
           if (this.status === 'running') {
             log.warn('Server health check failed');
-            this.setDiagnostics(undefined);
-            this.setModelDownload(undefined);
-            this.setEngineStatus(undefined);
-            this.setRuntime(undefined);
+            this.snapshot.clear();
             this.updateStatus('error', 'Health check failed');
           }
           return;
@@ -282,14 +286,11 @@ export class ServerManager {
           this.status = 'running';
           this.currentError = null;
         }
-        const diagnosticsChanged = this.setDiagnostics(health.diagnostics);
-        const downloadChanged = this.setModelDownload(health.modelDownload);
-        const engineChanged = this.setEngineStatus(health.engineStatus);
-        const runtimeChanged = this.setRuntime(health.runtime);
-        let shouldBroadcast = recovered || diagnosticsChanged || downloadChanged || engineChanged || runtimeChanged;
+        const snapshotChanged = this.snapshot.apply(health);
+        let shouldBroadcast = recovered || snapshotChanged;
 
-        if (health.version && health.version !== this.serverVersion) {
-          this.serverVersion = health.version;
+        if (health.version && health.version !== this.snapshot.version) {
+          this.snapshot.version = health.version;
           shouldBroadcast = true;
         }
 
@@ -319,54 +320,10 @@ export class ServerManager {
     }
   }
 
-  private setDiagnostics(next?: ServerDiagnostics): boolean {
-    const nextValue = next ?? null;
-    const currentSerialized = JSON.stringify(this.diagnostics);
-    const nextSerialized = JSON.stringify(nextValue);
-    if (currentSerialized === nextSerialized) {
-      return false;
-    }
-    this.diagnostics = nextValue;
-    return true;
-  }
-
-  private setRuntime(next?: ServerRuntimeFingerprint): boolean {
-    const value = next ?? null;
-    if (JSON.stringify(this.runtime) === JSON.stringify(value)) return false;
-    this.runtime = value;
-    return true;
-  }
-
-  private setModelDownload(next?: ModelDownloadState): boolean {
-    const nextValue = next ?? null;
-    const currentSerialized = JSON.stringify(this.modelDownload);
-    const nextSerialized = JSON.stringify(nextValue);
-    if (currentSerialized === nextSerialized) {
-      return false;
-    }
-    this.modelDownload = nextValue;
-    return true;
-  }
-
   private async isOwnedServerProcess(pid: number, recordedStartedAt: number): Promise<boolean> {
     if (this.childProcess?.pid === pid) return true;
     if (this.deps?.isOwnedServerProcess) return this.deps.isOwnedServerProcess(pid, recordedStartedAt);
     return queryOwnedServerProcess(pid, recordedStartedAt);
-  }
-
-  private setEngineStatus(next?: EngineStatus): boolean {
-    const nextValue = next ?? null;
-    if (JSON.stringify(this.engineStatus) === JSON.stringify(nextValue)) {
-      return false;
-    }
-    if (nextValue?.status === 'error') {
-      const code = diagnosticModelFailureCode(nextValue.error_code);
-      if (this.engineStatus?.status !== 'error' || diagnosticModelFailureCode(this.engineStatus.error_code) !== code) {
-        log.warn('Speech model preparation failed', { code });
-      }
-    }
-    this.engineStatus = nextValue;
-    return true;
   }
 
   /**
@@ -403,32 +360,19 @@ export class ServerManager {
    * Get current server state payload.
    */
   getState(errorOverride?: string): ServerStatePayload {
-    const uptime =
-      this.status === 'running' && this.startedAt
-        ? Date.now() - this.startedAt
-        : undefined;
-
-    return {
-      status: this.status,
-      pid: this.pidFile?.pid,
-      port: this.pidFile?.port,
-      version: this.serverVersion ?? undefined,
-      uptime,
-      error: errorOverride ?? (this.currentError ?? undefined),
-      wsUrl: this.pidFile?.port
-        ? `ws://localhost:${this.pidFile.port}/transcribe`
-        : undefined,
-      managed: this.managed,
-      engineStatus: this.engineStatus ?? undefined,
-      diagnostics: withGpuFallbackDiagnostics(this.diagnostics, this.gpuFallbackNotice, {
+    return serverStatePayload(
+      {
         status: this.status,
-        engineStatus: this.engineStatus,
-        runtime: this.runtime,
-      }) ?? undefined,
-      modelDownload: this.modelDownload ?? undefined,
-      runtime: this.runtime ?? undefined,
-      pasteReadiness: this.pasteReadiness,
-    };
+        currentError: this.currentError,
+        pidFile: this.pidFile,
+        startedAt: this.startedAt,
+        managed: this.managed,
+        pasteReadiness: this.pasteReadiness,
+      },
+      this.snapshot,
+      this.gpuFallbackNotice,
+      errorOverride,
+    );
   }
 
   /**
@@ -448,11 +392,8 @@ export class ServerManager {
     const pidData = this.readPidFile();
     if (!pidData) {
       log.info('No PID file found');
-      this.serverVersion = null;
-      this.setDiagnostics(undefined);
-      this.setModelDownload(undefined);
-      this.setEngineStatus(undefined);
-      this.setRuntime(undefined);
+      this.snapshot.version = null;
+      this.snapshot.clear();
       this.updateStatus('stopped');
       return false;
     }
@@ -461,11 +402,8 @@ export class ServerManager {
     if (!this.isProcessAlive(pidData.pid)) {
       log.info('PID file exists but process is dead, cleaning up');
       removeStalePidFile(this.getPidFilePath());
-      this.serverVersion = null;
-      this.setDiagnostics(undefined);
-      this.setModelDownload(undefined);
-      this.setEngineStatus(undefined);
-      this.setRuntime(undefined);
+      this.snapshot.version = null;
+      this.snapshot.clear();
       this.updateStatus('stopped');
       return false;
     }
@@ -482,11 +420,8 @@ export class ServerManager {
     const health = await this.getHealthState(pidData.port);
     if (!health.healthy) {
       log.warn('Server process alive but not responding to health checks');
-      this.serverVersion = null;
-      this.setDiagnostics(undefined);
-      this.setModelDownload(undefined);
-      this.setEngineStatus(undefined);
-      this.setRuntime(undefined);
+      this.snapshot.version = null;
+      this.snapshot.clear();
       this.updateStatus('error', 'Server not responding');
       return false;
     }
@@ -538,11 +473,8 @@ export class ServerManager {
     await this.replaceRuntimeLease(adoptedLease, [pidData.pid], true);
     this.pidFile = pidData;
     this.startedAt = pidData.startedAt;
-    this.serverVersion = health.version ?? null;
-    this.setDiagnostics(health.diagnostics);
-    this.setModelDownload(health.modelDownload);
-    this.setEngineStatus(health.engineStatus);
-    this.setRuntime(health.runtime);
+    this.snapshot.version = health.version ?? null;
+    this.snapshot.apply(health);
     this.runningRuntimeIdentity = expected;
     this.managed = false; // The server was detected rather than spawned by Eve.
     this.processGeneration += 1;
@@ -656,11 +588,8 @@ export class ServerManager {
           await this.replaceRuntimeLease(adoptedLease, [existingPid.pid], true);
           this.pidFile = existingPid;
           this.startedAt = existingPid.startedAt;
-          this.serverVersion = health.version ?? null;
-          this.setDiagnostics(health.diagnostics);
-          this.setModelDownload(health.modelDownload);
-          this.setEngineStatus(health.engineStatus);
-          this.setRuntime(health.runtime);
+          this.snapshot.version = health.version ?? null;
+          this.snapshot.apply(health);
           this.runningRuntimeIdentity = expectedRuntime?.identity ?? null;
           this.managed = false;
           this.processGeneration += 1;
@@ -745,11 +674,8 @@ export class ServerManager {
     log.info('Starting server', { command: serverCmd.command, cwd: serverCmd.cwd });
     this.updateStatus('starting');
     this.managed = true;
-    this.serverVersion = null;
-    this.setDiagnostics(undefined);
-    this.setModelDownload(undefined);
-    this.setEngineStatus(undefined);
-    this.setRuntime(undefined);
+    this.snapshot.version = null;
+    this.snapshot.clear();
     this.logCapture.reset();
     await this.replaceRuntimeLease(processLease, [], false);
     if (this.cleaningUp) {
@@ -875,11 +801,8 @@ export class ServerManager {
         this.stopHealthPolling();
         this.pidFile = null;
         this.startedAt = null;
-        this.serverVersion = null;
-        this.setDiagnostics(undefined);
-        this.setModelDownload(undefined);
-        this.setEngineStatus(undefined);
-        this.setRuntime(undefined);
+        this.snapshot.version = null;
+        this.snapshot.clear();
 
         void releaseProcessLease();
 
@@ -921,11 +844,8 @@ export class ServerManager {
         this.stopHealthPolling();
         this.pidFile = null;
         this.startedAt = null;
-        this.serverVersion = null;
-        this.setDiagnostics(undefined);
-        this.setModelDownload(undefined);
-        this.setEngineStatus(undefined);
-        this.setRuntime(undefined);
+        this.snapshot.version = null;
+        this.snapshot.clear();
 
         void releaseProcessLease(true);
 
@@ -1003,11 +923,8 @@ export class ServerManager {
       if (!immediateGpuFallback) {
         this.pidFile = pidData;
         this.startedAt = pidData.startedAt;
-        this.serverVersion = health.version ?? null;
-        this.setDiagnostics(health.diagnostics);
-        this.setModelDownload(health.modelDownload);
-        this.setEngineStatus(health.engineStatus);
-        this.setRuntime(health.runtime);
+        this.snapshot.version = health.version ?? null;
+        this.snapshot.apply(health);
         this.runningRuntimeIdentity = effectiveExpectedIdentity;
         this.updateStatus('running');
         this.startHealthPolling(pidData.port, gpuStartupFinished(health) ? undefined : gpuDeadline,
@@ -1194,11 +1111,8 @@ export class ServerManager {
       this.childProcess = null;
       this.pidFile = null;
       this.startedAt = null;
-      this.serverVersion = null;
-      this.setDiagnostics(undefined);
-      this.setModelDownload(undefined);
-      this.setEngineStatus(undefined);
-      this.setRuntime(undefined);
+      this.snapshot.version = null;
+      this.snapshot.clear();
       this.activeRuntimeLease = null;
 
       if (lease) {
