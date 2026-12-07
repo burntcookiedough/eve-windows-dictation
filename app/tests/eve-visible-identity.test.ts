@@ -11,12 +11,25 @@ import { getModelProgressView } from '../src/shared/model-progress.js';
 import { DEFAULT_SETTINGS, type GpuPackState } from '../src/shared/types.js';
 import { loadSvelte } from './support/load-svelte.js';
 import { mainFunctions, recordingGlobals } from './support/recording-shell.js';
+import { SETTINGS_SURFACE_FILES } from './support/settings-surface.js';
 
 const APP_ROOT = path.resolve(import.meta.dir, '..');
 const handlersModuleUrl = new URL('../src/main/ipc/handlers.ts', import.meta.url).href;
 const bootstrapModuleUrl = new URL('../src/main/bootstrap.ts', import.meta.url).href;
 const appIconModuleUrl = new URL('../src/main/services/app-icon.ts', import.meta.url).href;
 const trayModuleUrl = new URL('../src/main/services/tray.ts', import.meta.url).href;
+
+const VISIBLE_PRODUCT_FILES = [
+  'src/main/bootstrap.ts',
+  'src/main/index.ts',
+  'src/main/services/diagnostics-report.ts',
+  'src/main/services/tray.ts',
+  'src/renderer/app/components/TitleBar.svelte',
+  'src/renderer/app/index.html',
+  ...SETTINGS_SURFACE_FILES,
+  'src/renderer/overlay/index.html',
+  'src/shared/model-progress.ts',
+];
 
 const tempDirs: string[] = [];
 afterAll(() => {
@@ -45,6 +58,15 @@ function runIsolatedElectronScript<T>(scriptBody: string): T {
 }
 
 describe('Eve visible identity', () => {
+  // Deliberate branding ban across active user-facing surfaces (covers error/fallback
+  // branches not rendered individually so legacy "Murmur" copy cannot slip back in).
+  test('keeps legacy branding out of active user-facing surfaces', () => {
+    for (const relativePath of VISIBLE_PRODUCT_FILES) {
+      const contents = readFileSync(path.join(APP_ROOT, relativePath), 'utf8');
+      expect(contents).not.toContain('Murmur');
+    }
+  });
+
   // Static HTML entry documents have no executable module surface in Bun without launching Electron/Vite.
   test.each([
     ['src/renderer/app/index.html', '<title>Eve</title>'],
