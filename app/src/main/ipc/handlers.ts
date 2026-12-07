@@ -146,7 +146,7 @@ export function setupIpcHandlers(
     IPC_CHANNELS.UPDATE_SETTING,
     (_event, key: keyof Settings, value: Settings[keyof Settings]) => {
       // Removed settings must not reappear in the store.
-      if (!Object.hasOwn(DEFAULT_SETTINGS, key)) {
+      if (!Object.hasOwn(DEFAULT_SETTINGS, key) || key === 'firstRunCompleted') {
         throw new TypeError('Unknown setting');
       }
       if (key === 'delivery' && !DELIVERY_MODES.includes(value as DeliveryMode)) {

@@ -25,7 +25,12 @@ const internalStore = new Store<{
 
 // Save translated settings together before the defaulted store writes missing keys.
 const savedSettings = new Store<Record<string, unknown>>({ name: 'settings' });
-const migratedSettings = migrateLegacySettings(savedSettings.store);
+const previousSettings = savedSettings.store;
+const migratedSettings = migrateLegacySettings(previousSettings);
+// Profiles from before onboarding already have a saved hotkey, including the default.
+if (!Object.hasOwn(previousSettings, 'firstRunCompleted') && Object.hasOwn(previousSettings, 'hotkey')) {
+  migratedSettings.firstRunCompleted = true;
+}
 if (Object.keys(migratedSettings).length > 0) savedSettings.set(migratedSettings);
 
 const store = new Store<Settings>({
@@ -102,6 +107,7 @@ export function getSettings(): Settings {
     appendSpace: store.get('appendSpace'),
     spokenLineBreaks: store.get('spokenLineBreaks'),
     selectedDeviceId: store.get('selectedDeviceId'),
+    firstRunCompleted: store.get('firstRunCompleted') === true,
     launchOnBoot: store.get('launchOnBoot'),
     startMinimized: store.get('startMinimized'),
     appearance: store.get('appearance') === 'light' ? 'light' : 'dark',

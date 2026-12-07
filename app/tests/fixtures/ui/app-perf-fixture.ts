@@ -125,7 +125,7 @@ const serverState: ServerStatePayload = {
 };
 
 const api: Partial<Window['murmurMain']> = {
-  getSettings: async () => structuredClone(DEFAULT_SETTINGS),
+  getSettings: async () => ({ ...structuredClone(DEFAULT_SETTINGS), firstRunCompleted: true }),
   getAppVersion: async () => 'fixture',
   getHotkeyDisplayName: async (hotkey) => (hotkey.shiftKey ? 'Ctrl+Shift+Win' : 'Ctrl+Win'),
   getServerStatus: async () => serverState,
