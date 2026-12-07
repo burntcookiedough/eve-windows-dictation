@@ -452,7 +452,6 @@ function Assert-DataResetOutcome {
             throw "Delete all Eve data removed or changed data it must keep: $(Split-Path -Leaf $kept.Key)"
         }
     }
-    if (@(Get-ChildItem -LiteralPath $env:HF_HUB_CACHE -Directory -Filter 'models--*').Count -eq 0) { throw 'The shared Hugging Face model cache is empty after the data reset.' }
 }
 
 function Invoke-DataResetCase {
@@ -489,9 +488,17 @@ function Invoke-DataResetCase {
     New-Item -ItemType Directory -Path (Split-Path -Parent $legacySentinel), (Split-Path -Parent $exportSentinel) | Out-Null
     Set-Content -LiteralPath $legacySentinel -Value 'eve-338-legacy-murmur-profile' -NoNewline
     Set-Content -LiteralPath $exportSentinel -Value 'eve-338-outside-export' -NoNewline
+    # A re-download would refill the model cache, so only this file proves the reset kept it.
+    $modelDir = @(Get-ChildItem -LiteralPath $env:HF_HUB_CACHE -Directory -Filter 'models--*')[0]
+    if (-not $modelDir) { throw 'The shared Hugging Face model cache is empty before the data reset.' }
+    $modelSentinel = Join-Path $modelDir.FullName 'eve-338-reset-sentinel.txt'
+    Set-Content -LiteralPath $modelSentinel -Value 'eve-338-shared-model-cache' -NoNewline
     $script:DataReset = @{
         Marker = $marker; ProfileSentinel = $profileSentinel; GpuPack = $gpuPack
-        Kept = @{ (Join-Path $script:CacheRoot 'installer-lifecycle-sentinel.txt') = 'eve-alpha7-cache-sentinel'; $legacySentinel = 'eve-338-legacy-murmur-profile'; $exportSentinel = 'eve-338-outside-export' }
+        Kept = @{
+            (Join-Path $script:CacheRoot 'installer-lifecycle-sentinel.txt') = 'eve-alpha7-cache-sentinel'; $modelSentinel = 'eve-338-shared-model-cache'
+            $legacySentinel = 'eve-338-legacy-murmur-profile'; $exportSentinel = 'eve-338-outside-export'
+        }
     }
 
     # Delete all Eve data confirms, quits and writes this authorization before relaunch. The next
