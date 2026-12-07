@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateLegacySettings } from '../src/main/services/settings-migration.js';
+import { DEFAULT_SETTINGS } from '../src/shared/types.js';
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const settingsModuleUrl = new URL('../src/main/services/settings.ts', import.meta.url).href;
@@ -169,6 +170,35 @@ test('migrates a synthetic settings file on startup and preserves values across 
       appendPeriod: false,
       delivery: 'history_only',
     });
+  } finally {
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('fresh setup stays available until completion and stays dismissed after reopen', () => {
+  const userDataDir = mkdtempSync(join(tmpdir(), 'eve-setup-settings-'));
+  const completed = '(svc) => svc.getSettings().firstRunCompleted';
+  try {
+    expect(runSettingsSession(userDataDir, completed)).toBeFalse();
+    expect(runSettingsSession(userDataDir, completed)).toBeFalse();
+    runSettingsSession(userDataDir, '(svc) => svc.updateSetting("firstRunCompleted", true)');
+    expect(runSettingsSession(userDataDir, completed)).toBeTrue();
+  } finally {
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('upgrading an initialized profile keeps setup dismissed and preserves the shortcut', () => {
+  const userDataDir = mkdtempSync(join(tmpdir(), 'eve-setup-upgrade-'));
+  const hotkey = { ...DEFAULT_SETTINGS.hotkey, altKey: true };
+  try {
+    writeFileSync(join(userDataDir, 'settings.json'), JSON.stringify({ hotkey }));
+    for (let launch = 0; launch < 2; launch++) {
+      expect(runSettingsSession(userDataDir, '(svc) => svc.getSettings()')).toMatchObject({
+        firstRunCompleted: true,
+        hotkey,
+      });
+    }
   } finally {
     rmSync(userDataDir, { recursive: true, force: true });
   }

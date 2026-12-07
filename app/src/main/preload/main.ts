@@ -16,6 +16,8 @@ import type {
   InsightsRange,
   InsightsResponse,
   Settings,
+  SetupAction,
+  SetupPracticeUpdate,
   Hotkey,
   ServerStatePayload,
   ServerLogEntry,
@@ -52,6 +54,20 @@ const murmurMainAPI = {
     const handler = (_event: Electron.IpcRendererEvent, settings: Settings) => callback(settings);
     ipcRenderer.on(IPC_CHANNELS.SETTINGS_CHANGED, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, handler);
+  },
+
+  enterSetup: (): Promise<number> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.SETUP_ACTION, 'enter');
+  },
+
+  setupAction: (action: SetupAction, visitId: number): Promise<void> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.SETUP_ACTION, action, visitId);
+  },
+
+  onSetupPracticeUpdate: (callback: (visitId: number, update: SetupPracticeUpdate) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, visitId: number, update: SetupPracticeUpdate) => callback(visitId, update);
+    ipcRenderer.on(IPC_CHANNELS.SETUP_PRACTICE_UPDATE, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.SETUP_PRACTICE_UPDATE, handler);
   },
 
   onAudioLevel: (callback: (level: number) => void): (() => void) => {
@@ -298,6 +314,7 @@ const murmurMainAPI = {
   // Cleanup
   removeAllListeners: () => {
     ipcRenderer.removeAllListeners(IPC_CHANNELS.SETTINGS_CHANGED);
+    ipcRenderer.removeAllListeners(IPC_CHANNELS.SETUP_PRACTICE_UPDATE);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.STATE_AUDIO_LEVEL);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.HISTORY_NEW_ENTRY);
     ipcRenderer.removeAllListeners(IPC_CHANNELS.HISTORY_RETENTION_PRUNED);
