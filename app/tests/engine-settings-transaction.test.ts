@@ -7,7 +7,7 @@ import {
   shouldDisableEngineRevert,
   shouldRefreshCommittedSettings,
 } from '../src/renderer/app/engine-settings-transaction.js';
-import { readFileSync } from 'node:fs';
+import { settingsSource } from './support/settings-surface';
 
 describe('Engine settings transaction UI', () => {
   test('reconciles only the submitted values and preserves later staged edits', () => {
@@ -65,10 +65,7 @@ describe('Engine settings transaction UI', () => {
   });
 
   test('keeps Retry/Revert transactional in the settings surface', () => {
-    const settingsView = readFileSync(
-      new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url),
-      'utf8',
-    );
+    const settingsView = settingsSource();
 
     expect(settingsView).toContain('enginePreparationRequested = true');
     expect(settingsView).toContain('await confirmEnginePreparationStatus()');
@@ -76,7 +73,7 @@ describe('Engine settings transaction UI', () => {
     expect(settingsView).toContain('await loadServerSettings()');
     expect(settingsView).toContain('function revertEngineSettings()');
     expect(settingsView).toContain('pendingEngine = {};');
-    expect(settingsView).toContain('disabled={engineApplying || engineRevertDisabled}');
+    expect(settingsView).toContain('disabled={engine.engineApplying || engine.engineRevertDisabled}');
     expect(settingsView).toContain('recoverInterruptedManagedPreparation');
     expect(settingsView).toContain('if (recovery.message) engineApplyError = recovery.message;');
     expect(settingsView).toContain('data-settings-readiness role="alert"');

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { settingsMarkup, settingsSource } from './support/settings-surface';
 import type { ModelCatalogItem } from '../src/shared/types';
 import { hasPendingCompatibilityChanges, presetDownloadLabel, presetIsPreparing, presetMatchesCurrentEngine, presetMatchesReadyEngine, presetPatch, speechModelPresetsFromCatalog, stagedPresetFromPending } from '../src/renderer/app/speech-model-presets';
 
@@ -77,8 +78,8 @@ describe('speech model presets', () => {
   });
 
   test('keeps selection and preparation explicit in the Settings surface', () => {
-    const settings = readFileSync(new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url), 'utf8');
-    const settingsMarkup = settings.replace(/<script[\s\S]*?<\/script>/, '');
+    const settings = settingsSource();
+    const markup = settingsMarkup();
     const chooser = readFileSync(new URL('../src/renderer/app/components/SpeechModelChooser.svelte', import.meta.url), 'utf8');
     const modelSheet = readFileSync(new URL('../src/renderer/app/components/SpeechModelSelectionSheet.svelte', import.meta.url), 'utf8');
     const transaction = readFileSync(new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url), 'utf8');
@@ -103,10 +104,10 @@ describe('speech model presets', () => {
     expect(transaction).toContain("status.pending?.status === 'error'");
     expect(settings).toContain('selectReadinessFailure(currentServerSnapshot)');
     expect(modelSheet).toContain("? 'retry preparation' : 'use model'");
-    expect(settingsMarkup).not.toContain('Nemotron');
-    expect(settingsMarkup).not.toContain('nemotron_model');
-    expect(settingsMarkup).not.toContain('nemotron_device');
-    expect(settingsMarkup).not.toContain('unload_before_swap');
+    expect(markup).not.toContain('Nemotron');
+    expect(markup).not.toContain('nemotron_model');
+    expect(markup).not.toContain('nemotron_device');
+    expect(markup).not.toContain('unload_before_swap');
     expect(settings).toContain("'whisper_language'");
     const config = readFileSync(new URL('../../server/src/config.py', import.meta.url), 'utf8');
     expect(config).toContain('model_setting_options');
@@ -116,7 +117,7 @@ describe('speech model presets', () => {
     // Speech model is the only model selector.
     expect(settings).not.toContain("options={toDropdownOptions(getOptions('whisper_model'))}");
     expect(settings).not.toContain("updateEngineSetting('whisper_model', value)");
-    expect(settings).toContain('!stagedPreset');
+    expect(settings).toContain('!engine.stagedPreset');
     expect(settings).toContain('function revertEngineSettings()');
     expect(settings).toContain('pendingEngine = {};');
   });

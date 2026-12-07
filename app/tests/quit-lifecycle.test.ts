@@ -293,9 +293,9 @@ test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process re
 });
 
 test('Settings permits retry after cancellation or an IPC error and blocks repeats after confirmation', async () => {
-  const markup = readFileSync(new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url), 'utf8');
+  const markup = readFileSync(new URL('../src/renderer/app/views/settings/AppSettings.svelte', import.meta.url), 'utf8');
   const script = markup.slice(markup.indexOf('>') + 1, markup.indexOf('</script>'));
-  const source = ts.createSourceFile('SettingsView.svelte.ts', script, ts.ScriptTarget.Latest, true);
+  const source = ts.createSourceFile('AppSettings.svelte.ts', script, ts.ScriptTarget.Latest, true);
   const action = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'deleteAllEveData');
   const { outputText } = ts.transpileModule(action!.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },

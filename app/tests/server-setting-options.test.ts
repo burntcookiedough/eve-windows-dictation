@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { settingsSource } from './support/settings-surface';
+import { toDropdownOptions } from '../src/renderer/app/views/settings/engine-dropdown-options';
 import { optionsForDraftWhisperDevice } from '../src/renderer/app/server-setting-options.js';
 
 describe('Server setting option compatibility metadata', () => {
@@ -35,19 +37,16 @@ describe('Server setting option compatibility metadata', () => {
   });
 
   test('keeps disabled-option reasons accessible through compatibility selects', () => {
-    const settingsView = readFileSync(
-      new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url),
-      'utf8',
-    );
+    const settingsView = settingsSource();
+    expect(toDropdownOptions([
+      { value: 'float16', label: 'float16', disabled: true, reason: 'Not supported on cpu.' },
+    ])).toEqual([{ value: 'float16', label: 'float16', disabled: true, description: 'Not supported on cpu.' }]);
     const dropdown = readFileSync(
       new URL('../src/renderer/app/components/EveDropdown.svelte', import.meta.url),
       'utf8',
     );
 
     expect(settingsView).toContain('<EveDropdown');
-    expect(settingsView).toContain('toDropdownOptions');
-    expect(settingsView).toContain('disabled: option.disabled');
-    expect(settingsView).toContain('description: option.reason');
     expect(settingsView).toContain('getWhisperComputeOptions()');
     expect(settingsView).not.toContain('disabledOptionReasons');
     expect(settingsView).not.toContain('data-setting-option-reason');

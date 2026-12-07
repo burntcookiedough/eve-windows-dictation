@@ -1,0 +1,398 @@
+/*
+ * Styles shared by the Settings sections and sheets. The wrapper keeps each rule
+ * on the Settings surface, including sheets mounted outside .settings-view.
+ */
+:is(.settings-view, .sheet-layer) {
+  .settings-link,
+  .settings-segment {
+    appearance: none;
+    border: 0;
+    border-radius: 0;
+    padding: 2px 0;
+    background: transparent;
+    color: var(--fg2, #9b9b9b);
+    font: inherit;
+    font-size: 11px;
+    line-height: 1.5;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    transition: color 180ms ease, text-decoration-color 180ms ease;
+  }
+
+  .settings-link:hover:not(:disabled),
+  .settings-segment:hover:not(:disabled) {
+    color: var(--fg, #ececec);
+    text-decoration-color: currentColor;
+  }
+
+  .settings-link:focus-visible,
+  .settings-segment:focus-visible {
+    outline: 1px solid var(--fg, #ececec);
+    outline-offset: 3px;
+  }
+
+  .settings-link:disabled,
+  .settings-segment:disabled {
+    color: var(--fg3, #565656);
+    cursor: not-allowed;
+  }
+
+  .settings-hotkey {
+    color: var(--fg2, #9b9b9b);
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11.5px;
+    letter-spacing: 0.02em;
+    text-decoration-color: var(--line2, rgba(255, 255, 255, 0.14));
+  }
+
+  .settings-secondary-link {
+    color: var(--fg3, #565656);
+  }
+
+  .settings-segments {
+    display: inline-flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .settings-segment {
+    position: relative;
+    padding: 4px 0;
+    color: var(--fg3, #565656);
+    font-family: Geist, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 12.5px;
+    line-height: normal;
+    letter-spacing: normal;
+    text-decoration: none;
+    text-transform: lowercase;
+  }
+
+  .settings-segment::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 1px;
+    background: var(--fg);
+    transform: scaleX(0);
+    transition: transform .4s var(--ease);
+  }
+
+  .settings-segment.selected::after { transform: scaleX(1); }
+
+  .settings-segment:not(.selected):hover:not(:disabled) { color: var(--fg2); }
+
+  .settings-segment.selected,
+  .settings-segment[aria-pressed="true"] {
+    color: var(--fg, #ececec);
+    text-decoration-color: var(--fg2, #9b9b9b);
+  }
+
+  /* The dot marks the selected choice by shape, not only by brightness or the underline. */
+  .settings-segment::before {
+    content: '';
+    display: inline-block;
+    box-sizing: border-box;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    vertical-align: 1px;
+    opacity: 0.6;
+    transition: background-color 180ms ease, opacity 180ms ease;
+  }
+
+  .settings-segment[aria-pressed="true"]::before {
+    background: currentColor;
+    opacity: 1;
+  }
+
+  @media (forced-colors: active) {
+    .settings-segment::before {
+      forced-color-adjust: none;
+      border-color: ButtonText;
+      opacity: 1;
+    }
+
+    .settings-segment[aria-pressed="true"]::before {
+      border-color: Highlight;
+      background: Highlight;
+    }
+
+    .settings-segment::after {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
+  .settings-chevron {
+    display: inline-block;
+    margin-left: 3px;
+    font-family: "Geist", "Segoe UI Variable", sans-serif;
+    font-size: 15px;
+    line-height: 0.8;
+    vertical-align: -1px;
+  }
+
+  .settings-model-link {
+    font-size: 13px;
+    max-width: 100%;
+    overflow: hidden;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .settings-value-link { font-size: 13px; }
+
+  .settings-server-inline {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 9px;
+    color: var(--fg2, #9b9b9b);
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11px;
+    text-align: right;
+  }
+
+  .settings-server-inline > span:nth-child(2) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-server-inline .settings-server-restart {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .settings-state-mark {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+  }
+
+  .settings-server-inline[data-state="ready"] .settings-state-mark,
+  .settings-server-inline[data-state="running"] .settings-state-mark {
+    background: currentColor;
+  }
+
+  .settings-engine-message,
+  .settings-note,
+  .settings-vocabulary-count {
+    margin: 7px 0;
+    color: var(--fg2, #9b9b9b);
+    font-size: 11px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-engine-message[data-state="error"] {
+    color: var(--fg, #ececec);
+    border-left: 1px solid var(--fg2, #9b9b9b);
+    padding-left: 9px;
+  }
+
+  .settings-engine-message[data-state="pending"] {
+    border-left: 1px solid var(--line2, rgba(255, 255, 255, 0.14));
+    padding-left: 9px;
+  }
+
+  .settings-advanced {
+    min-width: 0;
+    padding-bottom: 9px;
+  }
+
+  .settings-troubleshooting {
+    min-width: 0;
+  }
+
+  .settings-pending-actions,
+  .settings-engine-details,
+  .settings-gpu-support,
+  .settings-diagnostics {
+    min-width: 0;
+    border-top: 1px solid var(--line, rgba(255, 255, 255, 0.07));
+    padding: 10px 0;
+  }
+
+  .settings-pending-actions p,
+  .settings-engine-details span,
+  .settings-gpu-support p {
+    color: var(--fg2, #9b9b9b);
+    font-size: 10px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-engine-details {
+    display: grid;
+    gap: 3px;
+  }
+
+  .settings-engine-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 3px 12px;
+  }
+
+  .settings-action-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .settings-gpu-heading {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    color: var(--fg, #ececec);
+    font-size: 11px;
+  }
+
+  .settings-gpu-heading span:last-child,
+  .settings-gpu-support > p,
+  .settings-gpu-support .settings-note {
+    color: var(--fg2, #9b9b9b);
+  }
+
+  .settings-gpu-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+    margin-left: auto;
+  }
+
+  .settings-gpu-remove-actions {
+    margin-top: 16px;
+  }
+
+  .settings-gpu-action {
+    flex: none;
+    margin-left: auto;
+    color: var(--fg, #ececec);
+    font-size: 11px;
+    text-decoration-color: currentColor;
+    white-space: nowrap;
+  }
+
+  .settings-gpu-support progress {
+    display: block;
+    width: 100%;
+    height: 1px;
+    margin: 8px 0;
+    appearance: none;
+    border: 0;
+    background: var(--line2, rgba(255, 255, 255, 0.14));
+  }
+
+  .settings-gpu-support progress::-webkit-progress-bar {
+    background: var(--line2, rgba(255, 255, 255, 0.14));
+  }
+
+  .settings-gpu-support progress::-webkit-progress-value {
+    background: var(--fg2, #9b9b9b);
+  }
+
+  .settings-gpu-support progress::-moz-progress-bar {
+    background: var(--fg2, #9b9b9b);
+  }
+
+  .settings-vocabulary-editor {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 132px;
+    border: 1px solid var(--line2, rgba(255, 255, 255, 0.14));
+    border-radius: 0;
+    padding: 12px;
+    background: transparent;
+    color: var(--fg, #ececec);
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 12px;
+    line-height: 1.7;
+    resize: vertical;
+  }
+
+  .settings-vocabulary-editor::placeholder {
+    color: var(--fg3, #565656);
+  }
+
+  textarea.settings-vocabulary-editor:focus-visible {
+    border-color: var(--fg2, #9b9b9b);
+    outline: none;
+  }
+
+  .settings-sheet-label {
+    display: block;
+    margin-bottom: 7px;
+    color: var(--fg3, #565656);
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .settings-primary-action {
+    min-height: 34px;
+    border: 1px solid var(--fg, #ececec);
+    border-radius: 0;
+    padding: 7px 12px;
+    background: var(--fg, #ececec);
+    color: var(--bg, #0b0b0b);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .settings-primary-action:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .settings-primary-action:focus-visible {
+    outline: 1px solid var(--fg, #ececec);
+    outline-offset: 3px;
+  }
+
+  .settings-footer-spacer {
+    flex: 1 1 auto;
+  }
+
+  @media (max-width: 480px) {
+    .settings-server-inline {
+      max-width: 182px;
+    }
+
+    .settings-action-row {
+      gap: 9px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .settings-link,
+    .settings-segment,
+    .settings-segment::before {
+      transition-duration: 1ms;
+    }
+  }
+}

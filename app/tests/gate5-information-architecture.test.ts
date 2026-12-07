@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { settingsSource } from './support/settings-surface';
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -7,7 +8,7 @@ function source(path: string): string {
 
 const appView = source('../src/renderer/app/App.svelte');
 const bottomSheet = source('../src/renderer/app/components/SettingsBottomSheet.svelte');
-const settingsView = source('../src/renderer/app/views/SettingsView.svelte');
+const settingsView = settingsSource();
 const serverView = source('../src/renderer/app/views/ServerView.svelte');
 
 describe('Gate 5 information architecture', () => {
