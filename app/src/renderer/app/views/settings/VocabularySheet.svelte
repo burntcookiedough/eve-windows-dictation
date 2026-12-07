@@ -13,9 +13,9 @@
 
   let { open, draft, hotwordsSupported, onClose }: Props = $props();
 
-  function done(): void {
-    draft.save();
-    onClose();
+  async function done(): Promise<void> {
+    // `open` is false if the sheet was dismissed while the writes were in flight.
+    if (await draft.save() && open) onClose();
   }
 </script>
 

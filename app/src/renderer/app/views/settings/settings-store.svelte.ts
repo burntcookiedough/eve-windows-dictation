@@ -26,28 +26,44 @@ export function createSettingsStore() {
     }
   }
 
-  async function updateSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
-    const previous = settings[key];
+  // Per setting: writes run in order, and `saved` is the last confirmed value.
+  type WriteQueue = { saved: Settings[keyof Settings]; unsettled: number; tail: Promise<boolean> };
+  const writes = new Map<keyof Settings, WriteQueue>();
+
+  /** Shows the value at once; resolves to whether it was saved. */
+  function write<K extends keyof Settings>(key: K, value: Settings[K], failureMessage: string): Promise<boolean> {
+    const queue = writes.get(key) ?? { saved: settings[key], unsettled: 0, tail: Promise.resolve(true) };
+    writes.set(key, queue);
     settings[key] = value;
-    try {
-      await window.murmurMain.updateSetting(key, value);
-    } catch {
-      if (settings[key] === value) {
-        settings[key] = previous;
+
+    async function send(): Promise<boolean> {
+      let saved = true;
+      try {
+        await window.murmurMain.updateSetting(key, value);
+        queue.saved = value;
+      } catch {
+        saved = false;
+        toast(failureMessage, 'error');
       }
-      toast('Eve could not save that setting', 'error');
+      queue.unsettled -= 1;
+      // A newer write, queued or made elsewhere, owns the shown value.
+      if (queue.unsettled === 0) {
+        writes.delete(key);
+        if (!saved && settings[key] === value) settings[key] = queue.saved as Settings[K];
+      }
+      return saved;
     }
+
+    queue.tail = queue.unsettled++ === 0 ? send() : queue.tail.then(send);
+    return queue.tail;
   }
 
-  async function updateLaunchOnBoot(enabled: boolean) {
-    const previous = settings.launchOnBoot;
-    settings.launchOnBoot = enabled;
-    try {
-      await window.murmurMain.updateSetting('launchOnBoot', enabled);
-    } catch {
-      settings.launchOnBoot = previous;
-      toast('Eve could not update launch on boot', 'error');
-    }
+  function updateSetting<K extends keyof Settings>(key: K, value: Settings[K]): Promise<boolean> {
+    return write(key, value, 'Eve could not save that setting');
+  }
+
+  function updateLaunchOnBoot(enabled: boolean): Promise<boolean> {
+    return write('launchOnBoot', enabled, 'Eve could not update launch on boot');
   }
 
   return {

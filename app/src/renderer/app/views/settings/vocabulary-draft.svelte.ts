@@ -25,9 +25,13 @@ export function createVocabularyDraft(store: SettingsStore) {
     vocabularyEnabledDraft = enabled;
   }
 
-  function save(): void {
-    store.updateSetting('hotwordsCsl', formatHotwordsCsl(parseHotwordsCsl(vocabularyDraft)));
-    store.updateSetting('hotwordsEnabled', vocabularyEnabledDraft);
+  /** Resolves to true only when both settings were saved. */
+  async function save(): Promise<boolean> {
+    const results = await Promise.all([
+      store.updateSetting('hotwordsCsl', formatHotwordsCsl(parseHotwordsCsl(vocabularyDraft))),
+      store.updateSetting('hotwordsEnabled', vocabularyEnabledDraft),
+    ]);
+    return results.every(Boolean);
   }
 
   async function importHotwords() {

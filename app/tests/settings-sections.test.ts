@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import type { Component } from 'svelte';
+import { render } from 'svelte/server';
 import type { createDownloadedModels } from '../src/renderer/app/views/settings/downloaded-models.svelte';
 import { toWhisperLanguageOptions, whisperLanguageDropdownValue, whisperLanguageFromDropdown } from '../src/renderer/app/views/settings/engine-dropdown-options';
 import type { createGpuPack } from '../src/renderer/app/views/settings/gpu-pack.svelte';
@@ -8,6 +10,7 @@ import type { createVocabularyDraft } from '../src/renderer/app/views/settings/v
 import { presetPatch, speechModelPresetsFromCatalog } from '../src/renderer/app/speech-model-presets';
 import { DEFAULT_SETTINGS, type GpuPackState, type Hotkey } from '../src/shared/types';
 import { loadEngineSettings } from './support/engine-settings-probe';
+import { loadSvelte } from './support/load-svelte';
 import { loadSettingsModule } from './support/settings-modules';
 
 // State behind the Settings sections, with synthetic IPC. Nothing is mounted.
@@ -19,6 +22,10 @@ let modules: {
   createDownloadedModels: typeof createDownloadedModels;
 };
 let engine: Awaited<ReturnType<typeof loadEngineSettings>>;
+let sheet: Awaited<ReturnType<typeof loadSvelte<{ default: Component<Record<string, unknown>> }>>>;
+declare global {
+  var eveSheetDone: () => Promise<void>;
+}
 const unload: Array<() => void> = [];
 
 beforeAll(async () => {
@@ -28,7 +35,14 @@ beforeAll(async () => {
   );
   modules = Object.assign({}, ...loaded.map(({ module }) => module));
   engine = await loadEngineSettings();
-  unload.push(...loaded.map(({ dispose }) => dispose), engine.unload);
+  // A server render cannot click, so hand the sheet's `done` to the test.
+  sheet = await loadSvelte(new URL('../src/renderer/app/views/settings/VocabularySheet.svelte', import.meta.url), {
+    generate: 'server',
+    transform: (source, file) => (file.endsWith('VocabularySheet.svelte')
+      ? source.replace('</script>', 'globalThis.eveSheetDone = done;\n</script>')
+      : source),
+  });
+  unload.push(...loaded.map(({ dispose }) => dispose), engine.unload, sheet.dispose);
 });
 afterAll(() => unload.forEach((dispose) => dispose()));
 
@@ -76,6 +90,66 @@ describe('saved settings', () => {
   });
 });
 
+describe('overlapping setting writes', () => {
+  function heldWrites() {
+    const held: Array<{ value: unknown; finish: (ok: boolean) => void }> = [];
+    useIpc({
+      updateSetting: (_key: string, value: unknown) => new Promise<void>((resolve, reject) => {
+        held.push({ value, finish: (ok) => (ok ? resolve() : reject(new Error('Synthetic write failure'))) });
+      }),
+    });
+    return held;
+  }
+
+  test('run one at a time and roll back to the last confirmed value', async () => {
+    const held = heldWrites();
+    const store = modules.createSettingsStore();
+    const first = store.updateSetting('appearance', 'light');
+    const second = store.updateSetting('appearance', 'dark');
+    const third = store.updateSetting('appearance', 'light');
+    await settle();
+    expect(held.map(({ value }) => value)).toEqual(['light']);
+
+    held[0]!.finish(false);
+    await settle();
+    // Newer writes are queued, so the latest choice stays on screen.
+    expect(store.values.appearance).toBe('light');
+    held[1]!.finish(true);
+    await settle();
+    held[2]!.finish(false);
+    expect(await Promise.all([first, second, third])).toEqual([false, true, false]);
+    expect(store.values.appearance).toBe('dark');
+  });
+
+  test('roll back to a value saved earlier in the same burst', async () => {
+    const held = heldWrites();
+    const store = modules.createSettingsStore();
+    const first = store.updateSetting('appearance', 'light');
+    const second = store.updateSetting('appearance', 'dark');
+    await settle();
+    held[0]!.finish(true);
+    await settle();
+    held[1]!.finish(false);
+    await Promise.all([first, second]);
+    expect(store.values.appearance).toBe('light');
+  });
+
+  test('never roll back to a value that was only shown', async () => {
+    const held = heldWrites();
+    const store = modules.createSettingsStore();
+    const before = store.values.launchOnBoot;
+    const first = store.updateLaunchOnBoot(!before);
+    const second = store.updateLaunchOnBoot(before);
+    const third = store.updateLaunchOnBoot(!before);
+    for (let index = 0; index < 3; index += 1) {
+      await settle();
+      held[index]!.finish(false);
+    }
+    await Promise.all([first, second, third]);
+    expect(store.values.launchOnBoot).toBe(before);
+  });
+});
+
 describe('hotkeys', () => {
   const captured: Hotkey = { keycode: 57, ctrlKey: true, altKey: true, shiftKey: false, metaKey: false };
 
@@ -105,7 +179,7 @@ describe('hotkeys', () => {
 });
 
 describe('vocabulary draft', () => {
-  test('writes nothing until saved, and reopening drops cancelled edits', () => {
+  test('writes nothing until saved, and reopening drops cancelled edits', async () => {
     const writes: Array<[string, unknown]> = [];
     useIpc({ updateSetting: async (key: string, value: unknown) => { writes.push([key, value]); } });
     const store = modules.createSettingsStore();
@@ -121,10 +195,54 @@ describe('vocabulary draft', () => {
     draft.updateHotwordsCsl(' Svelte \n\nBun ');
     draft.setEnabled(true);
     expect(draft.count).toBe(2);
-    draft.save();
+    expect(await draft.save()).toBeTrue();
     expect(writes.map(([key]) => key)).toEqual(['hotwordsCsl', 'hotwordsEnabled']);
     expect(String(writes[0]![1])).not.toContain(' Svelte ');
     expect(writes[1]![1]).toBeTrue();
+  });
+
+  test('done keeps the sheet and the draft until both writes succeed', async () => {
+    let failing = '';
+    const held: Array<() => void> = [];
+    useIpc({
+      updateSetting: (key: string) => new Promise<void>((resolve, reject) => {
+        held.push(() => (key === failing ? reject(new Error('Synthetic write failure')) : resolve()));
+      }),
+    });
+    const draft = modules.createVocabularyDraft(modules.createSettingsStore());
+    draft.begin();
+    draft.updateHotwordsCsl('Svelte');
+    draft.setEnabled(true);
+    let closed = 0;
+    const mount = (open: boolean) => render(sheet.module.default, {
+      props: { open, draft, hotwordsSupported: true, onClose: () => { closed += 1; } },
+    }).body;
+    expect(mount(true)).toContain('Vocabulary terms');
+    async function pressDone(): Promise<void> {
+      const done = globalThis.eveSheetDone();
+      await settle();
+      expect(closed).toBe(0);
+      held.splice(0).forEach((finish) => finish());
+      await done;
+    }
+
+    for (const key of ['hotwordsCsl', 'hotwordsEnabled']) {
+      failing = key;
+      await pressDone();
+      expect(closed).toBe(0);
+      expect([draft.text, draft.enabled]).toEqual(['Svelte', true]);
+    }
+    failing = '';
+    await pressDone();
+    expect(closed).toBe(1);
+
+    // Dismissed while saving: a late success must not close whatever is open now.
+    mount(false);
+    const late = globalThis.eveSheetDone();
+    await settle();
+    held.splice(0).forEach((finish) => finish());
+    await late;
+    expect(closed).toBe(1);
   });
 
   test('import replaces the draft and a cancelled file dialog keeps it', async () => {
@@ -216,6 +334,81 @@ describe('downloaded models', () => {
     expect(models.offerDownload).toBeFalse();
     expect(settled).toBe(1);
   });
+});
+
+describe('interrupted engine applies', () => {
+  const response = (language: string) => ({
+    settings: { whisper_language: { value: language } },
+    model_catalog: [],
+    engine_status: { status: 'ready', current: language },
+    reload_started: false,
+  });
+
+  for (const outcome of ['success', 'failure']) {
+    test(`a ${outcome} after recovery alone leaves the recovered state`, async () => {
+      let finish!: () => void;
+      const { controller, dispose } = engine.create({
+        getServerSettings: async () => response('de'),
+        updateServerSettings: () => new Promise((resolve, reject) => {
+          // The server kept another language, so nothing else re-runs the cleanup.
+          finish = () => (outcome === 'success'
+            ? resolve(response('de'))
+            : reject(new Error('Synthetic apply failure')));
+        }),
+      }, { serverState: { status: 'running', managed: true }, watch: true });
+      try {
+        await settle();
+        const stale = controller.applyEngineSettings({ whisper_language: 'fr' });
+        engine.publish({ status: 'stopped', managed: true });
+        await settle();
+        const recovered = controller.snapshot();
+        expect(recovered.serverSettings).toBeNull();
+
+        finish();
+        await stale;
+        await settle();
+        expect(controller.snapshot()).toEqual(recovered);
+      } finally {
+        dispose();
+      }
+    });
+  }
+
+  for (const outcome of ['success', 'failure']) {
+    test(`a late ${outcome} cannot overwrite recovery or a newer apply`, async () => {
+      const held: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+      const running = { status: 'running', managed: true };
+      const { controller, dispose } = engine.create({
+        getServerSettings: async () => response('de'),
+        updateServerSettings: () => new Promise((resolve, reject) => { held.push({ resolve, reject }); }),
+      }, { serverState: running, watch: true });
+      const finishStale = () => (outcome === 'success'
+        ? held[0]!.resolve(response('fr'))
+        : held[0]!.reject(new Error('Synthetic apply failure')));
+      try {
+        await settle();
+        const stale = controller.applyEngineSettings({ whisper_language: 'fr' });
+        engine.publish({ status: 'stopped', managed: true });
+        await settle();
+        engine.publish({ ...running });
+        await settle();
+        const newer = controller.applyEngineSettings({ whisper_language: 'es' });
+        const before = controller.snapshot();
+
+        finishStale();
+        await stale;
+        expect(controller.snapshot()).toEqual(before);
+        expect(controller.engineApplying).toBeTrue();
+
+        held[1]!.resolve(response('es'));
+        await newer;
+        expect(controller.engineApplying).toBeFalse();
+        expect(controller.snapshot().serverSettings).toEqual(response('es').settings);
+      } finally {
+        dispose();
+      }
+    });
+  }
 });
 
 describe('engine settings edits', () => {

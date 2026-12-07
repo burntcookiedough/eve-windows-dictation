@@ -48,6 +48,8 @@ export function createEngineSettings() {
   let enginePreparationPatch = $state<Record<string, unknown>>({});
   let refreshingCommittedSettings = $state(false);
   let engineApplyError = $state('');
+  // Identifies the apply that may still write state; recovery retires it.
+  let applyGeneration = 0;
 
   // Local engine settings (track pending changes before apply)
   let pendingEngine = $state<Record<string, unknown>>({});
@@ -331,11 +333,14 @@ export function createEngineSettings() {
     enginePreparationPatch = {};
     engineApplying = true;
     engineApplyError = '';
+    const generation = ++applyGeneration;
+    const isCurrent = () => generation === applyGeneration;
 
     try {
       // Svelte $state objects are Proxies; IPC requires plain cloneable values.
       const patch = Object.fromEntries(Object.entries(requestedPatch));
       const response = await window.murmurMain.updateServerSettings(patch);
+      if (!isCurrent()) return;
       serverSettings = response.settings;
       modelCatalog = response.model_catalog ?? [];
       engineStatus = response.engine_status;
@@ -354,6 +359,7 @@ export function createEngineSettings() {
         }
       }
     } catch (error) {
+      if (!isCurrent()) return;
       // Keep pending changes on failure so user can retry
       const code = error instanceof Error
         ? resolveReadinessErrorCode({ engineMessage: error.message })
@@ -364,7 +370,7 @@ export function createEngineSettings() {
       settingsEngineRevision = sharedServerRevision;
       engineApplyError = formatReadinessMessage(getReadinessMessage(code));
     } finally {
-      engineApplying = false;
+      if (isCurrent()) engineApplying = false;
     }
   }
 
@@ -439,6 +445,7 @@ export function createEngineSettings() {
         serverConnected = false;
         lastServerSettingsAttemptKey = null;
         if (recovery) {
+          applyGeneration += 1;
           pendingEngine = recovery.pending;
           enginePreparationRequested = recovery.requested;
           enginePreparationActive = recovery.active;
