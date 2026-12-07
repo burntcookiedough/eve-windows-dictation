@@ -358,6 +358,19 @@ function isAddressInUseError(message) {
   return /EADDRINUSE|address already in use|address-in-use|port \d+ is already in use/i.test(message);
 }
 
+function extractModuleEntryUrls(html, baseUrl) {
+  const entryUrls = [];
+  for (const match of html.matchAll(/<script\b([^>]*)>/gi)) {
+    const attrs = match[1];
+    if (!/\btype\s*=\s*["']module["']/i.test(attrs)) continue;
+    const srcMatch = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const src = srcMatch?.[1];
+    if (!src || src.startsWith('/@vite/')) continue;
+    entryUrls.push(new URL(src, baseUrl).href);
+  }
+  return entryUrls;
+}
+
 export async function startViteFixture(
   fixturePath,
   { cwd = appRoot, readyTimeoutMs = 30_000, maxAttempts = 5 } = {},
@@ -370,6 +383,7 @@ export async function startViteFixture(
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const port = await allocateLoopbackPort();
     const fixtureUrl = `http://127.0.0.1:${port}${normalizedPath}`;
+    const cacheDir = await fs.mkdtemp(resolve(tmpdir(), 'eve-vite-cache-'));
     let stderr = '';
     let outputTail = '';
     let spawnError = null;
@@ -378,7 +392,7 @@ export async function startViteFixture(
     };
     const vite = spawnManagedProcess('node', [viteBin, '--config', viteConfig, '--host', '127.0.0.1'], {
       cwd,
-      env: { ...process.env, MURMUR_DEV_PORT: String(port), NO_COLOR: '1' },
+      env: { ...process.env, MURMUR_DEV_PORT: String(port), EVE_VITE_CACHE_DIR: cacheDir, NO_COLOR: '1' },
       onStdoutChunk: appendOutput,
       onStderrChunk: (chunk) => {
         stderr += chunk;
@@ -388,6 +402,10 @@ export async function startViteFixture(
     vite.completed.catch((error) => {
       spawnError = error;
     });
+    const stopVite = async () => {
+      await vite.stop();
+      await cleanupFixtureUserData(cacheDir, 'eve-vite-cache-').catch(() => {});
+    };
 
     const deadline = Date.now() + readyTimeoutMs;
     let ready = false;
@@ -396,6 +414,17 @@ export async function startViteFixture(
       try {
         const response = await fetch(fixtureUrl);
         if (response.ok) {
+          const html = await response.text();
+          // Warm the module entry and one pre-bundled dependency so Vite finishes optimizeDeps before returning.
+          for (const entryUrl of extractModuleEntryUrls(html, fixtureUrl)) {
+            const entryResponse = await fetch(entryUrl).catch(() => null);
+            if (!entryResponse?.ok) continue;
+            const entrySource = await entryResponse.text();
+            const depMatch = /["']([^"']*\/deps\/[^"']+)["']/.exec(entrySource);
+            if (depMatch?.[1]) {
+              await fetch(new URL(depMatch[1], entryUrl).href).catch(() => {});
+            }
+          }
           ready = true;
           break;
         }
@@ -406,11 +435,19 @@ export async function startViteFixture(
     }
 
     if (ready) {
-      return { port, fixtureUrl, vite, viteOutput: () => redactFixturePaths(outputTail, cwd) };
+      return {
+        port,
+        fixtureUrl,
+        cacheDir,
+        vite: Object.create(vite, {
+          stop: { value: stopVite, enumerable: true },
+        }),
+        viteOutput: () => redactFixturePaths(outputTail, cwd),
+      };
     }
 
     const exited = vite.exitCode !== null;
-    await vite.stop();
+    await stopVite();
     if (spawnError) throw spawnError;
 
     if (exited && isAddressInUseError(stderr)) {
