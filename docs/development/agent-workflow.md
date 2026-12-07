@@ -1,7 +1,7 @@
 # Agent workflow
 
 Use a focused branch and a concise local task contract. Inspect the relevant code,
-docs, and release controls before editing. Keep local task contracts, logs, screenshots, and
+docs, [review pitfalls](review-pitfalls.md), and release controls before editing. Keep local task contracts, logs, screenshots, and
 handoffs out of public diffs and free of private data.
 
 ## Parallel agents
