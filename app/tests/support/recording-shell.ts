@@ -50,7 +50,7 @@ export function sessionIn(
     recording: [start, ready],
     draining: [start, ready, stop],
     finalizing: [start, ready, stop, drained],
-    delivering: [start, ready, stop, drained, { type: 'FINAL', sessionId }],
+    delivering: [start, ready, stop, drained, { type: 'FINAL', sessionId, hasText: true }],
     failed: [start, ready, { type: 'FAIL', sessionId, cause: 'server' }],
     quitting: [{ type: 'QUIT' }],
   };
