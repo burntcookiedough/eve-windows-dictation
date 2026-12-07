@@ -5,13 +5,18 @@ import path from 'node:path';
 import {
   GPU_PACK_MANIFEST_NAME,
   GpuPackError,
+  isMissing,
   isRecord,
   MAX_ABANDONED_STAGES_PER_OPERATION,
+  MAX_METADATA_BYTES,
   STAGE_MARKER_NAME,
+  type ExistingPackResult,
+  type GpuPackContext,
   type ManagerOwnedPackDirectory,
   type StageMarkerRecord,
 } from './gpu-pack-contracts.js';
 import {
+  manifestText,
   parseCanonicalPackManifest,
   parseCanonicalStageMarker,
   readBoundedUtf8File,
@@ -221,4 +226,131 @@ export async function hashFilePrefix(filePath: string, length: number): Promise<
     if (read >= length) break;
   }
   return hash.digest('hex');
+}
+
+export function packDirectory(
+  ctx: Pick<GpuPackContext, 'root' | 'descriptor'>,
+  id?: string,
+): string {
+  return path.join(ctx.root, `gpu-pack-${id ?? ctx.descriptor.packId}`);
+}
+
+export async function ensureRoot(
+  ctx: Pick<GpuPackContext, 'root' | 'rootIsAbsolute'>,
+): Promise<void> {
+  if (!ctx.rootIsAbsolute) {
+    throw new GpuPackError('storage_failed', 'GPU pack root must be absolute');
+  }
+  for (let ancestor = ctx.root; ; ancestor = path.dirname(ancestor)) {
+    try {
+      const ancestorStats = await fs.promises.lstat(ancestor);
+      if (!ancestorStats.isDirectory() || ancestorStats.isSymbolicLink()) {
+        throw new GpuPackError('storage_failed', 'GPU pack storage ancestry is unsafe');
+      }
+    } catch (error) {
+      if (!isRecord(error) || error.code !== 'ENOENT') throw error;
+    }
+    if (path.dirname(ancestor) === ancestor) break;
+  }
+  await fs.promises.mkdir(ctx.root, { recursive: true, mode: 0o700 });
+  await assertRegularDirectoryTarget(ctx.root);
+}
+
+export async function checkFreeDiskSpace(
+  ctx: Pick<GpuPackContext, 'root' | 'getFreeDiskSpace'>,
+  neededBytes: number,
+): Promise<void> {
+  let freeBytes: number | null = null;
+  if (ctx.getFreeDiskSpace) {
+    try {
+      freeBytes = await ctx.getFreeDiskSpace(ctx.root);
+    } catch (error) {
+      if (error instanceof GpuPackError) throw error;
+      throw new GpuPackError('space_unknown', 'Could not determine available disk space', true);
+    }
+    if (freeBytes === null || !Number.isFinite(freeBytes) || freeBytes < 0) {
+      throw new GpuPackError('space_unknown', 'Could not determine available disk space', true);
+    }
+  } else if (typeof fs.promises.statfs === 'function') {
+    try {
+      const stats = await fs.promises.statfs(ctx.root);
+      const bavail = stats.bavail ?? stats.bfree;
+      const bsize = stats.bsize;
+      freeBytes = Number(bavail) * Number(bsize);
+    } catch (error) {
+      if (error instanceof GpuPackError) throw error;
+      throw new GpuPackError('space_unknown', 'Could not determine available disk space', true);
+    }
+    if (freeBytes === null || !Number.isFinite(freeBytes) || freeBytes < 0) {
+      throw new GpuPackError('space_unknown', 'Could not determine available disk space', true);
+    }
+  } else {
+    throw new GpuPackError('space_unknown', 'Disk space probe is unavailable', true);
+  }
+
+  if (freeBytes < neededBytes) {
+    throw new GpuPackError('insufficient_space', 'Insufficient disk space for GPU pack installation', true);
+  }
+}
+
+export async function verifyPackDirectory(
+  ctx: Pick<GpuPackContext, 'descriptor'>,
+  directory: string,
+  stageMarker?: StageMarkerRecord,
+): Promise<ExistingPackResult> {
+  const targetDesc = ctx.descriptor;
+
+  let directoryStats: fs.Stats;
+  try {
+    directoryStats = await fs.promises.lstat(directory);
+  } catch (error) {
+    return (await isMissing(error)) ? 'missing' : 'invalid';
+  }
+  if (!directoryStats.isDirectory() || directoryStats.isSymbolicLink()) return 'invalid';
+
+  try {
+    const entries = await fs.promises.readdir(directory);
+    const expectedNames = [
+      GPU_PACK_MANIFEST_NAME,
+      ...targetDesc.assets.map((asset) => asset.fileName),
+      ...(stageMarker ? [STAGE_MARKER_NAME] : []),
+    ];
+    if (
+      entries.length !== expectedNames.length ||
+      entries.some((entry) => !expectedNames.includes(entry))
+    ) {
+      return 'invalid';
+    }
+
+    if (
+      stageMarker &&
+      (await readBoundedUtf8File(path.join(directory, STAGE_MARKER_NAME))) !== `${JSON.stringify(stageMarker)}\n`
+    ) {
+      return 'invalid';
+    }
+
+    const manifestPath = path.join(directory, GPU_PACK_MANIFEST_NAME);
+    const manifestStats = await fs.promises.lstat(manifestPath);
+    if (!manifestStats.isFile() || manifestStats.isSymbolicLink() || manifestStats.size > MAX_METADATA_BYTES) {
+      return 'invalid';
+    }
+    const manifestContent = await fs.promises.readFile(manifestPath, 'utf8');
+    if (manifestContent !== manifestText(targetDesc)) {
+      return 'invalid';
+    }
+
+    for (const asset of targetDesc.assets) {
+      const filePath = path.join(directory, asset.fileName);
+      const stats = await fs.promises.lstat(filePath);
+      if (!stats.isFile() || stats.isSymbolicLink() || stats.size !== asset.bytes) {
+        return 'invalid';
+      }
+      const actual = await hashFile(filePath);
+      if (actual.bytes !== asset.bytes || actual.sha256 !== asset.sha256) return 'invalid';
+    }
+
+    return 'valid';
+  } catch {
+    return 'invalid';
+  }
 }

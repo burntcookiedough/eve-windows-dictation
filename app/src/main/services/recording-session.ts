@@ -37,7 +37,8 @@ export interface RecordingSession<Queued = unknown> {
 
 export type RecordingEvent<Queued = unknown> =
   | { type: 'START'; sessionId: number; source: RecordingSource; mode: DictationSessionMode }
-  | { type: 'READY' | 'STOP' | 'FINAL' | 'CLOSED'; sessionId: number }
+  | { type: 'READY' | 'STOP' | 'CLOSED'; sessionId: number }
+  | { type: 'FINAL'; sessionId: number; hasText: boolean }
   | { type: 'QUEUE_LONG'; sessionId: number; queued: Queued }
   | { type: 'DRAINED'; sessionId: number; ok: boolean }
   | { type: 'DELIVERED'; sessionId: number; delivery?: RecordingDelivery }
@@ -46,8 +47,11 @@ export type RecordingEvent<Queued = unknown> =
 
 export type RecordingEffect<Queued = unknown> =
   | { type: 'startCapture' | 'drainCapture' | 'cancelConnect' | 'sendStop' | 'stopCapture' | 'publishIdle' }
-  /** Permission for the caller to deliver this final; there is nothing to run. */
-  | { type: 'deliver' }
+  /**
+   * Permission for the caller to deliver this final; there is nothing to run.
+   * `paste` is false when the final may be missing its end, so it is saved, not pasted.
+   */
+  | { type: 'deliver'; paste: boolean }
   | { type: 'abort'; cause: RecordingFailCause; message?: string }
   | { type: 'pill'; state: 'processing' | RecordingTerminal; delivery?: RecordingDelivery }
   | { type: 'scheduleDismiss'; terminal: RecordingTerminal | null }
@@ -183,8 +187,15 @@ function apply<Queued>(
       return { session: { ...session, phase: 'finalizing' }, effects: [{ type: 'sendStop' }] };
 
     case 'FINAL':
-      // A final that beats the drain is missing the end of the dictation.
-      if (phase === 'draining') return toFailed(session, 'server', { stopCapture: true });
+      if (phase === 'draining') {
+        // The server finalized on its own (a timeout) before the drain, so the
+        // end of the dictation may be missing: keep the text, but do not paste it.
+        if (!event.hasText) return toFailed(session, 'server', { stopCapture: true });
+        return {
+          session: { ...session, phase: 'delivering' },
+          effects: [{ type: 'stopCapture' }, { type: 'deliver', paste: false }],
+        };
+      }
       if (phase !== 'recording' && phase !== 'finalizing') return null;
       return {
         session: { ...session, phase: 'delivering' },
@@ -192,7 +203,7 @@ function apply<Queued>(
           // A server-side stop reaches here before any processing pill.
           ...(phase === 'recording' ? [{ type: 'pill', state: 'processing' } as const] : []),
           { type: 'stopCapture' },
-          { type: 'deliver' },
+          { type: 'deliver', paste: true },
         ],
       };
 
