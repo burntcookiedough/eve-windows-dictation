@@ -4,32 +4,75 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress } from 'node:zlib';
-import { GPU_PACK_CTRANSLATE2_BUILD_ID, GPU_PACK_V1_MANIFEST_APP_BUILD_ID } from '../../shared/constants.js';
+import { GPU_PACK_CTRANSLATE2_BUILD_ID } from '../../shared/constants.js';
+import {
+  BOUNDED_TEMP_METADATA_BYTES,
+  CHECKPOINT_INTERVAL_BYTES,
+  cloneState,
+  createValidatedRuntime,
+  DOWNLOAD_TIMEOUT_MS,
+  errorCode,
+  GPU_PACK_MANIFEST_NAME,
+  GpuPackError,
+  isMissing,
+  isRecord,
+  LOCK_FILE_NAME,
+  LOCK_RECLAIM_NAME,
+  MAX_DECOMPRESSED_ASSET_BYTES,
+  MAX_METADATA_BYTES,
+  MAX_PROGRESS_INTERVAL_MS,
+  PARTIAL_REMOVAL_NAME,
+  SAFETY_MARGIN_BYTES,
+  STAGE_MARKER_NAME,
+  type ExistingPackResult,
+  type GpuPackAssetDescriptor,
+  type GpuPackDescriptor,
+  type GpuPackManager,
+  type GpuPackManagerOptions,
+  type GpuPackState,
+  type GpuPackUnavailableCode,
+  type ManagerOwnedPackDirectory,
+  type MutationLockRecord,
+  type RuntimeLeaseRecord,
+  type StageMarkerRecord,
+  type ValidatedGpuRuntime,
+} from './gpu-pack-contracts.js';
+import { writePartialMeta } from './gpu-pack-download.js';
+import {
+  defaultIsProcessAlive,
+  manifestText,
+  normalizeDescriptor,
+  parseCanonicalPartialMetadata,
+  readBoundedUtf8File,
+} from './gpu-pack-records.js';
+import {
+  assertRegularDirectoryTarget,
+  hashFile,
+  hashFilePrefix,
+  inspectManagerOwnedPackDirectory,
+  inspectManagerOwnedStageDirectory,
+  isStrictlyContainedInRoot,
+  isValidatedRetainedPack,
+  recoverAbandonedOwnedStages,
+  removeOwnedPackDirectory,
+  removeOwnedStageDirectory,
+  toBuffer,
+} from './gpu-pack-storage.js';
 
-const GPU_PACK_SCHEMA_VERSION = 1;
-const GPU_PACK_MANIFEST_NAME = 'gpu-pack.json';
-const STAGE_MARKER_NAME = '.stage-marker.json';
-const LOCK_FILE_NAME = 'gpu-pack.lock';
-const LOCK_RECLAIM_NAME = 'gpu-pack.lock.reclaim';
-const PARTIAL_REMOVAL_NAME = '.gpu-partial-removal';
-const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
-const MAX_COMPRESSED_ASSET_BYTES = 1024 * 1024 * 1024;
-const MAX_DECOMPRESSED_ASSET_BYTES = 1024 * 1024 * 1024;
-const MAX_PROGRESS_INTERVAL_MS = 100;
-const CHECKPOINT_INTERVAL_BYTES = 512 * 1024;
-const BOUNDED_TEMP_METADATA_BYTES = 10 * 1024 * 1024;
-const SAFETY_MARGIN_BYTES = 50 * 1024 * 1024;
-const MAX_METADATA_BYTES = 64 * 1024;
-const MAX_ABANDONED_STAGES_PER_OPERATION = 16;
-
-export interface GpuPackAssetDescriptor {
-  readonly url: string;
-  readonly compressedBytes: number;
-  readonly compressedSha256: string;
-  readonly fileName: string;
-  readonly bytes: number;
-  readonly sha256: string;
-}
+export type {
+  GpuPackAssetDescriptor,
+  GpuPackAssetSource,
+  GpuPackDescriptor,
+  GpuPackFailureCode,
+  GpuPackFetchSeam,
+  GpuPackIdentity,
+  GpuPackManager,
+  GpuPackManagerOptions,
+  GpuPackState,
+  GpuPackUnavailableCode,
+  RuntimeLease,
+  ValidatedGpuRuntime,
+} from './gpu-pack-contracts.js';
 
 /** The production trust root for the optional Windows x64 GPU pack. */
 export const PINNED_GPU_PACK_DESCRIPTOR: GpuPackDescriptor = {
@@ -56,764 +99,6 @@ export const PINNED_GPU_PACK_DESCRIPTOR: GpuPackDescriptor = {
     },
   ],
 };
-
-export interface GpuPackDescriptor {
-  readonly schemaVersion: 1;
-  readonly ctranslate2BuildId: string;
-  readonly platform: 'win32-x64';
-  readonly assets: readonly [GpuPackAssetDescriptor, GpuPackAssetDescriptor];
-}
-
-export interface GpuPackIdentity {
-  readonly ctranslate2BuildId: string;
-  readonly platform: string;
-}
-
-export type GpuPackFailureCode =
-  | 'download_failed'
-  | 'integrity_failed'
-  | 'pack_invalid'
-  | 'storage_failed'
-  | 'insufficient_space'
-  | 'space_unknown'
-  | 'busy';
-
-export type GpuPackUnavailableCode =
-  | 'descriptor_missing'
-  | 'invalid_descriptor'
-  | 'incompatible_build';
-
-/** Safe to return over IPC: this type deliberately has no URL or filesystem path. */
-export type GpuPackState =
-  | { readonly status: 'unavailable'; readonly code: GpuPackUnavailableCode }
-  | { readonly status: 'missing'; readonly packId: string; readonly downloadBytes: number }
-  | {
-      readonly status: 'downloading';
-      readonly packId: string;
-      readonly receivedBytes: number;
-      readonly totalBytes: number;
-    }
-  | { readonly status: 'validating'; readonly packId: string }
-  | { readonly status: 'ready'; readonly packId: string; readonly restartRequired: true }
-  | {
-      readonly status: 'failed';
-      readonly code: GpuPackFailureCode;
-      readonly retryable: boolean;
-    };
-
-export type GpuPackAssetSource = (
-  url: string,
-  signal: AbortSignal,
-) => Promise<AsyncIterable<Uint8Array>>;
-
-export type GpuPackFetchSeam = (
-  input: string | URL | Request,
-  init?: RequestInit,
-) => Promise<Response>;
-
-export interface GpuPackManagerOptions {
-  /** A machine-local application data directory supplied by the Electron host. */
-  readonly root: string;
-  readonly descriptor: GpuPackDescriptor | null;
-  readonly identity: GpuPackIdentity;
-  /** Test seam for fixture streams; production defaults to bounded HTTPS fetch. */
-  readonly source?: GpuPackAssetSource;
-  /** Test seam for fetch routing; production defaults to globalThis.fetch. */
-  readonly fetch?: GpuPackFetchSeam;
-  /** Optional disk free space probe seam for deterministic testing. */
-  readonly getFreeDiskSpace?: (targetPath: string) => Promise<number | null>;
-  /** Optional process liveness check seam for test fixtures. */
-  readonly isProcessAlive?: (pid: number) => boolean;
-}
-
-const validatedRuntimeBrand: unique symbol = Symbol('validatedGpuRuntime');
-
-/** Main-process-only result. Never serialize this object to the renderer. */
-export interface ValidatedGpuRuntime {
-  readonly directory: string;
-  readonly packId: string;
-  readonly ctranslate2BuildId: string;
-  readonly [validatedRuntimeBrand]: true;
-}
-
-export interface RuntimeLease {
-  readonly runtime: ValidatedGpuRuntime;
-  /** Binds the spawned or adopted server process PID to the durable lease record. */
-  bindServerPid(pid: number, role?: 'wrapper' | 'server'): Promise<void>;
-  /** Releases the runtime lease and removes the durable lease record. */
-  release(): Promise<void> | void;
-}
-
-export interface GpuPackManager {
-  getState(): Promise<GpuPackState>;
-  onStateChange(listener: (state: GpuPackState) => void): () => void;
-  /** Call only in response to an explicit user request. Repeated calls coalesce. */
-  install(): Promise<GpuPackState>;
-  /** Revalidates or repairs the exact managed pack. */
-  repair(): Promise<GpuPackState>;
-  /** Deletes identified owned component data when not in active use. */
-  remove(): Promise<GpuPackState>;
-  /** Re-hashes the immutable pack before exposing its directory to main. */
-  getValidatedRuntime(): Promise<ValidatedGpuRuntime | null>;
-  /** Preferred runtime acquisition with durable lease protection. */
-  acquireRuntime(): Promise<RuntimeLease | null>;
-}
-
-interface NormalizedDescriptor {
-  readonly ctranslate2BuildId: string;
-  readonly platform: 'win32-x64';
-  readonly assets: readonly [GpuPackAssetDescriptor, GpuPackAssetDescriptor];
-  readonly packId: string;
-  readonly downloadBytes: number;
-}
-
-interface PackManifest {
-  readonly schemaVersion: 1;
-  readonly packId: string;
-  readonly appBuildId: string;
-  readonly ctranslate2BuildId: string;
-  readonly platform: 'win32-x64';
-  readonly files: readonly {
-    readonly fileName: string;
-    readonly bytes: number;
-    readonly sha256: string;
-  }[];
-}
-
-interface PartialMetadata {
-  readonly schemaVersion: 1;
-  readonly packId: string;
-  readonly appBuildId: string;
-  readonly ctranslate2BuildId: string;
-  readonly url: string;
-  readonly assetIndex: number;
-  readonly fileName: string;
-  readonly compressedBytes: number;
-  readonly compressedSha256: string;
-  readonly verifiedBytes: number;
-  readonly prefixSha256: string;
-}
-
-interface MutationLockRecord {
-  readonly schemaVersion: 1;
-  readonly lockId: string;
-  readonly pid: number;
-  readonly createdAt: number;
-  readonly operation: string;
-}
-
-interface RuntimeLeaseRecord {
-  readonly schemaVersion: 1;
-  readonly packId: string;
-  readonly leaseId: string;
-  readonly pid: number;
-  serverPid: number | null;
-  /** All bound wrapper/daemon PIDs, retained until the lease is released. */
-  serverPids: number[];
-  serverBound: boolean;
-  readonly createdAt: number;
-}
-
-interface StageMarkerRecord {
-  readonly schemaVersion: 1;
-  readonly stageId: string;
-  readonly packId: string;
-  readonly createdAt: number;
-  readonly manifest: PackManifest;
-}
-
-type ExistingPackResult = 'missing' | 'valid' | 'invalid';
-
-interface ManagerOwnedPackDirectory {
-  readonly directory: string;
-  readonly manifest: PackManifest;
-  readonly modifiedAt: number;
-}
-
-class GpuPackError extends Error {
-  constructor(
-    readonly code: GpuPackFailureCode,
-    message: string,
-    readonly retryable = true,
-  ) {
-    super(message);
-    this.name = 'GpuPackError';
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isSafeIdentity(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
-}
-
-function isSha256(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value);
-}
-
-function isBoundedByteCount(value: unknown, maximum: number): value is number {
-  return Number.isSafeInteger(value) && (value as number) > 0 && (value as number) <= maximum;
-}
-
-function isSafeDllName(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.dll$/i.test(value)) {
-    return false;
-  }
-
-  const stem = value.slice(0, -4).toLowerCase();
-  return !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(stem);
-}
-
-function calculatePackId(
-  value: Pick<PackManifest, 'appBuildId' | 'ctranslate2BuildId' | 'platform' | 'files'>,
-): string {
-  const packIdentity = {
-    schemaVersion: GPU_PACK_SCHEMA_VERSION,
-    appBuildId: value.appBuildId,
-    ctranslate2BuildId: value.ctranslate2BuildId,
-    platform: value.platform,
-    files: value.files.map(({ fileName, bytes, sha256 }) => ({ fileName, bytes, sha256 })),
-  };
-  return createHash('sha256').update(JSON.stringify(packIdentity)).digest('hex');
-}
-
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(value);
-  return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
-
-async function readBoundedUtf8File(
-  filePath: string,
-  { maxBytes = MAX_METADATA_BYTES, throwOnIoFailure = false }: { maxBytes?: number; throwOnIoFailure?: boolean } = {},
-): Promise<string | null> {
-  try {
-    const stats = await fs.promises.lstat(filePath);
-    if (!stats.isFile() || stats.isSymbolicLink() || stats.size > maxBytes) {
-      return null;
-    }
-    return await fs.promises.readFile(filePath, 'utf8');
-  } catch (error) {
-    if (throwOnIoFailure && !(await isMissing(error))) throw error;
-    return null;
-  }
-}
-
-function parseCanonicalPackManifest(contents: string): PackManifest | null {
-  try {
-    const value: unknown = JSON.parse(contents);
-    if (
-      !isRecord(value) ||
-      !hasExactKeys(value, [
-        'schemaVersion',
-        'packId',
-        'appBuildId',
-        'ctranslate2BuildId',
-        'platform',
-        'files',
-      ]) ||
-      value.schemaVersion !== GPU_PACK_SCHEMA_VERSION ||
-      !isSha256(value.packId) ||
-      value.packId !== (value.packId as string).toLowerCase() ||
-      !isSafeIdentity(value.appBuildId) ||
-      !isSafeIdentity(value.ctranslate2BuildId) ||
-      value.platform !== 'win32-x64' ||
-      !Array.isArray(value.files) ||
-      value.files.length !== 2
-    ) {
-      return null;
-    }
-
-    const files: PackManifest['files'][number][] = [];
-    for (const candidate of value.files) {
-      if (
-        !isRecord(candidate) ||
-        !hasExactKeys(candidate, ['fileName', 'bytes', 'sha256']) ||
-        !isSafeDllName(candidate.fileName) ||
-        !isBoundedByteCount(candidate.bytes, MAX_DECOMPRESSED_ASSET_BYTES) ||
-        !isSha256(candidate.sha256) ||
-        candidate.sha256 !== (candidate.sha256 as string).toLowerCase()
-      ) {
-        return null;
-      }
-      files.push({
-        fileName: candidate.fileName as string,
-        bytes: candidate.bytes as number,
-        sha256: candidate.sha256 as string,
-      });
-    }
-
-    const [first, second] = files;
-    if (!first || !second || first.fileName.toLowerCase() === second.fileName.toLowerCase()) {
-      return null;
-    }
-
-    const manifest: PackManifest = {
-      schemaVersion: GPU_PACK_SCHEMA_VERSION,
-      packId: value.packId,
-      appBuildId: value.appBuildId,
-      ctranslate2BuildId: value.ctranslate2BuildId,
-      platform: 'win32-x64',
-      files,
-    };
-    if (
-      contents.trimEnd() !== JSON.stringify(manifest) ||
-      manifest.packId !== calculatePackId(manifest)
-    ) {
-      return null;
-    }
-    return manifest;
-  } catch {
-    return null;
-  }
-}
-
-function parseCanonicalPartialMetadata(
-  contents: string,
-  descriptor?: NormalizedDescriptor | null,
-  expectedAssetIndex?: number,
-): PartialMetadata | null {
-  try {
-    const value = JSON.parse(contents);
-    if (
-      !isRecord(value) ||
-      !hasExactKeys(value, [
-        'schemaVersion',
-        'packId',
-        'appBuildId',
-        'ctranslate2BuildId',
-        'url',
-        'assetIndex',
-        'fileName',
-        'compressedBytes',
-        'compressedSha256',
-        'verifiedBytes',
-        'prefixSha256',
-      ]) ||
-      value.schemaVersion !== 1 ||
-      !isSha256(value.packId) ||
-      !isSafeIdentity(value.appBuildId) ||
-      !isSafeIdentity(value.ctranslate2BuildId) ||
-      typeof value.url !== 'string' ||
-      !isSafeHttpsUrl(value.url) ||
-      !Number.isInteger(value.assetIndex) ||
-      (value.assetIndex as number) < 0 ||
-      (value.assetIndex as number) > 1 ||
-      !isSafeDllName(value.fileName) ||
-      !isBoundedByteCount(value.compressedBytes, MAX_COMPRESSED_ASSET_BYTES) ||
-      !isSha256(value.compressedSha256) ||
-      typeof value.verifiedBytes !== 'number' ||
-      !Number.isSafeInteger(value.verifiedBytes) ||
-      value.verifiedBytes < 0 ||
-      value.verifiedBytes > (value.compressedBytes as number) ||
-      !isSha256(value.prefixSha256)
-    ) {
-      return null;
-    }
-
-    if (expectedAssetIndex !== undefined && value.assetIndex !== expectedAssetIndex) {
-      return null;
-    }
-
-    if (descriptor) {
-      if (
-        value.packId !== descriptor.packId ||
-        value.ctranslate2BuildId !== descriptor.ctranslate2BuildId
-      ) {
-        return null;
-      }
-      const asset = descriptor.assets[value.assetIndex as number];
-      if (
-        !asset ||
-        value.url !== asset.url ||
-        value.fileName !== asset.fileName ||
-        value.compressedBytes !== asset.compressedBytes ||
-        value.compressedSha256 !== asset.compressedSha256
-      ) {
-        return null;
-      }
-    }
-
-    return value as unknown as PartialMetadata;
-  } catch {
-    return null;
-  }
-}
-
-function parseCanonicalStageMarker(contents: string): StageMarkerRecord | null {
-  try {
-    const value = JSON.parse(contents);
-    if (
-      !isRecord(value) ||
-      !hasExactKeys(value, ['schemaVersion', 'stageId', 'packId', 'createdAt', 'manifest']) ||
-      value.schemaVersion !== 1 ||
-      typeof value.stageId !== 'string' ||
-      !/^\.gpu-stage-[A-Za-z0-9_-]+$/.test(value.stageId) ||
-      !isSha256(value.packId) ||
-      !Number.isSafeInteger(value.createdAt)
-    ) {
-      return null;
-    }
-    const manifest = parseCanonicalPackManifest(JSON.stringify(value.manifest));
-    if (!manifest || manifest.packId !== value.packId) return null;
-    return { ...value, manifest } as unknown as StageMarkerRecord;
-  } catch {
-    return null;
-  }
-}
-
-function normalizeDescriptor(value: GpuPackDescriptor | null): NormalizedDescriptor | null {
-  if (!isRecord(value) || value.schemaVersion !== GPU_PACK_SCHEMA_VERSION) return null;
-  if (
-    !isSafeIdentity(value.ctranslate2BuildId) ||
-    value.platform !== 'win32-x64' ||
-    !Array.isArray(value.assets) ||
-    value.assets.length !== 2
-  ) {
-    return null;
-  }
-
-  const normalizedAssets: GpuPackAssetDescriptor[] = [];
-  for (const candidate of value.assets) {
-    if (!isRecord(candidate)) return null;
-    if (
-      typeof candidate.url !== 'string' ||
-      !isSafeHttpsUrl(candidate.url) ||
-      !isBoundedByteCount(candidate.compressedBytes, MAX_COMPRESSED_ASSET_BYTES) ||
-      !isSha256(candidate.compressedSha256) ||
-      !isSafeDllName(candidate.fileName) ||
-      !isBoundedByteCount(candidate.bytes, MAX_DECOMPRESSED_ASSET_BYTES) ||
-      !isSha256(candidate.sha256)
-    ) {
-      return null;
-    }
-
-    normalizedAssets.push({
-      url: candidate.url,
-      compressedBytes: candidate.compressedBytes,
-      compressedSha256: candidate.compressedSha256.toLowerCase(),
-      fileName: candidate.fileName,
-      bytes: candidate.bytes,
-      sha256: candidate.sha256.toLowerCase(),
-    });
-  }
-
-  const [first, second] = normalizedAssets;
-  if (!first || !second || first.fileName.toLowerCase() === second.fileName.toLowerCase()) {
-    return null;
-  }
-
-  const files = [first, second].map(({ fileName, bytes, sha256 }) => ({
-    fileName,
-    bytes,
-    sha256,
-  }));
-  const packId = calculatePackId({
-    appBuildId: GPU_PACK_V1_MANIFEST_APP_BUILD_ID,
-    ctranslate2BuildId: value.ctranslate2BuildId,
-    platform: value.platform,
-    files,
-  });
-
-  return {
-    ctranslate2BuildId: value.ctranslate2BuildId,
-    platform: value.platform,
-    assets: [first, second],
-    packId,
-    downloadBytes: first.compressedBytes + second.compressedBytes,
-  };
-}
-
-function isSafeHttpsUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password && !url.hash;
-  } catch {
-    return false;
-  }
-}
-
-function cloneState(state: GpuPackState): GpuPackState {
-  return { ...state };
-}
-
-function toBuffer(chunk: Uint8Array): Buffer {
-  return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-}
-
-function defaultIsProcessAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (isRecord(error) && error.code === 'ESRCH') {
-      return false;
-    }
-    return true;
-  }
-}
-
-function manifestText(descriptor: NormalizedDescriptor): string {
-  const manifest: PackManifest = {
-    schemaVersion: GPU_PACK_SCHEMA_VERSION,
-    packId: descriptor.packId,
-    appBuildId: GPU_PACK_V1_MANIFEST_APP_BUILD_ID,
-    ctranslate2BuildId: descriptor.ctranslate2BuildId,
-    platform: descriptor.platform,
-    files: descriptor.assets.map(({ fileName, bytes, sha256 }) => ({
-      fileName,
-      bytes,
-      sha256,
-    })),
-  };
-  return `${JSON.stringify(manifest)}\n`;
-}
-
-function isStrictlyContainedInRoot(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return (
-    relative !== '' &&
-    !relative.startsWith('..') &&
-    !path.isAbsolute(relative)
-  );
-}
-
-async function assertRegularDirectoryTarget(directory: string): Promise<void> {
-  const requested = await fs.promises.lstat(directory, { bigint: true });
-  if (!requested.isDirectory() || requested.isSymbolicLink()) {
-    throw new GpuPackError('storage_failed', 'Unsafe directory target');
-  }
-  const resolvedPath = await fs.promises.realpath(directory);
-  if (path.relative(resolvedPath, path.resolve(directory)) === '') return;
-  // Windows short names may resolve to a different spelling of the same
-  // directory. Compare full-width filesystem IDs, never just path text.
-  const resolved = await fs.promises.lstat(resolvedPath, { bigint: true });
-  if (!resolved.isDirectory() || resolved.isSymbolicLink() || requested.ino === 0n ||
-      requested.dev !== resolved.dev || requested.ino !== resolved.ino) {
-    throw new GpuPackError('storage_failed', 'Directory target identity changed');
-  }
-}
-
-async function inspectManagerOwnedPackDirectory(
-  directory: string,
-): Promise<ManagerOwnedPackDirectory | null> {
-  try {
-    const directoryStats = await fs.promises.lstat(directory);
-    if (!directoryStats.isDirectory() || directoryStats.isSymbolicLink()) return null;
-
-    const manifestPath = path.join(directory, GPU_PACK_MANIFEST_NAME);
-    const manifestContent = await readBoundedUtf8File(manifestPath);
-    if (!manifestContent) return null;
-
-    const manifest = parseCanonicalPackManifest(manifestContent);
-    if (!manifest) return null;
-
-    const expectedDirName = `gpu-pack-${manifest.packId}`;
-    if (path.basename(directory) !== expectedDirName) return null;
-
-    const entries = await fs.promises.readdir(directory);
-    const expectedNames = [GPU_PACK_MANIFEST_NAME, ...manifest.files.map((file) => file.fileName)];
-    if (
-      entries.some((entry) => !expectedNames.includes(entry))
-    ) {
-      return null;
-    }
-
-    for (const entry of entries) {
-      const fileStats = await fs.promises.lstat(path.join(directory, entry));
-      if (!fileStats.isFile() || fileStats.isSymbolicLink()) return null;
-    }
-
-    return { directory, manifest, modifiedAt: directoryStats.mtimeMs };
-  } catch {
-    return null;
-  }
-}
-
-async function removeOwnedPackDirectory(
-  packDir: string,
-  owned: ManagerOwnedPackDirectory,
-): Promise<void> {
-    await assertRegularDirectoryTarget(packDir);
-    const current = await inspectManagerOwnedPackDirectory(packDir);
-    if (!current || current.manifest.packId !== owned.manifest.packId) throw new GpuPackError('storage_failed', 'Pack ownership changed');
-    const files = [...owned.manifest.files.map((f) => f.fileName), GPU_PACK_MANIFEST_NAME];
-    for (const file of files) {
-      const fullPath = path.join(packDir, file);
-      try {
-        const stats = await fs.promises.lstat(fullPath);
-        if (stats.isFile() && !stats.isSymbolicLink()) {
-          await fs.promises.unlink(fullPath);
-        }
-      } catch (error) {
-        if (!isRecord(error) || error.code !== 'ENOENT') throw error;
-      }
-    }
-    await fs.promises.rmdir(packDir);
-}
-
-async function inspectManagerOwnedStageDirectory(
-  stageDir: string,
-): Promise<{ directory: string; marker: StageMarkerRecord; entries: string[] } | null> {
-  try {
-    const dirStats = await fs.promises.lstat(stageDir);
-    if (!dirStats.isDirectory() || dirStats.isSymbolicLink()) return null;
-
-    const markerPath = path.join(stageDir, STAGE_MARKER_NAME);
-    const markerContent = await readBoundedUtf8File(markerPath);
-    if (!markerContent) return null;
-
-    const marker = parseCanonicalStageMarker(markerContent);
-    if (!marker || marker.stageId !== path.basename(stageDir)) return null;
-
-    const entries = await fs.promises.readdir(stageDir);
-    for (const entry of entries) {
-      const fullPath = path.join(stageDir, entry);
-      const stats = await fs.promises.lstat(fullPath);
-      if (!stats.isFile() || stats.isSymbolicLink()) return null;
-
-      const allowedNames = [STAGE_MARKER_NAME, GPU_PACK_MANIFEST_NAME,
-        ...marker.manifest.files.map((file) => file.fileName),
-        ...[0, 1].flatMap((index) => [`.gpu-partial-${index}.part`, `.gpu-partial-${index}.meta`]),
-      ];
-      const isAllowed = allowedNames.includes(entry);
-
-      if (!isAllowed) return null;
-    }
-
-    return { directory: stageDir, marker, entries };
-  } catch {
-    return null;
-  }
-}
-
-async function removeOwnedStageDirectory(
-  stageDir: string,
-  owned: { entries: string[] },
-): Promise<void> {
-    await assertRegularDirectoryTarget(stageDir);
-    const current = await inspectManagerOwnedStageDirectory(stageDir);
-    if (!current || JSON.stringify(current.entries) !== JSON.stringify(owned.entries)) throw new GpuPackError('storage_failed', 'Stage ownership changed');
-    for (const entry of [...owned.entries.filter((entry) => entry !== STAGE_MARKER_NAME), STAGE_MARKER_NAME]) {
-      const fullPath = path.join(stageDir, entry);
-      try {
-        const stats = await fs.promises.lstat(fullPath);
-        if (stats.isFile() && !stats.isSymbolicLink()) {
-          await fs.promises.unlink(fullPath);
-        }
-      } catch (error) {
-        if (!isRecord(error) || error.code !== 'ENOENT') throw error;
-      }
-    }
-    await fs.promises.rmdir(stageDir);
-}
-
-async function recoverAbandonedOwnedStages(root: string, activeStagePath?: string): Promise<void> {
-  try {
-    let removed = 0;
-    const entries = await fs.promises.readdir(root, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.isSymbolicLink() || !/^\.gpu-stage-/.test(entry.name)) {
-        continue;
-      }
-      const stageDir = path.join(root, entry.name);
-      if (activeStagePath && path.resolve(stageDir) === path.resolve(activeStagePath)) continue;
-      if (!isStrictlyContainedInRoot(root, stageDir)) continue;
-
-      const owned = await inspectManagerOwnedStageDirectory(stageDir);
-      if (owned) {
-        await removeOwnedStageDirectory(stageDir, owned);
-        if (++removed >= MAX_ABANDONED_STAGES_PER_OPERATION) break;
-      }
-    }
-  } catch {}
-}
-
-async function isValidatedRetainedPack(pack: ManagerOwnedPackDirectory): Promise<boolean> {
-  try {
-    for (const file of pack.manifest.files) {
-      const filePath = path.join(pack.directory, file.fileName);
-      const stats = await fs.promises.lstat(filePath);
-      if (!stats.isFile() || stats.isSymbolicLink() || stats.size !== file.bytes) return false;
-      const actual = await hashFile(filePath);
-      if (actual.bytes !== file.bytes || actual.sha256 !== file.sha256) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function errorCode(error: unknown): GpuPackFailureCode {
-  if (error instanceof GpuPackError) return error.code;
-  if (isRecord(error) && error.code === 'ENOSPC') return 'insufficient_space';
-  return 'storage_failed';
-}
-
-async function hashFile(filePath: string): Promise<{ bytes: number; sha256: string }> {
-  const hash = createHash('sha256');
-  let bytes = 0;
-  for await (const chunk of fs.createReadStream(filePath)) {
-    const buf = toBuffer(chunk);
-    bytes += buf.byteLength;
-    hash.update(buf);
-  }
-  return { bytes, sha256: hash.digest('hex') };
-}
-
-async function hashFilePrefix(filePath: string, length: number): Promise<string> {
-  const hash = createHash('sha256');
-  if (length === 0) return hash.digest('hex');
-  let read = 0;
-  for await (const chunk of fs.createReadStream(filePath, { start: 0, end: length - 1 })) {
-    const buf = toBuffer(chunk);
-    const toTake = Math.min(buf.byteLength, length - read);
-    if (toTake > 0) {
-      hash.update(buf.subarray(0, toTake));
-      read += toTake;
-    }
-    if (read >= length) break;
-  }
-  return hash.digest('hex');
-}
-
-async function isMissing(error: unknown): Promise<boolean> {
-  return isRecord(error) && error.code === 'ENOENT';
-}
-
-async function writePartialMeta(
-  metaPath: string,
-  asset: GpuPackAssetDescriptor,
-  index: number,
-  verifiedBytes: number,
-  prefixSha256: string,
-  descriptor: NormalizedDescriptor,
-): Promise<void> {
-  const meta: PartialMetadata = {
-    schemaVersion: 1,
-    packId: descriptor.packId,
-    appBuildId: GPU_PACK_V1_MANIFEST_APP_BUILD_ID,
-    ctranslate2BuildId: descriptor.ctranslate2BuildId,
-    url: asset.url,
-    assetIndex: index,
-    fileName: asset.fileName,
-    compressedBytes: asset.compressedBytes,
-    compressedSha256: asset.compressedSha256,
-    verifiedBytes,
-    prefixSha256,
-  };
-  const tmpPath = `${metaPath}.tmp-${randomUUID()}`;
-  const handle = await fs.promises.open(tmpPath, 'wx', 0o600);
-  try {
-    await handle.writeFile(`${JSON.stringify(meta)}\n`, 'utf8');
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  await fs.promises.rename(tmpPath, metaPath);
-}
 
 export function createAppGpuPackManager(root: string): GpuPackManager {
   return createGpuPackManager({
@@ -2201,12 +1486,7 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
           return null;
         }
         setState({ status: 'ready', packId: descriptor!.packId, restartRequired: true });
-        return Object.freeze({
-          directory: packDirectory(),
-          packId: descriptor!.packId,
-          ctranslate2BuildId: descriptor!.ctranslate2BuildId,
-          [validatedRuntimeBrand]: true as const,
-        });
+        return createValidatedRuntime(packDirectory(), descriptor!.packId, descriptor!.ctranslate2BuildId);
       } catch {
         setState({ status: 'failed', code: 'storage_failed', retryable: true });
         return null;
@@ -2256,12 +1536,8 @@ export function createGpuPackManager(options: GpuPackManagerOptions): GpuPackMan
           mode: 0o600,
         });
 
-        const runtime: ValidatedGpuRuntime = Object.freeze({
-          directory: packDirectory(),
-          packId: descriptor!.packId,
-          ctranslate2BuildId: descriptor!.ctranslate2BuildId,
-          [validatedRuntimeBrand]: true as const,
-        });
+        const runtime: ValidatedGpuRuntime =
+          createValidatedRuntime(packDirectory(), descriptor!.packId, descriptor!.ctranslate2BuildId);
 
         let released = false;
         let leaseWrites: Promise<void> = Promise.resolve();
