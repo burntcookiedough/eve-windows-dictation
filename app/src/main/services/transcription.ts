@@ -369,7 +369,7 @@ export class TranscriptionService {
       mode: this.sessionMode,
       ...(delivery ? { delivery } : {}),
     };
-    this.broadcastToOverlay(IPC_CHANNELS.STATE_RECORDING, payload);
+    // The main process decides which states reach the overlay.
     this.onRecordingStateCallback?.(payload);
   }
 }

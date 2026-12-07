@@ -16,6 +16,7 @@ Use hosted Windows CI for rendered fixtures and desktop input coverage.
 
 ## Known pitfalls
 
+- Lifecycle flags set at separate call sites drift into illegal recording states. `services/recording-session.ts` owns the phase and the terminal pill, and only `dispatch` in `index.ts` changes them. Deliver a final only on its own `deliver` effect ([T24 a re-entrant final is refused while the first is still delivering](tests/transcription-readiness.test.ts)).
 - A failed switch with the old engine still ready can block recording. Gate on current process failure or engine unavailability and preserve recording with the working model (no test yet).
 - Cached Ready and a WebSocket URL can outlive a process failure. Check current process failure before accepting readiness (no test yet).
 - Stale `/health` can overwrite a newer `/settings` result. Give process failures priority and derive Settings copy, phase, and label from one current engine snapshot (no test yet).

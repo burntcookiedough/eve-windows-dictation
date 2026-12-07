@@ -6,6 +6,8 @@ import ts from 'typescript';
 import { SetupPractice } from '../src/main/services/setup-practice';
 import { IPC_CHANNELS } from '../src/shared/constants';
 import type { SetupPracticeUpdate } from '../src/shared/types';
+import { isCapturing } from '../src/main/services/recording-session';
+import { recordingGlobals, sessionIn } from './support/recording-shell';
 
 test('Done becomes available only after a nonblank practice result and can retry a failed save', () => {
   const updates: SetupPracticeUpdate[] = [];
@@ -64,9 +66,9 @@ function probeSetup(recordingSource: 'setup' | 'normal' = 'setup') {
   const context = {
     IPC_CHANNELS, SetupPractice, app, mainWindow,
     ipcMain: { handle: (channel: string, handler: typeof action) => { if (channel === IPC_CHANNELS.SETUP_ACTION) action = handler; } },
-    isRecording: false, isStopping: false, recordingSource, quitCleanupStarted: false,
+    ...recordingGlobals(), session: sessionIn('idle'), quitCleanupStarted: false,
     setupVisit: null, setupVisitId: 0,
-    stopRecording: () => { if (context.isRecording) stops++; context.isRecording = false; },
+    stopRecording: () => { if (isCapturing(context.session)) stops++; context.session = sessionIn('idle'); },
     getSetting: () => false, updateSetting: () => {},
   };
   runInNewContext(script + '\nsetupMainWindowHandlers();', context);
@@ -78,7 +80,7 @@ function probeSetup(recordingSource: 'setup' | 'normal' = 'setup') {
     action: (name: string, id?: number) => action(event, name, id),
     destination: (): SetupPractice | false | null => runInNewContext('setupDictationTarget()', context),
     resolve: (atKeydown: SetupPractice | false | null): SetupPractice | null | undefined => runInNewContext('resolveDictationTarget(atKeydown)', Object.assign(context, { atKeydown })),
-    record: () => { context.isRecording = true; },
+    record: () => { context.session = sessionIn('recording', { source: recordingSource }); },
     stops: () => stops,
   };
 }

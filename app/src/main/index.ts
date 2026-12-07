@@ -37,10 +37,19 @@ import type {
   SetupPracticeUpdate,
   DictationSessionMode,
   AudioCaptureErrorPayload,
+  RecordingDelivery,
 } from '../shared/types.js';
 import { DEFAULT_SETTINGS, finalDelivery } from '../shared/types.js';
 import { createLogger } from './lib/logger.js';
 import { CaptureSession } from './services/capture-session.js';
+import {
+  idleSession,
+  isBusy,
+  isCapturing,
+  transition,
+  type RecordingEffect,
+  type RecordingEvent,
+} from './services/recording-session.js';
 import { SetupPractice } from './services/setup-practice.js';
 import { createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument, prepareDataReset } from './data-reset.js';
 import { ensureDiagnosticLogDirectory } from './services/diagnostic-logs.js';
@@ -55,20 +64,21 @@ let captureSession: CaptureSession | null = null;
 let historyService: HistoryService | null = null;
 let serverManager: ServerManager | null = null;
 let gpuPackManager: ReturnType<typeof createAppGpuPackManager> | null = null;
-let isRecording = false;
-let recordingSource: 'lab' | 'normal' | 'setup' | null = null;
-let recordingSessionMode: DictationSessionMode = 'quick';
-let isStopping = false;
 let quitCleanupStarted = false;
 let dataResetDialogOpen = false;
 let dataResetRequested: readonly string[] | null = null;
 let setupVisit: { id: number; practice: SetupPractice | null; close: () => void } | null = null;
 let setupVisitId = 0;
-let startLongAfterStop: {
+/** A Long dictation requested while another was running, bound to its own hotkey. */
+type QueuedLong = {
   hotkeyAt: number | undefined;
   pasteTarget: Promise<ForegroundSnapshot> | null;
   practice: SetupPractice | null;
-} | null = null;
+};
+// The recording lifecycle. Only dispatch() changes it.
+let session = idleSession<QueuedLong>();
+let pendingEvents: RecordingEvent<QueuedLong>[] | null = null;
+let recordingPractice: SetupPractice | null = null;
 // The window that was foreground when each session stopped. A late paste may
 // bring its keydown window back only while the user is still there.
 const stopForegrounds = new WeakMap<object, Promise<number | null>>();
@@ -76,9 +86,6 @@ let currentRecordingState: RecordingStatePayload = { state: 'idle', isRecording:
 let currentConnectionState: ConnectionStatePayload = { status: 'disconnected' };
 let latestTranscription: TranscriptionPayload | null = null;
 let recordingPerfTraceId: string | undefined;
-let recordingTerminalOverride: 'error' | null = null;
-// Set when the current session ended because audio capture failed or could not drain.
-let recordingAudioFailed = false;
 let overlaySessionGeneration = 0;
 let overlayExitTimer: ReturnType<typeof setTimeout> | null = null;
 let overlayHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -135,12 +142,12 @@ function scheduleOverlayDismiss(
 
   overlayExitTimer = setTimeout(() => {
     overlayExitTimer = null;
-    if (generation !== overlaySessionGeneration || isRecording) return;
+    if (generation !== overlaySessionGeneration || session.phase !== 'idle') return;
 
     sendOverlayRecordingState({ state: 'idle', isRecording: false, mode });
     overlayHideTimer = setTimeout(() => {
       overlayHideTimer = null;
-      if (generation !== overlaySessionGeneration || isRecording) return;
+      if (generation !== overlaySessionGeneration || session.phase !== 'idle') return;
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         hideOverlay(overlayWindow);
       }
@@ -179,7 +186,7 @@ function broadcastRecordingState<T>(channel: string, payload: T): void {
 }
 
 function updateRecordingState(payload: RecordingStatePayload): void {
-  const nextPayload = { ...payload, mode: payload.mode ?? recordingSessionMode };
+  const nextPayload = { ...payload, mode: payload.mode ?? session.mode };
   currentRecordingState = nextPayload;
   broadcastRecordingState(IPC_CHANNELS.STATE_RECORDING, nextPayload);
   if (nextPayload.state !== 'listening') broadcastRecordingState(IPC_CHANNELS.STATE_AUDIO_LEVEL, 0);
@@ -220,6 +227,117 @@ function resolveDictationTarget(atKeydown: SetupPractice | false | null | undefi
   return current === null ? null : undefined;
 }
 
+// Applies a lifecycle event and runs its effects. The new phase is committed
+// before any effect runs, and events an effect raises wait until it has finished;
+// those nested calls report nothing, so their callers must not read the result.
+// `effects` are this event's own; `settled` resolves once a capture drain has.
+function dispatch(event: RecordingEvent<QueuedLong>): {
+  accepted: boolean;
+  effects: RecordingEffect<QueuedLong>[];
+  settled: Promise<void>;
+} {
+  let settled = Promise.resolve();
+  if (pendingEvents) {
+    pendingEvents.push(event);
+    return { accepted: false, effects: [], settled };
+  }
+  const queue = (pendingEvents = [event]);
+  let own: RecordingEffect<QueuedLong>[] | undefined;
+  let queuedLong: QueuedLong | null = null;
+  try {
+    for (const next of queue) {
+      const step = transition(session, next);
+      session = step.session;
+      own ??= step.effects;
+      const { sessionId, mode } = session;
+      for (const effect of step.effects) {
+        switch (effect.type) {
+          case 'startCapture': {
+            // Tell overlay to start audio capture with selected device
+            const service = transcriptionService!;
+            const practice = recordingPractice;
+            const deviceId = getSetting('selectedDeviceId');
+            captureSession = new CaptureSession(
+              sessionId,
+              buffer => {
+                service.sendAudioBuffer(buffer);
+                practice?.listening();
+              },
+              () => overlayWindow?.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionId, true),
+            );
+            perfTraceManager.mark(recordingPerfTraceId, 'captureCommandAt');
+            overlayWindow!.webContents.send(IPC_CHANNELS.COMMAND_START_RECORDING, deviceId, recordingPerfTraceId, sessionId);
+            break;
+          }
+          case 'drainCapture':
+            settled = (captureSession?.stop() ?? Promise.resolve(true))
+              .then(ok => dispatch({ type: 'DRAINED', sessionId, ok }).settled);
+            break;
+          case 'cancelConnect':
+          case 'sendStop':
+            if (isPerfTraceEnabled()) perfTraceManager.mark(recordingPerfTraceId, 'stopDispatchedAt');
+            transcriptionService?.stop();
+            break;
+          case 'stopCapture':
+            captureSession?.close();
+            captureSession = null;
+            if (overlayWindow && !overlayWindow.isDestroyed()) {
+              overlayWindow.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionId, false);
+            }
+            break;
+          case 'abort':
+            transcriptionService?.abort(effect.message ?? (effect.cause === 'audio'
+              ? 'Audio capture could not drain; available text is incomplete.'
+              : 'Dictation ended early; available text is incomplete.'));
+            break;
+          case 'pill':
+            sendOverlayRecordingState({
+              state: effect.state,
+              isRecording: effect.state === 'processing',
+              mode,
+              ...(effect.delivery ? { delivery: effect.delivery } : {}),
+            });
+            break;
+          case 'publishIdle':
+            perfTraceManager.completeTrace(recordingPerfTraceId, 'closed');
+            recordingPerfTraceId = undefined;
+            // Silence and microphone failures need mic advice; anything else is the engine.
+            recordingPractice?.fail(session.terminal === 'error' && !session.audioFailed ? 'engine' : 'audio');
+            recordingPractice = null;
+            // End Lab state immediately while allowing the overlay to dwell on its
+            // result before its renderer exit transition and native hide.
+            updateRecordingState({ state: 'idle', isRecording: false, mode });
+            transcriptionService = null;
+            // The Lab can explicitly copy the last final transcript after a failed delivery.
+            if (session.terminal !== 'error') latestTranscription = null;
+            break;
+          case 'scheduleDismiss':
+            scheduleOverlayDismiss(sessionId, mode, effect.terminal ?? 'idle');
+            break;
+          case 'startQueuedLong':
+            queuedLong = effect.queued;
+            break;
+          case 'ignored':
+            log.debug('Recording event ignored', {
+              event: effect.event,
+              phase: effect.phase,
+              sessionId: 'sessionId' in next ? next.sessionId : sessionId,
+            });
+            break;
+        }
+      }
+    }
+  } finally {
+    pendingEvents = null;
+  }
+  // Started once the queue is empty, so its own START is applied at once.
+  if (queuedLong) {
+    void startRecording('normal', 'long', queuedLong.hotkeyAt, undefined, queuedLong.pasteTarget, queuedLong.practice);
+  }
+  const effects = own ?? [];
+  return { accepted: !effects.some(effect => effect.type === 'ignored'), effects, settled };
+}
+
 async function startRecording(
   source: 'lab' | 'normal',
   sessionMode: DictationSessionMode = 'quick',
@@ -228,7 +346,7 @@ async function startRecording(
   queuedPasteTarget?: Promise<ForegroundSnapshot> | null,
   practice: SetupPractice | null = null,
 ) {
-  if (isRecording || isStopping || !overlayWindow || overlayWindow.isDestroyed()) return;
+  if (session.phase !== 'idle' || !overlayWindow || overlayWindow.isDestroyed()) return;
   // A queued Long or a shortcut pressed just before Setup opened must still match Setup now.
   if (source === 'normal' && resolveDictationTarget(practice) !== practice) return;
   const dispatchedAt = isPerfTraceEnabled() ? performance.now() : undefined;
@@ -298,17 +416,24 @@ async function startRecording(
     return;
   }
 
+  // Nothing below may touch a handle until the session has accepted the start.
+  const started = dispatch({
+    type: 'START',
+    sessionId: overlaySessionGeneration + 1,
+    source: practice ? 'setup' : source,
+    mode: sessionMode,
+  });
+  if (!started.accepted) {
+    practice?.fail('engine');
+    return;
+  }
+  recordingPractice = practice;
   const sessionGeneration = beginOverlaySession();
   const serviceTraceId = perfTraceManager.startTrace()?.correlationId;
   if (hotkeyAt !== undefined) perfTraceManager.mark(serviceTraceId, 'hotkeyAt', hotkeyAt);
   if (dispatchedAt !== undefined) perfTraceManager.mark(serviceTraceId, 'recordingStartDispatchedAt', dispatchedAt);
   recordingPerfTraceId = serviceTraceId;
 
-  isRecording = true;
-  recordingTerminalOverride = null;
-  recordingAudioFailed = false;
-  recordingSource = practice ? 'setup' : source;
-  recordingSessionMode = sessionMode;
   const { hotwordsEnabled, hotwordsCsl } = getSettings();
   latestTranscription = null;
   updateConnectionState({ status: 'connecting' });
@@ -346,7 +471,6 @@ async function startRecording(
     source
   );
   transcriptionService = service;
-  let serviceCapture: CaptureSession | null = null;
   // A session without a verified target keeps its copy and History fallback.
   void pasteTarget?.then(snapshot => {
     if (transcriptionService === service && isPasteWarmingUp(snapshot) && overlayWindow && !overlayWindow.isDestroyed()) {
@@ -356,9 +480,16 @@ async function startRecording(
   const serviceSessionMode = sessionMode;
 
   service.onRecordingState((payload) => {
-    if (transcriptionService !== service) return;
-    if (recordingTerminalOverride) return;
-    updateRecordingState(payload);
+    // A service error ends the session. The session also owns the terminal pill,
+    // so the service's success and notice states are dropped.
+    if (payload.state === 'error') {
+      dispatch({ type: 'FAIL', cause: 'server', sessionId: sessionGeneration });
+    } else if (
+      payload.state !== 'success' && payload.state !== 'notice' &&
+      session.sessionId === sessionGeneration && (session.phase === 'starting' || session.phase === 'recording')
+    ) {
+      sendOverlayRecordingState(payload);
+    }
   });
 
   service.onConnectionState((payload) => {
@@ -374,165 +505,87 @@ async function startRecording(
   // Set up transcription callbacks
   service.onFinal(async (frame: TextFrameFinal, receivedAt?: number) => {
     const finalReceivedAtUnixMs = Date.now() - (receivedAt === undefined ? 0 : performance.now() - receivedAt);
-    if (transcriptionService !== service || recordingTerminalOverride) return 'failed';
-    if (serviceCapture && !serviceCapture.canCommit) {
-      log.warn('Server finalized before capture drained; available text is incomplete.');
+    // Only this call's own permission lets it deliver, so one final inserts once.
+    const { effects } = dispatch({ type: 'FINAL', sessionId: sessionGeneration });
+    if (!effects.some(effect => effect.type === 'deliver')) {
+      if (effects.some(effect => effect.type === 'abort')) {
+        log.warn('Server finalized before capture drained; available text is incomplete.');
+      }
       return 'failed';
-    }
-    isRecording = false;
-    isStopping = true;
-    if (currentRecordingState.state !== 'processing') {
-      sendOverlayRecordingState({ state: 'processing', isRecording: true, mode: serviceSessionMode });
-    }
-    serviceCapture?.close();
-    if (captureSession === serviceCapture) captureSession = null;
-    if (overlayWindow && !overlayWindow.isDestroyed()) {
-      overlayWindow.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionGeneration, false);
     }
     if (receivedAt !== undefined) perfTraceManager.mark(serviceTraceId, 'finalReceivedAt', receivedAt);
     perfTraceManager.server(serviceTraceId, frame.perf);
 
-    if (practice) {
+    // Every accepted path reports DELIVERED, or the session would never end.
+    let delivery: RecordingDelivery | undefined;
+    try {
+      if (practice) {
+        delivery = practice.finish(frame.text) ? undefined : 'failed';
+      } else if (source === 'normal' && frame.text) {
+        const finalSettings = () => {
+          const settings = getSettings();
+          const paste = autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled);
+          return { ...settings, delivery: finalDelivery(sessionDelivery, settings.delivery, paste) };
+        };
+        const result = await processFinalTranscription(
+          frame,
+          finalSettings(),
+          historyService,
+          serviceSessionMode,
+          pasteTarget,
+          serviceTraceId,
+          {
+            // A server-side stop (for example the silence timeout) is sampled now.
+            stopForeground: pasteTarget ? (stopForegrounds.get(service) ?? pasteHelper.currentForeground()) : null,
+            finalReceivedAtUnixMs,
+            onHistorySaved: entry => {
+              if (transcriptionService === service && mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send(IPC_CHANNELS.HISTORY_NEW_ENTRY, entry);
+              }
+            },
+          },
+        );
+        delivery = recordingDelivery(result);
+      }
       perfTraceManager.completeTrace(serviceTraceId);
-      return practice.finish(frame.text) ? undefined : 'failed';
+    } catch {
+      log.error('Final transcription delivery failed');
+      delivery = 'failed';
     }
 
-    if (source !== 'normal' || !frame.text) {
-      perfTraceManager.completeTrace(serviceTraceId);
-      return;
-    }
-
-    const finalSettings = () => {
-      const settings = getSettings();
-      const paste = autoPaste && (queuedPasteTarget === undefined || autoPasteEnabled);
-      return { ...settings, delivery: finalDelivery(sessionDelivery, settings.delivery, paste) };
-    };
-    const result = await processFinalTranscription(
-      frame,
-      finalSettings(),
-      historyService,
-      serviceSessionMode,
-      pasteTarget,
-      serviceTraceId,
-      {
-        // A server-side stop (for example the silence timeout) is sampled now.
-        stopForeground: pasteTarget ? (stopForegrounds.get(service) ?? pasteHelper.currentForeground()) : null,
-        finalReceivedAtUnixMs,
-        onHistorySaved: entry => {
-          if (transcriptionService === service && mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send(IPC_CHANNELS.HISTORY_NEW_ENTRY, entry);
-          }
-        },
-      },
-    );
-
-    perfTraceManager.completeTrace(serviceTraceId);
-    return recordingDelivery(result);
+    dispatch({ type: 'DELIVERED', sessionId: sessionGeneration, delivery });
+    return delivery;
   });
 
   service.onClose(() => {
-    if (transcriptionService !== service) return;
-    perfTraceManager.completeTrace(serviceTraceId, 'closed');
-    recordingPerfTraceId = undefined;
-    const queuedLong = startLongAfterStop;
-    startLongAfterStop = null;
-    const closedSessionMode = recordingSessionMode;
-    const terminalState = recordingTerminalOverride ?? currentRecordingState.state;
-    // Silence and microphone failures need mic advice; anything else is the engine.
-    practice?.fail(terminalState === 'error' && !recordingAudioFailed ? 'engine' : 'audio');
-
-    // A server-initiated close must stop the renderer's microphone capture too.
-    serviceCapture?.close();
-    if (captureSession === serviceCapture) captureSession = null;
-    if (overlayWindow && !overlayWindow.isDestroyed()) {
-      overlayWindow.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionGeneration, false);
-    }
-
-    // End Lab state immediately while allowing the overlay to dwell on its
-    // result before its renderer exit transition and native hide.
-    updateRecordingState({ state: 'idle', isRecording: false, mode: closedSessionMode });
-
-    isRecording = false;
-    isStopping = false;
-    transcriptionService = null;
-    // The Lab can explicitly copy the last final transcript after a failed delivery.
-    if (terminalState !== 'error') latestTranscription = null;
-    recordingSource = null;
-    recordingSessionMode = 'quick';
-    recordingTerminalOverride = null;
-
-    scheduleOverlayDismiss(sessionGeneration, closedSessionMode, terminalState);
-
-    if (queuedLong && !quitCleanupStarted) {
-      void startRecording('normal', 'long', queuedLong.hotkeyAt, undefined, queuedLong.pasteTarget, queuedLong.practice);
-    }
+    dispatch({ type: 'CLOSED', sessionId: sessionGeneration });
   });
 
   // Connect to server
   try {
     await service.connect();
-    if (transcriptionService !== service || !isRecording) {
-      return;
-    }
-    // Tell overlay to start audio capture with selected device
-    const deviceId = getSetting('selectedDeviceId');
-    serviceCapture = new CaptureSession(
-      sessionGeneration,
-      buffer => {
-        service.sendAudioBuffer(buffer);
-        practice?.listening();
-      },
-      () => overlayWindow?.webContents.send(IPC_CHANNELS.COMMAND_STOP_RECORDING, sessionGeneration, true),
-    );
-    captureSession = serviceCapture;
-    perfTraceManager.mark(serviceTraceId, 'captureCommandAt');
-    overlayWindow.webContents.send(IPC_CHANNELS.COMMAND_START_RECORDING, deviceId, serviceTraceId, sessionGeneration);
+    dispatch({ type: 'READY', sessionId: sessionGeneration });
   } catch (error) {
-    if (transcriptionService !== service) {
-      return;
-    }
-    perfTraceManager.completeTrace(serviceTraceId, 'cancelled');
-    if (error instanceof TranscriptionConnectionCancelledError) {
-      return;
-    }
+    if (transcriptionService === service) perfTraceManager.completeTrace(serviceTraceId, 'cancelled');
+    if (error instanceof TranscriptionConnectionCancelledError) return;
     log.error('Failed to connect to transcription server', { error: error as Error });
-    recordingTerminalOverride = 'error';
-    await stopRecording();
-    sendOverlayRecordingState({ state: 'error', isRecording: false, mode: sessionMode });
+    dispatch({ type: 'FAIL', cause: 'connect', sessionId: sessionGeneration });
   }
 }
 
-async function stopRecording() {
-  if (!isRecording) return;
+async function stopRecording(queued?: QueuedLong) {
+  if (!isCapturing(session)) return;
   if (isPerfTraceEnabled()) {
     perfTraceManager.mark(recordingPerfTraceId, 'stopRequestedAt');
   }
-  isRecording = false;
-  isStopping = true;
-  const service = transcriptionService;
-  const capture = captureSession;
-  if (service) stopForegrounds.set(service, pasteHelper.currentForeground());
+  if (transcriptionService) stopForegrounds.set(transcriptionService, pasteHelper.currentForeground());
 
-  // Tell overlay to stop audio capture
-  sendOverlayRecordingState({ state: 'processing', isRecording: true, mode: recordingSessionMode });
-  const drained = capture ? await capture.stop() : true;
-  if (transcriptionService !== service) return;
-  if (!drained) {
-    recordingTerminalOverride = 'error';
-    recordingAudioFailed = true;
-    service?.abort('Audio capture could not drain; available text is incomplete.');
-    return;
-  }
-
-  // Send stop to server
-  if (isPerfTraceEnabled()) {
-    perfTraceManager.mark(recordingPerfTraceId, 'stopDispatchedAt');
-  }
-  service?.stop();
+  const { sessionId } = session;
+  await dispatch(queued ? { type: 'QUEUE_LONG', sessionId, queued } : { type: 'STOP', sessionId }).settled;
 }
 
-function queueLongRecordingAfterStop(hotkeyAt: number | undefined, keydownTick: number | undefined, practice: SetupPractice | null): void {
-  startLongAfterStop = {
+function queueLongRecordingAfterStop(hotkeyAt: number | undefined, keydownTick: number | undefined, practice: SetupPractice | null): QueuedLong {
+  return {
     hotkeyAt,
     practice,
     pasteTarget: !practice && autoPasteEnabled ? pasteHelper.foreground(keydownTick) : null,
@@ -540,22 +593,21 @@ function queueLongRecordingAfterStop(hotkeyAt: number | undefined, keydownTick: 
 }
 
 function toggleLongRecording(hotkeyAt?: number, keydownTick?: number, atKeydown: SetupPractice | false | null = null): boolean {
-  if (isStopping) {
+  if (isBusy(session)) {
     showRecordingBusy();
     return false;
   }
-  if (isRecording && recordingSessionMode === 'long') {
+  if (isCapturing(session) && session.mode === 'long') {
     log.info('Long dictation stopped');
-    startLongAfterStop = null;
     stopRecording();
     return true;
   }
   const practice = resolveDictationTarget(atKeydown);
   if (practice === undefined) return false;
-  if (isRecording) {
-    queueLongRecordingAfterStop(hotkeyAt, keydownTick, practice);
+  if (isCapturing(session)) {
+    const queued = queueLongRecordingAfterStop(hotkeyAt, keydownTick, practice);
     log.info('Long dictation queued after quick dictation stop');
-    stopRecording();
+    stopRecording(queued);
   } else {
     startRecording('normal', 'long', hotkeyAt, keydownTick, undefined, practice);
     log.info('Long dictation started');
@@ -601,7 +653,7 @@ function setupAudioHandler() {
     IPC_CHANNELS.AUDIO_CAPTURE_ERROR,
     (event, payload: AudioCaptureErrorPayload) => {
       if (
-        !isRecording ||
+        (session.phase !== 'recording' && session.phase !== 'draining') ||
         !overlayWindow ||
         overlayWindow.isDestroyed() ||
         event.sender.id !== overlayWindow.webContents.id ||
@@ -621,15 +673,11 @@ function setupAudioHandler() {
         deviceId: payload.deviceId,
       });
 
-      const mode = recordingSessionMode;
-      recordingTerminalOverride = 'error';
-      recordingAudioFailed = true;
       overlayWindow.webContents.send(IPC_CHANNELS.STATE_WARNING, {
         code: `audio_capture_${payload.code}`,
         message: payload.message,
       });
-      transcriptionService?.abort(payload.message);
-      sendOverlayRecordingState({ state: 'error', isRecording: false, mode });
+      dispatch({ type: 'FAIL', cause: 'audio', sessionId: session.sessionId, message: payload.message });
     }
   );
 }
@@ -658,11 +706,11 @@ function setupMainWindowHandlers() {
       if (!setupVisit?.practice) return;
       setupVisit.practice.cancel();
       setupVisit.practice = null;
-      if (recordingSource === 'setup' && !quitCleanupStarted) void stopRecording();
+      if (session.source === 'setup' && session.phase !== 'quitting') void stopRecording();
     };
 
     if (action === 'enter') {
-      if (isRecording || isStopping || quitCleanupStarted) throw new Error('Cannot enter setup now');
+      if (isCapturing(session) || isBusy(session) || quitCleanupStarted) throw new Error('Cannot enter setup now');
       setupVisit?.close();
       const id = ++setupVisitId;
       const suspend = () => {
@@ -700,7 +748,7 @@ function setupMainWindowHandlers() {
     }
 
     if (action === 'start') {
-      if (!window.isFocused() || !window.isVisible() || window.isMinimized() || isRecording || isStopping || quitCleanupStarted) {
+      if (!window.isFocused() || !window.isVisible() || window.isMinimized() || isCapturing(session) || isBusy(session) || quitCleanupStarted) {
         throw new Error('Cannot start setup practice now');
       }
       visit.practice ??= new SetupPractice(update => report(visit.id, update));
@@ -742,10 +790,10 @@ function setupMainWindowHandlers() {
 
   ipcMain.handle(IPC_CHANNELS.RECORDING_START, async (event) => {
     if (!isMainWindowSender(event.sender.id)) throw new Error('Unauthorized IPC sender');
-    if (isRecording && recordingSource !== 'lab') {
+    if (isCapturing(session) && session.source !== 'lab') {
       throw new Error('Cannot start Lab session while regular recording is active');
     }
-    if (isStopping) {
+    if (isBusy(session)) {
       throw new Error('Recording is stopping, please wait a moment');
     }
     await startRecording('lab');
@@ -799,7 +847,7 @@ function relaunchForDataReset(sharedPaths: readonly string[]): void {
 function setupDisplayChangeHandlers() {
   screen.on('display-removed', (_event, oldDisplay) => {
     log.info('Display removed', { displayId: oldDisplay.id, bounds: oldDisplay.bounds });
-    if (isRecording && overlayWindow) {
+    if (isCapturing(session) && overlayWindow) {
       // Reposition overlay to ensure it's on a valid display
       positionOverlayOnActiveDisplay(overlayWindow);
       log.debug('Repositioned overlay after display removal');
@@ -808,7 +856,7 @@ function setupDisplayChangeHandlers() {
 
   screen.on('display-metrics-changed', (_event, display, changedMetrics) => {
     log.info('Display metrics changed', { displayId: display.id, changedMetrics });
-    if (isRecording && overlayWindow) {
+    if (isCapturing(session) && overlayWindow) {
       // Reposition overlay in case work area changed
       positionOverlayOnActiveDisplay(overlayWindow);
       log.debug('Repositioned overlay after display metrics change');
@@ -892,11 +940,11 @@ async function startApplication(): Promise<void> {
   setupHotkeyService({
     captureContext: () => setupDictationTarget(),
     onHoldStart: (hotkeyAt, keydownTick, atKeydown) => {
-      if (isStopping) {
+      if (isBusy(session)) {
         showRecordingBusy();
         return false;
       }
-      if (!isRecording) {
+      if (!isCapturing(session)) {
         const practice = resolveDictationTarget(atKeydown);
         if (practice === undefined) return false;
         startRecording('normal', 'quick', hotkeyAt, keydownTick, undefined, practice);
@@ -908,7 +956,7 @@ async function startApplication(): Promise<void> {
       return true;
     },
     onHoldEnd: () => {
-      if (getSetting('holdToTalk') && recordingSessionMode === 'quick') {
+      if (getSetting('holdToTalk') && session.mode === 'quick') {
         log.info('Quick dictation stopped (hold mode)');
         stopRecording();
       }
@@ -980,8 +1028,10 @@ app.on('will-quit', async (event) => {
 
   try {
     step('suspend clipboard paste', suspendClipboardPaste);
-    // A received final is saved synchronously before clipboard delivery. Detach
-    // the session before aborting so its close callback cannot restart capture.
+    // A received final is saved synchronously before clipboard delivery. End the
+    // lifecycle and detach the service before aborting, so its close callback
+    // cannot restart capture.
+    step('end recording session', () => dispatch({ type: 'QUIT' }));
     const service = transcriptionService;
     transcriptionService = null;
     step('close capture', () => captureSession?.close());
