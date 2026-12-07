@@ -44,7 +44,7 @@ $script:CandidateArtifactDir = Join-Path $Root 'candidate'
 $script:BaselineArtifactDir = Join-Path $Root 'baseline'
 $script:RetainedArtifactDir = Join-Path $Root 'retained'
 $script:BaselineVersion = ''
-$script:CandidateVersion = '0.9.0-beta.5'
+$script:CandidateVersion = '0.9.0-beta.6'
 $Candidate = @{ CandidateVersion = $script:CandidateVersion }
 $script:ExpectedCommit = 'b557f7dd772923d35612bde5d32bf8d9103ef42d'
 $script:RepoRoot = $Root
@@ -237,18 +237,18 @@ $expectedEvents = @(
     'staging', 'download-baseline:alpha5', 'download-baseline:beta3', 'download-baseline:beta4',
     'settings', 'sentinels',
     'install:baseline:alpha5:0.8.2-alpha.5', 'observe:alpha5_baseline_initialize', 'seed', 'observe:alpha5_baseline_read',
-    'staging', 'install:candidate:0.9.0-beta.5', 'observe:alpha5_candidate_upgrade_read_mutate',
-    'observe:alpha5_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.5',
+    'staging', 'install:candidate:0.9.0-beta.6', 'observe:alpha5_candidate_upgrade_read_mutate',
+    'observe:alpha5_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.6',
     'install:baseline:alpha5:0.8.2-alpha.5', 'observe:alpha5_baseline_rollback_read', 'uninstall:baseline:0.8.2-alpha.5',
     'settings', 'sentinels',
     'install:baseline:beta3:0.9.0-beta.3', 'observe:beta3_baseline_initialize', 'seed', 'observe:beta3_baseline_read',
-    'staging', 'install:candidate:0.9.0-beta.5', 'observe:beta3_candidate_upgrade_read_mutate',
-    'observe:beta3_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.5',
+    'staging', 'install:candidate:0.9.0-beta.6', 'observe:beta3_candidate_upgrade_read_mutate',
+    'observe:beta3_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.6',
     'install:baseline:beta3:0.9.0-beta.3', 'observe:beta3_baseline_rollback_read', 'uninstall:baseline:0.9.0-beta.3',
     'settings', 'sentinels',
     'install:baseline:beta4:0.9.0-beta.4', 'observe:beta4_baseline_initialize', 'seed', 'observe:beta4_baseline_read',
-    'staging', 'install:candidate:0.9.0-beta.5', 'observe:beta4_candidate_upgrade_read_mutate',
-    'observe:beta4_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.5',
+    'staging', 'install:candidate:0.9.0-beta.6', 'observe:beta4_candidate_upgrade_read_mutate',
+    'observe:beta4_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.6',
     'install:baseline:beta4:0.9.0-beta.4', 'observe:beta4_baseline_rollback_read', 'uninstall:baseline:0.9.0-beta.4',
     'staging'
 )

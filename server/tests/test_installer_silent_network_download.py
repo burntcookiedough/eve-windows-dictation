@@ -99,7 +99,7 @@ sys.exit(exit_code)
 """.strip(),
         encoding="utf-8",
     )
-    stub_cmd = stub_dir / "Eve.Web.Setup.0.9.0-beta.5.cmd"
+    stub_cmd = stub_dir / "Eve.Web.Setup.0.9.0-beta.6.cmd"
     stub_cmd.write_text(
         f'@echo off\r\n"{sys.executable}" "{client_py}" "{url}" {exit_code} {"1" if fetch else "0"} "{write_file_rel or ""}" %*\r\nexit /b %ERRORLEVEL%\r\n',
         encoding="ascii",
@@ -108,7 +108,7 @@ sys.exit(exit_code)
 
 
 def test_server_serves_fails_and_drops_connections(tmp_path):
-    payload = tmp_path / "murmur-0.9.0-beta.5-x64.nsis.7z"
+    payload = tmp_path / "murmur-0.9.0-beta.6-x64.nsis.7z"
     expected_bytes = b"eve-payload-" * 30
     payload.write_bytes(expected_bytes)
     server_dir = tmp_path / "server"
@@ -179,7 +179,7 @@ def test_server_serves_fails_and_drops_connections(tmp_path):
     ],
 )
 def test_attempt_succeeds_only_when_server_delivers_full_payload(tmp_path, fetch, sibling_7z, expected_error):
-    payload = tmp_path / "murmur-0.9.0-beta.5-x64.nsis.7z"
+    payload = tmp_path / "murmur-0.9.0-beta.6-x64.nsis.7z"
     payload.write_bytes(b"eve-payload-" * 30)
     install_dir = tmp_path / "install"
     stub = make_synthetic_installer(tmp_path, "__PORT_URL__", 0, fetch=fetch)
@@ -210,7 +210,7 @@ try {{
 @pytest.mark.parametrize("mode", ["fail", "drop"])
 @pytest.mark.parametrize("exit_code", [0, 1, 2, 3])
 def test_failure_case_catches_wrong_exit_code(tmp_path, mode, exit_code):
-    payload = tmp_path / "murmur-0.9.0-beta.5-x64.nsis.7z"
+    payload = tmp_path / "murmur-0.9.0-beta.6-x64.nsis.7z"
     payload.write_bytes(b"eve-payload-" * 30)
     install_dir = tmp_path / "install"
     stub = make_synthetic_installer(tmp_path, "__PORT_URL__", exit_code, fetch=True)

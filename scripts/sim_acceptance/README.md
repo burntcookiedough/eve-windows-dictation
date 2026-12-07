@@ -26,9 +26,9 @@ on `trunk` from Windows PowerShell.
 ```powershell
 @{
   candidate_run_id = '<successful lifecycle run ID>'
-  artifact_id = '<ID of eve-v0.9.0-beta.5-unsigned-candidate-qa-RUN_ID>'
+  artifact_id = '<ID of eve-v0.9.0-beta.6-unsigned-candidate-qa-RUN_ID>'
   candidate_commit = '<40-character commit SHA from the lifecycle run>'
-  manifest_sha256 = '<SHA-256 of eve-v0.9.0-beta.5-artifact-manifest.json>'
+  manifest_sha256 = '<SHA-256 of eve-v0.9.0-beta.6-artifact-manifest.json>'
   smoke_only = $false
 } | ConvertTo-Json -Compress | gh workflow run simulated-acceptance.yml --ref trunk --json
 ```
