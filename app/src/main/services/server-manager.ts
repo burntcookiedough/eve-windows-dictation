@@ -26,7 +26,6 @@ import {
 import type { GpuPackManager, RuntimeLease, ValidatedGpuRuntime } from './gpu-pack-manager.js';
 import {
   FORCE_KILL_GRACE_MS,
-  FORCE_STOP_TIMEOUT_MS,
   HEALTH_POLL_INTERVAL_MS,
   HEALTH_REQUEST_TIMEOUT_MS,
   QUIT_SERVER_GRACE_MS,
@@ -44,6 +43,7 @@ import {
   queryOwnedServerProcess,
   readServerPidFile,
   removeStalePidFile,
+  stopServerProcesses,
   terminateProcesses as terminateServerProcesses,
 } from './server-process-control.js';
 import {
@@ -960,9 +960,6 @@ export class ServerManager {
     const daemonStartedAt = this.pidFile?.startedAt ?? 0;
     const lease = this.activeRuntimeLease;
     const runtimeConsumers = this.leases.consumers;
-    const pids = [...new Set([childPid, daemonPid])].filter((pid): pid is number => pid !== undefined);
-
-    let stoppedGracefully = false;
 
     try {
       // A daemon without a child handle may have exited or reused its PID since adoption.
@@ -971,49 +968,26 @@ export class ServerManager {
         this.updateStatus('error', 'Server process ownership could not be verified');
         return;
       }
-      // Try graceful shutdown via API first
-      if (canRequestShutdown && !skipGraceful && this.pidFile?.port) {
-        try {
-          const response = await fetch(`http://localhost:${this.pidFile.port}/shutdown`, {
-            method: 'POST',
-            signal: AbortSignal.timeout(Math.min(graceMs, 5000)),
-          });
-          if (response.ok) {
-            const exited = await Promise.all(pids.map((pid) => this.waitForProcessExit(pid, graceMs)));
-            stoppedGracefully = exited.every(Boolean);
-          }
-        } catch (error) {
-          log.warn('Graceful shutdown failed', { error: error as Error });
-        }
-      }
-
-      if (!stoppedGracefully) {
-        if (!skipGraceful) log.warn('Graceful server shutdown did not complete; force killing server process', { graceMs });
-
-        const targets: TerminationTarget[] = [];
-        if (child) {
-          targets.push({ pid: childPid, signal: (sig) => child.kill(sig) });
-        }
-        if (daemonPid && daemonPid !== childPid) {
-          targets.push({
-            pid: daemonPid,
-            signal: (sig) => process.kill(daemonPid, sig),
-            // Re-verify before every signal: Windows can reuse the PID after SIGTERM.
-            canSignal: async () => {
-              if (!this.isProcessAlive(daemonPid)) return false;
-              const owned = await this.isOwnedServerProcess(daemonPid, daemonStartedAt);
-              if (!owned) log.warn('Refusing to stop unverified PID', { pid: daemonPid });
-              return owned;
-            },
-          });
-        }
-
-        const result = await this.terminateProcesses(targets, FORCE_STOP_TIMEOUT_MS);
-        if (!result.exited) {
-          log.error('Failed to stop: process is still running', { pids: result.remainingPids });
-          this.updateStatus('error', 'Failed to stop: server process is still running');
-          return;
-        }
+      const result = await stopServerProcesses(
+        {
+          port: canRequestShutdown ? this.pidFile?.port : undefined,
+          child,
+          childPid,
+          daemonPid,
+          daemonStartedAt,
+          graceMs,
+          skipGraceful,
+        },
+        {
+          isProcessAlive: (pid) => this.isProcessAlive(pid),
+          waitForProcessExit: (pid, timeoutMs) => this.waitForProcessExit(pid, timeoutMs),
+          isOwnedServerProcess: (pid, startedAt) => this.isOwnedServerProcess(pid, startedAt),
+        },
+      );
+      if (!result.exited) {
+        log.error('Failed to stop: process is still running', { pids: result.remainingPids });
+        this.updateStatus('error', 'Failed to stop: server process is still running');
+        return;
       }
 
       if (lease && !daemonPid && !runtimeConsumers.identified) {
