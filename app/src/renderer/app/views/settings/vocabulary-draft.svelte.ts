@@ -6,22 +6,27 @@ export function createVocabularyDraft(store: SettingsStore) {
   let vocabularyDraft = $state('');
   let vocabularyEnabledDraft = $state(false);
   let hotwordsFileMessage = $state('');
+  // Changes on every reopen and edit, so a slow save can tell it is out of date.
+  let revision = 0;
   let vocabularyCount = $derived(parseHotwordsCsl(vocabularyDraft).length);
   let vocabularyHasOverflowWarning = $derived(vocabularyCount > HOTWORDS_WARNING_THRESHOLD);
 
   /** Start over from the saved vocabulary, dropping edits from an earlier cancel. */
   function begin(): void {
+    revision += 1;
     vocabularyDraft = store.values.hotwordsCsl;
     vocabularyEnabledDraft = store.values.hotwordsEnabled;
     hotwordsFileMessage = '';
   }
 
   function updateHotwordsCsl(value: string) {
+    revision += 1;
     vocabularyDraft = value;
     hotwordsFileMessage = '';
   }
 
   function setEnabled(enabled: boolean): void {
+    revision += 1;
     vocabularyEnabledDraft = enabled;
   }
 
@@ -51,6 +56,7 @@ export function createVocabularyDraft(store: SettingsStore) {
   }
 
   return {
+    get revision() { return revision; },
     get text() { return vocabularyDraft; },
     get enabled() { return vocabularyEnabledDraft; },
     get count() { return vocabularyCount; },

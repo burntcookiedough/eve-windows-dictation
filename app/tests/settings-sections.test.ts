@@ -245,6 +245,29 @@ describe('vocabulary draft', () => {
     expect(closed).toBe(1);
   });
 
+  test('a slow save leaves a reopened or further edited sheet alone', async () => {
+    const held: Array<() => void> = [];
+    useIpc({ updateSetting: () => new Promise<void>((resolve) => { held.push(resolve); }) });
+    const draft = modules.createVocabularyDraft(modules.createSettingsStore());
+    draft.begin();
+    let closed = 0;
+    void render(sheet.module.default, {
+      props: { open: true, draft, hotwordsSupported: true, onClose: () => { closed += 1; } },
+    }).body;
+
+    for (const change of [() => draft.begin(), () => draft.updateHotwordsCsl('newer'), () => draft.setEnabled(true)]) {
+      const done = globalThis.eveSheetDone();
+      change();
+      // Writes to one setting run in turn, so release until this save settles.
+      for (let turn = 0; turn < 2; turn += 1) {
+        await settle();
+        held.splice(0).forEach((resolve) => resolve());
+      }
+      await done;
+      expect(closed).toBe(0);
+    }
+  });
+
   test('import replaces the draft and a cancelled file dialog keeps it', async () => {
     let picked: string | null = null;
     useIpc({ importHotwordsFromFile: async () => picked });
