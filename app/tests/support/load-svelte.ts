@@ -16,7 +16,7 @@ export interface LoadSvelteOptions {
 }
 
 function sourceFile(path: string): string {
-  const found = [path, `${path}.ts`].find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
+  const found = [path, `${path}.ts`, path.replace(/\.js$/, '.ts')].find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
   if (!found) throw new Error(`Cannot resolve ${path}`);
   return found;
 }

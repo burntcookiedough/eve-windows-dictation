@@ -63,13 +63,13 @@ export function serverResponse(
   };
 }
 
-function replaceOnce(source: string, search: string, replacement: string): string {
+export function replaceOnce(source: string, search: string, replacement: string): string {
   if (!source.includes(search)) throw new Error(`Test seam not found: ${search}`);
   return source.replace(search, () => replacement);
 }
 
 /** A server render drops event handlers, so keep each one and tag its element with the index. */
-function keepHandlers(source: string): string {
+export function keepHandlers(source: string): string {
   const handlers: Array<{ start: number; end: number; tag: string; expression: string }> = [];
   type Node = { type?: string; name?: string; start: number; end: number; value?: { expression?: { start: number; end: number } }; attributes?: Node[] };
   const visit = (node: unknown): void => {
