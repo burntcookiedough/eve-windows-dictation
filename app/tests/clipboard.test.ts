@@ -1627,7 +1627,7 @@ describe('persistent paste helper', () => {
       onConnectionState() {}
       onTranscription() {}
       connect() { return services.length === 2 ? queuedConnection.promise : Promise.resolve(); }
-      stop() { events.push('stop'); }
+      cancelConnect() { events.push('cancelConnect'); }
     }
     const context = {
       IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S, DEFAULT_SETTINGS,
@@ -1665,7 +1665,7 @@ describe('persistent paste helper', () => {
     expect(captureCommands).toEqual([1]);
 
     expect(toggleLong(3, nextTick)).toBe(true);
-    expect(events).toEqual(['stop']);
+    expect(events).toEqual(['cancelConnect']);
     expect(services).toHaveLength(2);
     expect(snapshot.requests.slice(1).map(({ keydownTick }) => keydownTick)).toEqual([previousTick, queuedTick, nextTick]);
     snapshot.reply(snapshot.requests[2]!, 'rejected', { reason: 'focus_changed' });

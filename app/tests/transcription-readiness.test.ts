@@ -571,60 +571,29 @@ describe('TranscriptionService protocol readiness', () => {
     }
   });
 
-  test.each([false, true])('distinguishes a user stop before readiness from a connection failure (closing frame: %s)', async (sendClosing) => {
-    const server = new WebSocketServer({ port: 0 });
-    await once(server, 'listening');
-    const address = server.address();
-    if (typeof address === 'string' || address === null) {
-      throw new Error('Expected an ephemeral TCP address');
-    }
-
-    const startReceived = deferred<void>();
-    const stopReceived = deferred<void>();
-    server.on('connection', (socket) => {
-      socket.on('message', (data, isBinary) => {
-        if (isBinary) return;
-        const frame = JSON.parse(data.toString()) as { type?: string };
-        if (frame.type === 'start') {
-          startReceived.resolve();
-        } else if (frame.type === 'stop') {
-          stopReceived.resolve();
-          if (sendClosing) socket.send(JSON.stringify({ frame: 'control', type: 'closing', reason: 'stop_received' }));
-          socket.close();
-        }
-      });
-    });
-
-    const overlay = {
-      isDestroyed: () => false,
-      webContents: { send: () => undefined },
-    } as unknown as BrowserWindow;
-    const service = new TranscriptionService(
-      `ws://127.0.0.1:${address.port}`,
-      10,
-      overlay
-    );
+  test.each(['connecting', 'open'] as const)('cancelling before readiness (socket %s) closes it without an error',async (socketState) => {
+    const server = await speechServer(() => {});
+    const overlay = { isDestroyed: () => false, webContents: { send: () => {} } } as unknown as BrowserWindow;
+    const service = new TranscriptionService(server.url, 10, overlay);
     const closed = deferred<void>();
     const recordingStates: string[] = [];
+    const connectionStates: string[] = [];
     service.onClose(() => closed.resolve());
     service.onRecordingState(payload => recordingStates.push(payload.state));
+    service.onConnectionState(payload => connectionStates.push(payload.status));
 
     try {
       const connectPromise = service.connect();
-      await startReceived.promise;
-      service.stop();
+      if (socketState === 'open') await waitFor(() => server.received.includes('start'), 'the start frame');
+      service.cancelConnect();
 
-      await expect(connectPromise).rejects.toBeInstanceOf(
-        TranscriptionConnectionCancelledError
-      );
-      await stopReceived.promise;
+      await expect(connectPromise).rejects.toBeInstanceOf(TranscriptionConnectionCancelledError);
       await closed.promise;
-      expect(recordingStates).not.toContain('error');
-      expect(recordingStates).not.toContain('success');
+      expect(recordingStates).toEqual([]);
+      expect(connectionStates).toEqual(socketState === 'open'
+        ? ['connecting', 'connected', 'disconnected']
+        : ['connecting', 'disconnected']);
     } finally {
-      for (const client of server.clients) {
-        client.terminate();
-      }
       server.close();
     }
   });
@@ -660,15 +629,44 @@ describe('Recording session shell over a real socket', () => {
     await shell.reaches('recording');
   }
 
-  test('T10 a stop during connect ends quietly without starting capture', async () => {
-    const server = await speechServer((type, _send, socket) => { if (type === 'stop') socket.close(); });
-    await withShell(server, {}, async shell => {
+  // This server never answers, so only the client can end the session.
+  test('T10 a stop during connect drops the open socket and ends quietly without starting capture', async () => {
+    const connections: string[] = [];
+    const mainWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        id: 2,
+        send: (channel: string, payload: { status: string }) => {
+          if (channel === IPC_CHANNELS.STATE_CONNECTION) connections.push(payload.status);
+        },
+      },
+    };
+    const server = await speechServer(() => {});
+    await withShell(server, { globals: { mainWindow } }, async shell => {
       const starting = shell.run("startRecording('normal', 'quick')");
       await waitFor(() => server.received.includes('start'), 'the start frame');
       await shell.run('stopRecording()');
       await starting;
       await shell.reaches('idle');
+      await waitFor(() => server.sockets[0]!.readyState === server.sockets[0]!.CLOSED, 'the server socket to close');
+      expect(shell.context.session.outcome).toBe('cancelled');
+      expect(server.received).toEqual(['start']);
       expect(shell.commands.filter(([channel]) => channel === IPC_CHANNELS.COMMAND_START_RECORDING)).toEqual([]);
+      expect(shell.states()).not.toContain('error');
+      expect(connections).not.toContain('error');
+      expect(connections.at(-1)).toBe('disconnected');
+    });
+  });
+
+  test('T10 a Long queued during connect starts once the unready socket is dropped', async () => {
+    const server = await speechServer((_type, send) => { if (server.sockets.length === 2) send(ready); });
+    await withShell(server, {}, async shell => {
+      const starting = shell.run("startRecording('normal', 'quick')");
+      await waitFor(() => server.received.includes('start'), 'the start frame');
+      expect(shell.run('toggleLongRecording()')).toBeTrue();
+      await starting;
+      await shell.reaches('recording');
+      expect(shell.context.session).toMatchObject({ sessionId: 2, mode: 'long' });
       expect(shell.states()).not.toContain('error');
     });
   });

@@ -274,6 +274,8 @@ function dispatch(event: RecordingEvent<QueuedLong>): {
               .then(ok => dispatch({ type: 'DRAINED', sessionId, ok }).settled);
             break;
           case 'cancelConnect':
+            transcriptionService?.cancelConnect();
+            break;
           case 'sendStop':
             if (isPerfTraceEnabled()) perfTraceManager.mark(recordingPerfTraceId, 'stopDispatchedAt');
             transcriptionService?.stop();
