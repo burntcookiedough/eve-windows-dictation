@@ -17,12 +17,7 @@ import {
   type HealthState,
   type ExpectedRuntimeIdentity,
 } from './server-health.js';
-import {
-  GPU_STARTUP_TIMEOUT_MS,
-  START_HEALTH_TIMEOUT_MS,
-  START_PID_TIMEOUT_MS,
-  waitForPidFile,
-} from './server-startup.js';
+import { GPU_STARTUP_TIMEOUT_MS, waitForPidFile } from './server-startup.js';
 import type { GpuPackManager, RuntimeLease, ValidatedGpuRuntime } from './gpu-pack-manager.js';
 import {
   FORCE_KILL_GRACE_MS,
@@ -62,6 +57,7 @@ import {
   expectedRuntimeIdentity,
   RuntimeLeaseLedger,
 } from './server-gpu-runtime.js';
+import { awaitLaunchReadiness, ManagedLaunch } from './server-launch.js';
 import { fetchHealthState, HealthPoller, waitForHealthy } from './server-health-probe.js';
 import { HealthSnapshot, serverStatePayload } from './server-health-snapshot.js';
 import { ServerLogCapture } from './server-log-capture.js';
@@ -598,13 +594,7 @@ export class ServerManager {
       return;
     }
 
-    let childPid: number | undefined;
-    let boundServerPid: number | undefined;
-    let verifiedServerKnown = false;
-    // The bundled standalone interpreter runs main.py in this child. Legacy
-    // venv launchers may leave an undiscovered interpreter alive after exit.
-    const directRuntimeProcess = serverCmd.directRuntimeProcess === true;
-    let releaseStartupLease: (() => Promise<void>) | undefined;
+    let launch: ManagedLaunch | undefined;
     let immediateGpuFallback: GpuFallbackNotice | null = null;
     const processGeneration = ++this.processGeneration;
     try {
@@ -620,8 +610,6 @@ export class ServerManager {
       const spawnFn = this.deps?.spawn ?? spawn;
       const gpuDeadline = isPackaged && effectiveGpuRuntime
         ? this.monotonicNow() + GPU_STARTUP_TIMEOUT_MS : undefined;
-      const startupWait = (defaultMs: number) => gpuDeadline === undefined
-        ? defaultMs : Math.max(0, gpuDeadline - this.monotonicNow());
       this.childProcess = spawnFn(serverCmd.command, serverCmd.args, {
         cwd: serverCmd.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -633,57 +621,17 @@ export class ServerManager {
       this.logCapture.attach(this.childProcess);
 
       const child = this.childProcess;
-      childPid = child.pid;
+      const spawned = new ManagedLaunch(
+        child,
+        serverCmd.directRuntimeProcess === true,
+        processLease,
+        this.leases,
+        (pid) => this.isProcessAlive(pid),
+      );
+      launch = spawned;
+      const { childPid, directRuntimeProcess } = spawned;
       if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches += 1;
       this.leases.setConsumers(childPid ? [childPid] : [], directRuntimeProcess && childPid !== undefined);
-
-      let leaseOpQueue: Promise<void> = Promise.resolve();
-
-      const safeBindServerPid = async (pid: number, role: 'wrapper' | 'server' = 'server') => {
-        const op = leaseOpQueue.then(async () => {
-          if (!processLease) return;
-          if (this.leases.isReleased(processLease)) {
-            throw new Error('Runtime lease already released');
-          }
-          boundServerPid = pid;
-          await processLease.bindServerPid(pid, role);
-        });
-        leaseOpQueue = op.catch(() => {});
-        return op;
-      };
-
-      const releaseProcessLease = async (force = false) => {
-        const op = leaseOpQueue.then(async () => {
-          if (!processLease) return;
-          // A launcher can exit before its daemon writes the PID file.
-          // Until discovery completes, its exit cannot prove all consumers died.
-          if (childPid && !verifiedServerKnown && !directRuntimeProcess) return;
-          if (!force || directRuntimeProcess) {
-            const isChildAlive = childPid ? this.isProcessAlive(childPid) : false;
-            const serverPid = boundServerPid;
-            const isServerAlive = serverPid ? this.isProcessAlive(serverPid) : false;
-            if (isChildAlive || isServerAlive) {
-              log.warn('Refusing to release runtime lease while process is still alive', {
-                childPid,
-                isChildAlive,
-                serverPid,
-                isServerAlive,
-              });
-              return;
-            }
-          }
-          this.leases.clearActiveIf(processLease);
-          try {
-            await this.leases.release(processLease);
-          } catch (leaseErr) {
-            log.warn('Failed to release runtime lease on process exit', { error: leaseErr });
-          }
-        });
-        leaseOpQueue = op.catch(() => {});
-        return op;
-      };
-
-      releaseStartupLease = () => releaseProcessLease();
 
       // Handle process exit - registered before any await so child death is never missed
       child.on('exit', (code, signal) => {
@@ -691,16 +639,12 @@ export class ServerManager {
 
         if (processGeneration !== this.processGeneration) {
           log.info('Ignoring exit from stale child process', { childPid });
-          void releaseProcessLease();
+          void spawned.release();
           return;
         }
 
-        const actualServerPid = boundServerPid;
-        const isWrapperExit = actualServerPid !== undefined && actualServerPid !== childPid;
-        const isServerStillAlive = isWrapperExit && this.isProcessAlive(actualServerPid);
-
-        if (isServerStillAlive) {
-          log.info('Wrapper process exited but server process is still alive', { childPid, actualServerPid });
+        if (spawned.wrapperExitedWithLiveServer()) {
+          log.info('Wrapper process exited but server process is still alive', { childPid, actualServerPid: spawned.boundServerPid });
           if (this.childProcess === child) {
             this.childProcess = null;
           }
@@ -716,7 +660,7 @@ export class ServerManager {
         this.snapshot.version = null;
         this.snapshot.clear();
 
-        void releaseProcessLease();
+        void spawned.release();
 
         if (this.status !== 'stopping') {
           if (this.status !== 'error') {
@@ -732,19 +676,14 @@ export class ServerManager {
 
         if (processGeneration !== this.processGeneration) {
           log.info('Ignoring error from stale child process', { childPid });
-          void releaseProcessLease();
+          void spawned.release();
           return;
         }
 
-        const isChildAlive = childPid ? this.isProcessAlive(childPid) : false;
-        const serverPid = boundServerPid;
-        const isServerAlive = serverPid ? this.isProcessAlive(serverPid) : false;
-        const isLiving = isChildAlive || isServerAlive;
-
-        if (isLiving) {
+        if (spawned.anyAlive()) {
           log.warn('Child process emitted error while process is still alive; retaining refs and lease', {
             childPid,
-            serverPid,
+            serverPid: spawned.boundServerPid,
           });
           this.updateStatus('error', 'Server process error');
           return;
@@ -759,74 +698,38 @@ export class ServerManager {
         this.snapshot.version = null;
         this.snapshot.clear();
 
-        void releaseProcessLease(true);
+        void spawned.release(true);
 
         this.updateStatus('error', 'Failed to start server');
       });
 
-      if (childPid && processLease) {
-        try {
-          await safeBindServerPid(childPid, directRuntimeProcess ? 'server' : 'wrapper');
-        } catch (bindErr) {
-          log.error('Failed to bind child process PID to runtime lease; stopping child', { error: bindErr });
-          await this.terminateProcesses([{ pid: childPid, signal: (sig) => child.kill(sig) }]);
-          throw new Error('Failed to bind runtime lease to server PID');
-        }
-      }
-
-      // Wait for PID file to appear (indicates server is ready)
-      const waitPidFileFn = this.deps?.waitForPidFile ?? waitForPidFile;
-      const pidData = await waitPidFileFn(
-        () => this.readPidFile(false),
-        startupWait(START_PID_TIMEOUT_MS),
-        spawnStartedAt,
+      const readiness = await awaitLaunchReadiness(
+        spawned,
+        {
+          waitForPidFile: (timeoutMs, since) => (this.deps?.waitForPidFile ?? waitForPidFile)(
+            () => this.readPidFile(false), timeoutMs, since,
+          ),
+          isProcessAlive: (pid) => this.isProcessAlive(pid),
+          isOwnedServerProcess: (pid, startedAt) => this.isOwnedServerProcess(pid, startedAt),
+          terminateProcesses: (targets) => this.terminateProcesses(targets),
+          waitForHealth: (port, timeoutMs, fullProbeWindow) => this.waitForHealth(port, timeoutMs, fullProbeWindow),
+          onServerVerified: (pidData) => {
+            this.pidFile = pidData;
+            if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches -= 1;
+            this.leases.setConsumers([...new Set([childPid, pidData.pid].filter((pid): pid is number => pid !== undefined))], true);
+          },
+        },
+        {
+          spawnStartedAt,
+          gpuDeadline,
+          monotonicNow: () => this.monotonicNow(),
+          expectedIdentity: effectiveExpectedIdentity,
+        },
       );
-      if (!pidData) {
-        if (gpuDeadline !== undefined && directRuntimeProcess && childPid && this.isProcessAlive(childPid)) {
-          return this.restartWithoutGpu(gpuStartupTimeoutNotice());
-        }
-        throw new Error('Server did not write PID file within timeout');
+      if (readiness.kind === 'gpu_timeout') {
+        return this.restartWithoutGpu(gpuStartupTimeoutNotice());
       }
-
-      if (!(await this.isOwnedServerProcess(pidData.pid, pidData.startedAt))) {
-        throw new Error('Server process ownership could not be verified');
-      }
-      this.pidFile = pidData;
-      boundServerPid = pidData.pid;
-      verifiedServerKnown = true;
-      if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches -= 1;
-      this.leases.setConsumers([...new Set([childPid, pidData.pid].filter((pid): pid is number => pid !== undefined))], true);
-
-      if (pidData.pid && processLease) {
-        try {
-          await safeBindServerPid(pidData.pid);
-        } catch (bindErr) {
-          log.error('Failed to bind PID file PID to runtime lease; stopping child', { error: bindErr });
-          const targets: TerminationTarget[] = [{ pid: childPid, signal: (sig) => child.kill(sig) }];
-          if (pidData.pid !== childPid) {
-            targets.push({ pid: pidData.pid, signal: (sig) => process.kill(pidData.pid, sig) });
-          }
-          await this.terminateProcesses(targets);
-          throw new Error('Failed to bind runtime lease to server PID');
-        }
-      }
-
-      // Wait for health check to pass
-      const health = await this.waitForHealth(pidData.port, startupWait(START_HEALTH_TIMEOUT_MS), gpuDeadline !== undefined);
-      if (!health) {
-        if (gpuDeadline !== undefined && this.isProcessAlive(pidData.pid)) {
-          return this.restartWithoutGpu(gpuStartupTimeoutNotice());
-        }
-        throw new Error('Server health check did not pass within timeout');
-      }
-      if (effectiveExpectedIdentity && !matchesExpectedRuntime(health.runtime, effectiveExpectedIdentity)) {
-        throw new Error('Server runtime identity did not match this Eve build');
-      }
-
-      const isStillAlive = this.isProcessAlive(pidData.pid);
-      if (!isStillAlive) {
-        throw new Error('Server process exited before startup completed');
-      }
+      const { pidData, health } = readiness;
 
       if (effectiveGpuRuntime) {
         immediateGpuFallback = classifyGpuModelError(health);
@@ -862,18 +765,16 @@ export class ServerManager {
       this.updateStatus('error', safeMsg);
 
       // Kill the process if it's still running
+      const childPid = launch?.childPid;
       if (this.childProcess) {
         const child = this.childProcess;
         await this.terminateProcesses([{ pid: childPid, signal: (sig) => child.kill(sig) }]);
         if (!childPid || !this.isProcessAlive(childPid)) this.childProcess = null;
       }
 
-      const isChildAlive = childPid ? this.isProcessAlive(childPid) : false;
-      const serverPid = boundServerPid;
-      const isServerAlive = serverPid ? this.isProcessAlive(serverPid) : false;
-      if (!isChildAlive && !isServerAlive && (verifiedServerKnown || directRuntimeProcess || !childPid) && this.activeRuntimeLease === processLease && processLease) {
-        if (releaseStartupLease) {
-          await releaseStartupLease();
+      if ((!launch || launch.canReleaseAfterFailure()) && this.activeRuntimeLease === processLease && processLease) {
+        if (launch) {
+          await launch.release();
         } else {
           // spawn() failed before process callbacks and their release queue exist.
           try { await this.leases.release(processLease); } catch {}
