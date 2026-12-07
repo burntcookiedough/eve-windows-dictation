@@ -698,14 +698,18 @@ describe('App.svelte and LaunchIntro.svelte behavioral wiring', () => {
     firstRender.launchIntroProps[0]!.onComplete!();
     expect(storage.getItem(LAUNCH_INTRO_SEEN_KEY)).toBe('1');
 
+    const replayStorage = createMemoryStorage();
     const replayRender = renderAppMarkup({
-      localStorage: storage,
+      localStorage: replayStorage,
       matchMedia: createMediaQueryController(true).matchMedia,
       triggerReplay: true,
     });
     expect(replayRender.launchIntroProps).toHaveLength(1);
     expect(replayRender.launchIntroProps[0]!.replay).toBeTrue();
     expect(typeof replayRender.launchIntroProps[0]!.onComplete).toBe('function');
+    expect(replayStorage.getItem(LAUNCH_INTRO_SEEN_KEY)).toBeNull();
+    replayRender.launchIntroProps[0]!.onComplete!();
+    expect(replayStorage.getItem(LAUNCH_INTRO_SEEN_KEY)).toBe('1');
     expect(Object.hasOwn(DEFAULT_SETTINGS, 'launchIntroSeen')).toBeFalse();
   });
 });

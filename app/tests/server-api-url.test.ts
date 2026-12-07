@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,25 +11,41 @@ const handlersModuleUrl = new URL('../src/main/ipc/handlers.ts', import.meta.url
 const userDataDir = mkdtempSync(join(tmpdir(), 'eve-server-api-url-'));
 afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
 
+interface FetchedRequest {
+  url: string;
+  method: string;
+  body: string | null;
+}
+
 interface IpcServerSettingsProbeResult {
-  fetchedUrls: string[];
+  registeredChannels: string[];
+  fetchedRequests: FetchedRequest[];
   results: Record<string, { ok: boolean; error?: string }>;
 }
+
+let probeIndex = 0;
 
 function runServerSettingsIpcProbe(
   isPackaged: boolean,
   serverState: { status: string; wsUrl?: string } | null,
 ): IpcServerSettingsProbeResult {
+  const resultPath = join(userDataDir, `probe-result-${++probeIndex}.json`);
   const script = `
     import { mock } from 'bun:test';
+    import { writeFileSync } from 'node:fs';
     const userDataDir = process.env.EVE_TEST_USER_DATA;
+    const resultPath = process.env.EVE_TEST_RESULT_PATH;
     const isPackaged = process.env.EVE_TEST_PACKAGED === '1';
     const serverState = JSON.parse(process.env.EVE_TEST_SERVER_STATE);
     const handlers = new Map();
-    const fetchedUrls = [];
+    const fetchedRequests = [];
 
-    globalThis.fetch = async (url) => {
-      fetchedUrls.push(String(url));
+    globalThis.fetch = async (url, init) => {
+      fetchedRequests.push({
+        url: String(url),
+        method: init?.method ?? 'GET',
+        body: typeof init?.body === 'string' ? init.body : null,
+      });
       return new Response(JSON.stringify({
         settings: {},
         model_catalog: [],
@@ -70,6 +86,17 @@ function runServerSettingsIpcProbe(
     const { setupIpcHandlers } = await import(${JSON.stringify(handlersModuleUrl)});
     setupIpcHandlers(undefined, serverState ? { getState: () => serverState } : undefined);
 
+    const targetChannels = [
+      ${JSON.stringify(IPC_CHANNELS.GET_SERVER_SETTINGS)},
+      ${JSON.stringify(IPC_CHANNELS.UPDATE_SERVER_SETTINGS)},
+      ${JSON.stringify(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS)},
+    ];
+    for (const channel of targetChannels) {
+      if (typeof handlers.get(channel) !== 'function') {
+        throw new Error('Fake ipcMain did not receive registration for ' + channel);
+      }
+    }
+
     const invoke = async (channel, ...args) => {
       const handler = handlers.get(channel);
       try {
@@ -86,7 +113,11 @@ function runServerSettingsIpcProbe(
       remove: await invoke(${JSON.stringify(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS)}, { confirmed: true }),
     };
 
-    process.stdout.write(JSON.stringify({ fetchedUrls, results }));
+    writeFileSync(resultPath, JSON.stringify({
+      registeredChannels: targetChannels.filter((channel) => handlers.has(channel)),
+      fetchedRequests,
+      results,
+    }));
   `;
 
   const proc = Bun.spawnSync([process.execPath, '-e', script], {
@@ -94,6 +125,7 @@ function runServerSettingsIpcProbe(
     env: {
       ...process.env,
       EVE_TEST_USER_DATA: userDataDir,
+      EVE_TEST_RESULT_PATH: resultPath,
       EVE_TEST_PACKAGED: isPackaged ? '1' : '0',
       EVE_TEST_SERVER_STATE: JSON.stringify(serverState),
     },
@@ -103,12 +135,17 @@ function runServerSettingsIpcProbe(
   if (proc.exitCode !== 0) {
     throw new Error(`IPC probe failed (${proc.exitCode}): ${proc.stderr.toString()}`);
   }
-  return JSON.parse(proc.stdout.toString().trim()) as IpcServerSettingsProbeResult;
+  return JSON.parse(readFileSync(resultPath, 'utf8')) as IpcServerSettingsProbeResult;
 }
 
 describe('server API endpoint selection', () => {
   const configured = 'ws://localhost:51717/transcribe';
   const dynamic = 'ws://localhost:51490/transcribe';
+  const expectedChannels = [
+    IPC_CHANNELS.GET_SERVER_SETTINGS,
+    IPC_CHANNELS.UPDATE_SERVER_SETTINGS,
+    IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS,
+  ];
 
   test('uses the manager-reported dynamic endpoint for managed running servers', () => {
     expect(resolveServerApiUrl(configured, { status: 'running', wsUrl: dynamic })).toBe(dynamic);
@@ -124,7 +161,8 @@ describe('server API endpoint selection', () => {
   test('fails closed before packaged API settings calls can use localhost', () => {
     for (const state of [null, { status: 'stopped', wsUrl: dynamic }, { status: 'starting' }]) {
       const packaged = runServerSettingsIpcProbe(true, state);
-      expect(packaged.fetchedUrls).toEqual([]);
+      expect(packaged.registeredChannels).toEqual(expectedChannels);
+      expect(packaged.fetchedRequests).toEqual([]);
       expect(packaged.results).toEqual({
         get: { ok: false, error: 'Managed server URL unavailable' },
         update: { ok: false, error: 'Managed server URL unavailable' },
@@ -133,10 +171,11 @@ describe('server API endpoint selection', () => {
     }
 
     const packagedRunning = runServerSettingsIpcProbe(true, { status: 'running', wsUrl: dynamic });
-    expect(packagedRunning.fetchedUrls).toEqual([
-      'http://localhost:51490/settings',
-      'http://localhost:51490/settings',
-      'http://localhost:51490/models/remove-downloaded',
+    expect(packagedRunning.registeredChannels).toEqual(expectedChannels);
+    expect(packagedRunning.fetchedRequests).toEqual([
+      { url: 'http://localhost:51490/settings', method: 'GET', body: null },
+      { url: 'http://localhost:51490/settings', method: 'PATCH', body: JSON.stringify({ whisper_model: 'small' }) },
+      { url: 'http://localhost:51490/models/remove-downloaded', method: 'POST', body: null },
     ]);
     expect(packagedRunning.results).toEqual({
       get: { ok: true },
@@ -145,10 +184,11 @@ describe('server API endpoint selection', () => {
     });
 
     const devFallback = runServerSettingsIpcProbe(false, { status: 'stopped' });
-    expect(devFallback.fetchedUrls).toEqual([
-      'http://localhost:51717/settings',
-      'http://localhost:51717/settings',
-      'http://localhost:51717/models/remove-downloaded',
+    expect(devFallback.registeredChannels).toEqual(expectedChannels);
+    expect(devFallback.fetchedRequests).toEqual([
+      { url: 'http://localhost:51717/settings', method: 'GET', body: null },
+      { url: 'http://localhost:51717/settings', method: 'PATCH', body: JSON.stringify({ whisper_model: 'small' }) },
+      { url: 'http://localhost:51717/models/remove-downloaded', method: 'POST', body: null },
     ]);
     expect(devFallback.results).toEqual({
       get: { ok: true },

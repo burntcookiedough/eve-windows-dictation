@@ -53,30 +53,30 @@ function captureElementAttrs(source: string, names: string[]): string {
 }
 
 function parseStylesheetRules(css: string) {
-  const rules: Array<{ selector: string; declarations: Record<string, string> }> = [];
+  const rules: Array<{ selector: string; media: string; declarations: Record<string, string> }> = [];
   type Node = { type: string; prelude?: unknown; property?: string; value?: string; block?: { children: Node[] } };
-  const visit = (nodes: Node[]): void => {
+  const visit = (nodes: Node[], media: string): void => {
     for (const node of nodes) {
-      if (node.type === 'Atrule') visit(node.block?.children ?? []);
+      if (node.type === 'Atrule') visit(node.block?.children ?? [], String(node.prelude));
       if (node.type !== 'Rule') continue;
       const { start, end } = node.prelude as { start: number; end: number };
       const children = node.block!.children;
-      visit(children);
+      visit(children, media);
       const declarations = Object.fromEntries(
         children.filter((child) => child.type === 'Declaration').map((child) => [child.property!, child.value!]),
       );
       if (Object.keys(declarations).length === 0) continue;
       for (const selector of css.slice(start, end).split(',')) {
         const plain = selector.replace(/:where\(\.svelte-[a-z0-9]+\)|\.svelte-[a-z0-9]+/g, '').trim();
-        rules.push({ selector: plain, declarations });
+        rules.push({ selector: plain, media, declarations });
       }
     }
   };
-  visit(parseCss(css).children as unknown as Node[]);
+  visit(parseCss(css).children as unknown as Node[], '');
   return {
-    declared(selector: string) {
-      const matched = rules.filter((rule) => rule.selector === selector);
-      expect(matched.length, `Missing CSS rule ${selector}`).toBeGreaterThan(0);
+    declared(selector: string, media = '') {
+      const matched = rules.filter((rule) => rule.selector === selector && rule.media === media);
+      expect(matched.length, `Missing CSS rule ${selector} ${media}`).toBeGreaterThan(0);
       return Object.assign({}, ...matched.map((rule) => rule.declarations)) as Record<string, string>;
     },
   };
@@ -140,7 +140,7 @@ beforeAll(async () => {
   const prevWindow = globalThis.window;
   globalThis.window = { addEventListener: () => {} } as unknown as Window & typeof globalThis;
   try {
-    const [historyMod, insightsMod, pillMod, sectionMod, rowMod, progressMod] = await Promise.all([
+    const settled = await Promise.allSettled([
       loadSvelte<{ default: Component<Record<string, unknown>> }>(new URL('views/HistoryView.svelte', appDir), { generate: 'server', transform }),
       loadSvelte<{ default: Component<Record<string, unknown>> }>(new URL('views/InsightsView.svelte', appDir), { generate: 'server', transform }),
       loadSvelte<{ default: Component<Record<string, unknown>> }>(overlayPillUrl, { generate: 'server' }),
@@ -148,20 +148,20 @@ beforeAll(async () => {
       loadSvelte<{ default: Component<Record<string, unknown>> }>(new URL('components/SettingsRow.svelte', appDir), { generate: 'server' }),
       loadSvelte<{ default: Component<Record<string, unknown>> }>(new URL('components/ModelProgressCard.svelte', appDir), { generate: 'server' }),
     ]);
-    HistoryView = historyMod.module.default;
-    InsightsView = insightsMod.module.default;
-    Pill = pillMod.module.default;
-    SettingsSection = sectionMod.module.default;
-    SettingsRow = rowMod.module.default;
-    ModelProgressCard = progressMod.module.default;
-    cleanupTasks.push(
-      historyMod.dispose,
-      insightsMod.dispose,
-      pillMod.dispose,
-      sectionMod.dispose,
-      rowMod.dispose,
-      progressMod.dispose,
+    for (const result of settled) {
+      if (result.status === 'fulfilled') cleanupTasks.push(result.value.dispose);
+    }
+    const failures = settled.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failures.length > 0) throw failures[0]!.reason;
+    const [historyMod, insightsMod, pillMod, sectionMod, rowMod, progressMod] = settled.map(
+      (result) => (result as PromiseFulfilledResult<{ module: { default: Component<Record<string, unknown>> } }>).value,
     );
+    HistoryView = historyMod!.module.default;
+    InsightsView = insightsMod!.module.default;
+    Pill = pillMod!.module.default;
+    SettingsSection = sectionMod!.module.default;
+    SettingsRow = rowMod!.module.default;
+    ModelProgressCard = progressMod!.module.default;
   } finally {
     globalThis.window = prevWindow;
   }
@@ -219,7 +219,7 @@ async function runRendererMain(options: {
             return this.children.find((child) => 'rendererRecovery' in child.dataset) ?? null;
           }
           if (selector === '[data-renderer-reload]') {
-            if (this.innerHTML.includes('data-renderer-reload')) {
+            if (/<button\b[^>]*\bdata-renderer-reload\b[^>]*>/.test(this.innerHTML)) {
               return makeElement('button');
             }
             return null;
@@ -248,7 +248,7 @@ async function runRendererMain(options: {
         const el = makeElement(tag);
         const origQuery = el.querySelector.bind(el);
         el.querySelector = (selector: string) => {
-          if (selector === '[data-renderer-reload]' && el.innerHTML.includes('data-renderer-reload')) {
+          if (selector === '[data-renderer-reload]') {
             reloadButton ??= origQuery(selector);
             return reloadButton;
           }

@@ -83,15 +83,20 @@ beforeAll(async () => {
   const prevWindow = globalThis.window;
   globalThis.window = { addEventListener: () => {} } as unknown as Window & typeof globalThis;
   try {
-    const [homeMod, insightsMod, historyMod] = await Promise.all([
+    const settled = await Promise.allSettled([
       loadSvelte<{ default: Component<Record<string, unknown>> }>(new URL('views/HomeView.svelte', appDir), { generate: 'server', transform: transformView }),
       loadSvelte<{ default: Component<Record<string, unknown>> }>(new URL('views/InsightsView.svelte', appDir), { generate: 'server', transform: transformView }),
       loadSvelte<{ default: Component<Record<string, unknown>> }>(new URL('views/HistoryView.svelte', appDir), { generate: 'server', transform: transformView }),
     ]);
-    homeViewComponent = homeMod.module.default;
-    insightsViewComponent = insightsMod.module.default;
-    historyViewComponent = historyMod.module.default;
-    cleanupTasks.push(homeMod.dispose, insightsMod.dispose, historyMod.dispose);
+    for (const result of settled) {
+      if (result.status === 'fulfilled') cleanupTasks.push(result.value.dispose);
+    }
+    const failures = settled.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failures.length > 0) throw failures[0]!.reason;
+    const [homeMod, insightsMod, historyMod] = settled.map((result) => (result as PromiseFulfilledResult<{ module: { default: Component<Record<string, unknown>> } }>).value);
+    homeViewComponent = homeMod!.module.default;
+    insightsViewComponent = insightsMod!.module.default;
+    historyViewComponent = historyMod!.module.default;
   } finally {
     globalThis.window = prevWindow;
   }
@@ -282,7 +287,11 @@ describe('renderer render-cost guards', () => {
     const origDateToLocaleDateString = Date.prototype.toLocaleDateString;
     const origDateToLocaleTimeString = Date.prototype.toLocaleTimeString;
     const origNumberToLocaleString = Number.prototype.toLocaleString;
+    const OrigDateTimeFormat = Intl.DateTimeFormat;
+    const OrigNumberFormat = Intl.NumberFormat;
     const prevSeed = (globalThis as Record<string, unknown>).__eveRenderCostSeed;
+    let dateFormatConstructions = 0;
+    let numberFormatConstructions = 0;
 
     Date.prototype.toLocaleString = function (...args) {
       nativeCalls.push('Date.toLocaleString');
@@ -300,12 +309,24 @@ describe('renderer render-cost guards', () => {
       nativeCalls.push('Number.toLocaleString');
       return origNumberToLocaleString.apply(this, args);
     };
+    Intl.DateTimeFormat = new Proxy(OrigDateTimeFormat, {
+      construct(target, args, newTarget) {
+        dateFormatConstructions += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    Intl.NumberFormat = new Proxy(OrigNumberFormat, {
+      construct(target, args, newTarget) {
+        numberFormatConstructions += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
 
     try {
       (globalThis as Record<string, unknown>).__eveRenderCostSeed = {
         now: new Date(nowMs),
         insights,
-        latestEntry: history[0]!,
+        latestEntry: { ...history[0]!, timestamp: nowMs - 2 * 86_400_000 },
         history,
       };
 
@@ -319,14 +340,27 @@ describe('renderer render-cost guards', () => {
       const historyHtml = renderSvelteServer(historyViewComponent).body;
 
       expect(homeHtml).toContain('home-activity-cell');
+      expect(homeHtml).toContain('5 Dec');
       expect(insightsHtml).toContain('heat-grid');
       expect(historyHtml).toContain('entry-text');
+
+      const constructionsAfterFirstRender = {
+        date: dateFormatConstructions,
+        number: numberFormatConstructions,
+      };
+      renderSvelteServer(homeViewComponent, { props: { onNavigate: () => {} } });
+      renderSvelteServer(insightsViewComponent);
+      renderSvelteServer(historyViewComponent);
+      expect(dateFormatConstructions).toBe(constructionsAfterFirstRender.date);
+      expect(numberFormatConstructions).toBe(constructionsAfterFirstRender.number);
       expect(nativeCalls).toEqual([]);
     } finally {
       Date.prototype.toLocaleString = origDateToLocaleString;
       Date.prototype.toLocaleDateString = origDateToLocaleDateString;
       Date.prototype.toLocaleTimeString = origDateToLocaleTimeString;
       Number.prototype.toLocaleString = origNumberToLocaleString;
+      Intl.DateTimeFormat = OrigDateTimeFormat;
+      Intl.NumberFormat = OrigNumberFormat;
       (globalThis as Record<string, unknown>).__eveRenderCostSeed = prevSeed;
     }
   });

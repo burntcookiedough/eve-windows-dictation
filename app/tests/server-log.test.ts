@@ -6,8 +6,10 @@ import { pathToFileURL } from 'node:url';
 import type { Component } from 'svelte';
 import { compileModule } from 'svelte/compiler';
 import { render } from 'svelte/server';
+import { get } from 'svelte/store';
 import ts from 'typescript';
 import type { ServerLogEntry } from '../src/shared/types.js';
+import { serverStatusState } from '../src/renderer/app/server-status.js';
 import {
   getServerLogBodySize,
   getServerLogCountLabel,
@@ -197,6 +199,7 @@ async function runServerFixtureState(state: string) {
   const prevLocation = globalThis.location;
   const prevDocument = globalThis.document;
   const prevWindowLocal = globalThis.window;
+  const prevStatus = get(serverStatusState);
   try {
     const svelteStub = join(dir, 'svelte.mjs');
     writeFileSync(svelteStub, 'export function mount() {}\n');
@@ -223,6 +226,7 @@ async function runServerFixtureState(state: string) {
     await import(`${pathToFileURL(entry).href}?state=${state}&n=${Math.random()}`);
     return windowObj.murmurMain as { getServerLogs: () => Promise<ServerLogEntry[]> };
   } finally {
+    serverStatusState.set(prevStatus);
     globalThis.location = prevLocation;
     globalThis.document = prevDocument;
     globalThis.window = prevWindowLocal;
@@ -397,6 +401,7 @@ describe('Server log state and sizing contracts', () => {
       // Copy works once entries exist and clears prior timer on repeated copy.
       await probe.copyLogs();
       expect(copied).toHaveLength(1);
+      expect(copied[0]).toMatch(/near bottom[\s\S]*scrolled up/);
       expect(probe.snapshot().logsCopied).toBeTrue();
       await probe.copyLogs();
       expect(probe.clearTimersCount()).toBe(1);
