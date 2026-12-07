@@ -48,6 +48,7 @@ Eve is a Windows dictation app. Read the area guide before changing its code.
 - Run the full area suite and review `git diff --check` before pushing. Hosted CI also runs the Electron-backed and installer checks.
 - Set up [local hooks](.github/CONTRIBUTING.md#local-hooks) in a new clone.
 - Gemini/Antigravity agents: also read [GEMINI.md](GEMINI.md) and its role skills in `.agent/skills/`.
+- Verification: follow [.agent/skills/verify-eve/SKILL.md](.agent/skills/verify-eve/SKILL.md) to map changed areas to local-safe PowerShell checks, public-corpus replay, and SHA-pinned hosted Windows CI evidence.
 - Follow the [parallel agent workflow](docs/development/agent-workflow.md#parallel-agents) when working alongside other agents.
 - Extended collaboration and validation guidance: [agent workflow](docs/development/agent-workflow.md).
 
