@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Component } from 'svelte';
-import { compileModule } from 'svelte/compiler';
+import { compileModule, parse } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import { get } from 'svelte/store';
 import ts from 'typescript';
@@ -31,6 +31,8 @@ const fixtureUrl = new URL('./fixtures/ui/settings-server-fixture.ts', import.me
 let serverViewUi: SettingsUi;
 let rawServerView: Component<Record<string, unknown>>;
 let rawServerViewDispose: () => void;
+let mountedServerView: Component<Record<string, unknown>>;
+let mountedServerViewDispose: () => void;
 let probeDir = '';
 let createServerLogProbe: (env: {
   getServerLogs: () => Promise<ServerLogEntry[]>;
@@ -54,11 +56,66 @@ let createServerLogProbe: (env: {
   dispose: () => void;
 };
 
+function keepClickHandlers(source: string): string {
+  const found: Array<{ start: number; end: number; expression: string }> = [];
+  type Node = {
+    type?: string;
+    attributes?: Array<{
+      name?: string;
+      start: number;
+      end: number;
+      value?: { expression?: { start: number; end: number } };
+    }>;
+  };
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    const { type, attributes } = node as Node;
+    if (type === 'RegularElement') {
+      for (const attr of attributes ?? []) {
+        if (attr.name !== 'onclick' || !attr.value?.expression) continue;
+        found.push({
+          start: attr.start,
+          end: attr.end,
+          expression: source.slice(attr.value.expression.start, attr.value.expression.end),
+        });
+      }
+    }
+    Object.values(node).forEach(visit);
+  };
+  visit(parse(source, { modern: true }).fragment);
+  return found
+    .sort((a, b) => b.start - a.start)
+    .reduce(
+      (result, { start, end, expression }) =>
+        `${result.slice(0, start)}data-click={globalThis.__eveServerRetryProbe.handlers.push(${expression}) - 1}${result.slice(end)}`,
+      source,
+    );
+}
+
 beforeAll(async () => {
   serverViewUi = await loadSettingsUi('views/ServerView.svelte');
   const rawLoaded = await loadSvelte<{ default: Component<Record<string, unknown>> }>(serverViewUrl, { generate: 'server' });
   rawServerView = rawLoaded.module.default;
   rawServerViewDispose = rawLoaded.dispose;
+
+  const mountedLoaded = await loadSvelte<{ default: Component<Record<string, unknown>> }>(serverViewUrl, {
+    generate: 'server',
+    transform: (source, file) => {
+      if (!file.endsWith('ServerView.svelte')) return source;
+      const withClicks = keepClickHandlers(source);
+      return [
+        ["let logsLoadState = $state<ServerLogLoadState>('loading');", "let logsLoadState = $state<ServerLogLoadState>('error');"],
+        ['let showLogs = $state(false);', 'let showLogs = $state(true);'],
+        ['onMount(', 'globalThis.__eveServerRetryProbe.registerMount('],
+        ['onDestroy(', 'globalThis.__eveServerRetryProbe.registerDestroy('],
+      ].reduce((result, [search, replacement]) => {
+        if (!result.includes(search!)) throw new Error(`ServerView seam not found: ${search}`);
+        return result.replace(search!, () => replacement!);
+      }, withClicks);
+    },
+  });
+  mountedServerView = mountedLoaded.module.default;
+  mountedServerViewDispose = mountedLoaded.dispose;
 
   probeDir = mkdtempSync(join(tmpdir(), 'eve-server-log-probe-'));
   const serverViewSource = readFileSync(serverViewUrl, 'utf8');
@@ -178,6 +235,7 @@ beforeAll(async () => {
 afterAll(() => {
   serverViewUi?.dispose();
   rawServerViewDispose?.();
+  mountedServerViewDispose?.();
   if (probeDir) rmSync(probeDir, { recursive: true, force: true });
 });
 
@@ -277,26 +335,81 @@ describe('Server log state and sizing contracts', () => {
     let callCount = 0;
     const firstBatch = Promise.withResolvers<ServerLogEntry[]>();
     const secondBatch = Promise.withResolvers<ServerLogEntry[]>();
+    const retryHandlers: Array<() => unknown> = [];
+    let mountFn: (() => (() => void) | void) | undefined;
+    let destroyFn: (() => void) | undefined;
+    const prevRetryProbe = (globalThis as Record<string, unknown>).__eveServerRetryProbe;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancelRaf = globalThis.cancelAnimationFrame;
+
+    (globalThis as Record<string, unknown>).__eveServerRetryProbe = {
+      handlers: retryHandlers,
+      registerMount: (fn: () => (() => void) | void) => { mountFn = fn; },
+      registerDestroy: (fn: () => void) => { destroyFn = fn; },
+    };
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { cb(0); return 1; }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+    globalThis.window = {
+      murmurMain: {
+        getServerLogs: () => {
+          callCount += 1;
+          return callCount === 1 ? firstBatch.promise : secondBatch.promise;
+        },
+        onServerLog: () => () => {},
+      },
+    } as unknown as Window & typeof globalThis;
+
+    let unmountMount: (() => void) | void;
+    try {
+      const mountedHtml = render(mountedServerView).body;
+      const retryButtonMatch = mountedHtml.match(/<button\b([^>]*)>\s*Retry\s*<\/button>/);
+      expect(retryButtonMatch).not.toBeNull();
+      const retryClickIndex = retryButtonMatch![1]!.match(/data-click="(\d+)"/)?.[1];
+      expect(retryClickIndex).toBeDefined();
+
+      unmountMount = mountFn?.();
+      expect(callCount).toBe(1);
+      // Clicking Retry while the initial request is still loading is ignored.
+      await retryHandlers[Number(retryClickIndex)]!();
+      expect(callCount).toBe(1);
+
+      firstBatch.reject(new Error('IPC failed'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const retryPromise = retryHandlers[Number(retryClickIndex)]!();
+      expect(callCount).toBe(2);
+      secondBatch.resolve([]);
+      await retryPromise;
+    } finally {
+      unmountMount?.();
+      destroyFn?.();
+      (globalThis as Record<string, unknown>).__eveServerRetryProbe = prevRetryProbe;
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancelRaf;
+    }
+
+    let probeCallCount = 0;
+    const probeFirstBatch = Promise.withResolvers<ServerLogEntry[]>();
+    const probeSecondBatch = Promise.withResolvers<ServerLogEntry[]>();
     const probe = createServerLogProbe({
       getServerLogs: () => {
-        callCount += 1;
-        return callCount === 1 ? firstBatch.promise : secondBatch.promise;
+        probeCallCount += 1;
+        return probeCallCount === 1 ? probeFirstBatch.promise : probeSecondBatch.promise;
       },
     });
     try {
       expect(probe.snapshot().logsLoadState).toBe('loading');
-      // Calling retry while already loading is ignored.
       await probe.retryLogs();
-      expect(callCount).toBe(1);
+      expect(probeCallCount).toBe(1);
 
-      firstBatch.reject(new Error('IPC failed'));
+      probeFirstBatch.reject(new Error('IPC failed'));
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(probe.snapshot().logsLoadState).toBe('error');
       expect(probe.snapshot().logs).toEqual([]);
 
       const retryPromise = probe.retryLogs();
-      expect(callCount).toBe(2);
-      secondBatch.resolve([]);
+      expect(probeCallCount).toBe(2);
+      probeSecondBatch.resolve([]);
       await retryPromise;
       expect(probe.snapshot().logsLoadState).toBe('ready');
       expect(probe.snapshot().logs).toEqual([]);
@@ -383,8 +496,18 @@ describe('Server log state and sizing contracts', () => {
       await probe.copyLogs();
       expect(copied).toEqual([]);
 
+      // Does not auto-follow while logs panel is closed even when near bottom.
+      probe.setShowLogs(false);
+      container.scrollHeight = 500;
+      container.scrollTop = 400;
+      emitLog!({ timestamp: 500, level: 'stdout', message: 'panel closed' });
+      container.scrollHeight = 560;
+      probe.flushFrames();
+      expect(container.scrollTop).toBe(400);
+
       // Auto-follow when scrolled to bottom while logs panel is open.
       probe.setShowLogs(true);
+      container.scrollHeight = 500;
       container.scrollTop = 400;
       emitLog!({ timestamp: 1000, level: 'stdout', message: 'near bottom' });
       container.scrollHeight = 620;

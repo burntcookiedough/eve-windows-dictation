@@ -32,16 +32,28 @@ function replaceOnce(source: string, search: string, replacement: string): strin
 }
 
 function captureElementAttrs(source: string, names: string[]): string {
-  const found: Array<{ start: number; end: number; tag: string }> = [];
-  type Node = { type?: string; attributes?: Array<{ name?: string; start: number; end: number }> };
+  const found: Array<{ start: number; end: number; tag: string; expression: string }> = [];
+  type Node = {
+    type?: string;
+    attributes?: Array<{
+      name?: string;
+      start: number;
+      end: number;
+      value?: { expression?: { start: number; end: number } };
+    }>;
+  };
   const visit = (node: unknown): void => {
     if (!node || typeof node !== 'object') return;
     const { type, attributes } = node as Node;
     if (type === 'RegularElement') {
       for (const attr of attributes ?? []) {
-        if (attr.name && names.includes(attr.name)) {
-          found.push({ start: attr.start, end: attr.end, tag: `data-bound-${attr.name.slice(2)}="true"` });
-        }
+        if (!attr.name || !names.includes(attr.name) || !attr.value?.expression) continue;
+        found.push({
+          start: attr.start,
+          end: attr.end,
+          tag: `data-bound-${attr.name.slice(2)}`,
+          expression: source.slice(attr.value.expression.start, attr.value.expression.end),
+        });
       }
     }
     Object.values(node).forEach(visit);
@@ -49,7 +61,19 @@ function captureElementAttrs(source: string, names: string[]): string {
   visit(parse(source, { modern: true }).fragment);
   return found
     .sort((a, b) => b.start - a.start)
-    .reduce((result, { start, end, tag }) => `${result.slice(0, start)}${tag}${result.slice(end)}`, source);
+    .reduce(
+      (result, { start, end, tag, expression }) =>
+        `${result.slice(0, start)}${tag}={globalThis.__eveVisualSeed.handlers.push(${expression}) - 1}${result.slice(end)}`,
+      source,
+    );
+}
+
+function formatShortDay(dateKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!match) return dateKey;
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(
+    new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])),
+  );
 }
 
 function parseStylesheetRules(css: string) {
@@ -128,6 +152,8 @@ beforeAll(async () => {
       const seeded = [
         ['let insights = $state<InsightsResponse | null>(null);', 'let insights = $state<InsightsResponse | null>(globalThis.__eveVisualSeed.insights);'],
         ['let showQuietRanges = $state(false);', 'let showQuietRanges = $state(globalThis.__eveVisualSeed.showQuietRanges);'],
+        ['let chartHost: HTMLElement | undefined = $state(undefined);', 'let chartHost: HTMLElement | undefined = $state(globalThis.__eveVisualSeed.chartHost);'],
+        ['</script>', 'globalThis.__eveVisualSeed.getHoveredIndex = () => hoveredIndex;\n</script>'],
       ].reduce((result, [search, replacement]) => replaceOnce(result, search!, replacement!), source);
       return captureElementAttrs(seeded, ['onpointermove', 'onkeydown']);
     }
@@ -452,7 +478,15 @@ describe('renderer visual regression guards', () => {
     const insights = sampleInsights(Date.UTC(2026, 11, 7, 12, 0, 0));
 
     try {
-      (globalThis as Record<string, unknown>).__eveVisualSeed = { insights, showQuietRanges: true };
+      const handlers: Array<(event: unknown) => void> = [];
+      const seed = {
+        insights,
+        showQuietRanges: true,
+        handlers,
+        chartHost: { getBoundingClientRect: () => ({ left: 0, width: 720 }) },
+        getHoveredIndex: null as (() => number | null) | null,
+      };
+      (globalThis as Record<string, unknown>).__eveVisualSeed = seed;
       const html = render(InsightsView).body;
 
       for (const label of ['7d', '30d', '90d', '1y', 'Today', 'All time']) {
@@ -460,7 +494,31 @@ describe('renderer visual regression guards', () => {
       }
 
       expect(html).toContain('data-insights-word-chart');
-      expect(html).toMatch(/role="slider"[^>]*data-bound-pointermove="true"[^>]*data-bound-keydown="true"/);
+      const sliderTag = html.match(/<div\b[^>]*\brole="slider"[^>]*>/)?.[0] ?? '';
+      const pointerMoveIdx = sliderTag.match(/data-bound-pointermove="(\d+)"/)?.[1];
+      const keydownIdx = sliderTag.match(/data-bound-keydown="(\d+)"/)?.[1];
+      expect(pointerMoveIdx).toBeDefined();
+      expect(keydownIdx).toBeDefined();
+      expect(seed.getHoveredIndex?.()).toBeNull();
+
+      let prevented = 0;
+      const keyEvent = (key: string) => ({ key, preventDefault: () => { prevented += 1; } });
+      handlers[Number(keydownIdx)]!(keyEvent('ArrowRight'));
+      expect(prevented).toBe(1);
+      expect(seed.getHoveredIndex!()).toBe(1);
+
+      handlers[Number(keydownIdx)]!(keyEvent('End'));
+      expect(seed.getHoveredIndex!()).toBe(insights.trends.length - 1);
+
+      handlers[Number(keydownIdx)]!(keyEvent('Home'));
+      expect(seed.getHoveredIndex!()).toBe(0);
+
+      handlers[Number(pointerMoveIdx)]!({ clientX: 720 });
+      expect(seed.getHoveredIndex!()).toBe(insights.trends.length - 1);
+
+      handlers[Number(pointerMoveIdx)]!({ clientX: 0 });
+      expect(seed.getHoveredIndex!()).toBe(0);
+
       expect(html).toContain('vs previous 30 days');
       expect(html).toContain('saved vs typing');
       expect(html).toContain('Dictations');
@@ -469,8 +527,21 @@ describe('renderer visual regression guards', () => {
       expect(html).toMatch(/class="hour-bars\b/);
       expect(html).toContain('Fastest');
       expect(html).toContain('More insights');
-      expect(html).toContain('Daily dictation time');
-      expect(html).toMatch(/class="daily-chart-axis\b/);
+
+      const dictationChartHead = html.match(
+        /<section data-insights-dictation-time-chart\b[^>]*>[\s\S]*?<div class="section-head\b[^"]*">([\s\S]*?)<\/div>/,
+      )?.[1] ?? '';
+      expect(dictationChartHead).toMatch(
+        /<h2\b[^>]*>Daily dictation time<\/h2>\s*<span\b[^>]*>seconds per local calendar day · 30d<\/span>/,
+      );
+
+      const expectedStart = formatShortDay(insights.trends[0]!.date);
+      const expectedEnd = formatShortDay(insights.trends.at(-1)!.date);
+      const axisBlock = html.match(/<div class="daily-chart-axis\b[^"]*">([\s\S]*?)<\/div>/)?.[1] ?? '';
+      expect(axisBlock).toMatch(
+        new RegExp(`<span\\b[^>]*>${expectedStart}</span>\\s*<span\\b[^>]*>${expectedEnd}</span>`),
+      );
+
       expect(html).toMatch(/aria-label="[^"]*; zero baseline; maximum scale [^"]*"/);
       expect(html).toContain('Common phrases');
       expect(html).toContain('6.4x');
@@ -488,10 +559,13 @@ describe('renderer visual regression guards', () => {
           summary: { ...insights.summary, totalDictations: 0, totalWords: 0, avgProcessingRatio: 0 },
         },
         showQuietRanges: false,
+        handlers: [],
+        chartHost: undefined,
+        getHoveredIndex: null,
       };
       const emptyHtml = render(InsightsView).body;
       expect(emptyHtml).toMatch(/<p class="section-label\b[^"]*">Average ratio<\/p><p class="record-value\b[^"]*">—<\/p>/);
-      expect(emptyHtml).not.toContain('saved vs typing');
+      expect(emptyHtml).not.toContain('typing');
     } finally {
       (globalThis as Record<string, unknown>).__eveVisualSeed = prevSeed;
     }
