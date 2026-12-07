@@ -151,6 +151,10 @@ const murmurMainAPI = {
     return ipcRenderer.invoke(IPC_CHANNELS.COMMAND_COPY_DIAGNOSTICS);
   },
 
+  openDiagnosticLogFolder: (): Promise<boolean> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.OPEN_DIAGNOSTIC_LOG_FOLDER);
+  },
+
   // Recording controls and state (for Test view)
   getRecordingDebugState: (): Promise<RecordingDebugState> => {
     return ipcRenderer.invoke(IPC_CHANNELS.RECORDING_GET_STATE);

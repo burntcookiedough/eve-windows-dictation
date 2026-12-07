@@ -157,11 +157,12 @@ export function setupIpcHandlers(
         throw new TypeError('Invalid appearance');
       }
       validateSettingUpdate(key, value, () => getSetting('historyRetention'));
-      if (key === 'checkForUpdates') {
+      if (key === 'checkForUpdates' || key === 'diagnosticLogs') {
         if (typeof value !== 'boolean') {
-          throw new TypeError('Invalid checkForUpdates');
+          throw new TypeError(`Invalid ${key}`);
         }
       }
+      const enablingDiagnosticLogs = key === 'diagnosticLogs' && value === true && !getSetting('diagnosticLogs');
       if (key === 'launchOnBoot') {
         const result = applyLaunchOnBoot(app, value, {
           localAppData: process.env.LOCALAPPDATA,
@@ -174,6 +175,7 @@ export function setupIpcHandlers(
       }
 
       updateSetting(key, value);
+      if (enablingDiagnosticLogs) log.info('Diagnostic logging enabled');
       if (key === 'historyRetention' && value === 'forever') {
         try {
           historyServiceRef?.clearAutoRetentionState();

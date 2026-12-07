@@ -17,6 +17,7 @@ import type {
   ServerRuntimeFingerprint,
 } from '../../shared/types.js';
 import { createLogger } from '../lib/logger.js';
+import { diagnosticModelFailureCode } from './diagnostics-report.js';
 import {
   isOwnedEveServerProcess,
   parseServerPidFile,
@@ -290,6 +291,7 @@ export class ServerManager {
         const health = await this.getHealthState(port);
         if (generation !== this.healthPollGeneration) return;
         if (serverPid && !this.isProcessAlive(serverPid) && (!childPid || !this.isProcessAlive(childPid))) {
+          log.warn('Server process no longer running');
           this.stopHealthPolling();
           this.childProcess = null;
           this.pidFile = null;
@@ -532,6 +534,12 @@ export class ServerManager {
     const nextValue = next ?? null;
     if (JSON.stringify(this.engineStatus) === JSON.stringify(nextValue)) {
       return false;
+    }
+    if (nextValue?.status === 'error') {
+      const code = diagnosticModelFailureCode(nextValue.error_code);
+      if (this.engineStatus?.status !== 'error' || diagnosticModelFailureCode(this.engineStatus.error_code) !== code) {
+        log.warn('Speech model preparation failed', { code });
+      }
     }
     this.engineStatus = nextValue;
     return true;
@@ -1042,6 +1050,7 @@ export class ServerManager {
       ? { app_build: this.deps?.appVersion ?? app.getVersion(), server_build: this.deps?.appVersion ?? app.getVersion(), pack_id: effectiveGpuRuntime?.packId ?? null }
       : null;
     if (!serverCmd) {
+      log.error('Server executable unavailable');
       if (processLease) {
         try { await this.releaseRuntimeLease(processLease); } catch {}
       }
