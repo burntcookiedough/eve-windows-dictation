@@ -414,19 +414,29 @@ export class ServerManager {
     }
 
     // Found a healthy server
-    await this.replaceRuntimeLease(adoptedLease, [pidData.pid], true);
+    await this.adoptServer(pidData, health, adoptedLease, expected);
+
+    log.info('Detected running server', { pid: pidData.pid, port: pidData.port });
+    return true;
+  }
+
+  /** Publishes a healthy server that Eve found running rather than spawned. */
+  private async adoptServer(
+    pidData: ServerPidFile,
+    health: HealthState,
+    lease: RuntimeLease | null,
+    identity: ExpectedRuntimeIdentity | null,
+  ): Promise<void> {
+    await this.replaceRuntimeLease(lease, [pidData.pid], true);
     this.pidFile = pidData;
     this.startedAt = pidData.startedAt;
     this.snapshot.version = health.version ?? null;
     this.snapshot.apply(health);
-    this.runningRuntimeIdentity = expected;
+    this.runningRuntimeIdentity = identity;
     this.managed = false; // The server was detected rather than spawned by Eve.
     this.processGeneration += 1;
     this.updateStatus('running');
     this.startHealthPolling(pidData.port);
-
-    log.info('Detected running server', { pid: pidData.pid, port: pidData.port });
-    return true;
   }
 
   /**
@@ -511,16 +521,7 @@ export class ServerManager {
 
         if (leaseOk) {
           log.info('Found existing healthy server, adopting');
-          await this.replaceRuntimeLease(adoptedLease, [existingPid.pid], true);
-          this.pidFile = existingPid;
-          this.startedAt = existingPid.startedAt;
-          this.snapshot.version = health.version ?? null;
-          this.snapshot.apply(health);
-          this.runningRuntimeIdentity = expectedRuntime?.identity ?? null;
-          this.managed = false;
-          this.processGeneration += 1;
-          this.updateStatus('running');
-          this.startHealthPolling(existingPid.port);
+          await this.adoptServer(existingPid, health, adoptedLease, expectedRuntime?.identity ?? null);
           return;
         }
 
