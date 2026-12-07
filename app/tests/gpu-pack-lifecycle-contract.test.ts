@@ -12,6 +12,7 @@ import {
   PINNED_GPU_PACK_DESCRIPTOR,
   type GpuPackAssetDescriptor,
   type GpuPackDescriptor,
+  type GpuPackManager,
   type GpuPackManagerOptions,
   type GpuPackState,
 } from '../src/main/services/gpu-pack-manager';
@@ -23,8 +24,11 @@ const chunkBytes = 7;
 const deadPid = 999_999;
 
 const scratchRoots: string[] = [];
+const pausedInstalls: { resume: () => void; installing: Promise<GpuPackState> }[] = [];
 
 afterEach(async () => {
+  // Drain any install a failed assertion left paused before deleting its root.
+  await Promise.all(pausedInstalls.splice(0).map(({ resume, installing }) => (resume(), installing)));
   await Promise.all(scratchRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -95,6 +99,15 @@ function managerFor(root: string, data = fixture(), seams: Partial<GpuPackManage
   });
 }
 
+/** Starts an install and returns once its download is paused. */
+async function pausedInstall(manager: GpuPackManager, data: ReturnType<typeof fixture>) {
+  const installing = manager.install();
+  pausedInstalls.push({ resume: data.resume, installing });
+  const ended = await Promise.race([data.paused, installing]);
+  if (ended) throw new Error(`Install ended before pausing: ${JSON.stringify(ended)}`);
+  return { installing };
+}
+
 async function installedPack(root: string, data = fixture()) {
   const manager = managerFor(root, data);
   const ready = await manager.install();
@@ -127,8 +140,7 @@ describe('GPU pack lifecycle contract', () => {
     });
     manager.onStateChange((state) => seen.push(state));
 
-    const installing = manager.install();
-    await data.paused;
+    const { installing } = await pausedInstall(manager, data);
     expect(await manager.getState()).toMatchObject({ status: 'downloading', receivedBytes: chunkBytes });
     data.resume();
     expect((await installing).status).toBe('ready');
@@ -194,8 +206,7 @@ describe('GPU pack lifecycle contract', () => {
     const root = await temporaryRoot();
     const data = fixture({ pause: true });
     const manager = managerFor(root, data);
-    const installing = manager.install();
-    await data.paused;
+    const { installing } = await pausedInstall(manager, data);
 
     const [stageId] = await entriesStartingWith(root, '.gpu-stage-');
     const stage = path.join(root, stageId!);
@@ -275,8 +286,7 @@ describe('GPU pack lifecycle contract', () => {
     const root = await temporaryRoot();
     const data = fixture({ pause: true });
     const manager = managerFor(root, data);
-    const installing = manager.install();
-    await data.paused;
+    const { installing } = await pausedInstall(manager, data);
 
     // Give the gate something to refuse: a valid pack and no lock file.
     const destination = path.join(root, `gpu-pack-${donor.packId}`);
@@ -308,8 +318,7 @@ describe('GPU pack lifecycle contract', () => {
     }
     const data = fixture({ pause: true });
     const manager = managerFor(root, data, { isProcessAlive: (pid) => pid !== deadPid });
-    const installing = manager.install();
-    await data.paused;
+    const { installing } = await pausedInstall(manager, data);
 
     await writeFile(lockPath, foreignLock());
     data.resume();
