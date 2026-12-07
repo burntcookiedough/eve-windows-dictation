@@ -1,17 +1,35 @@
 import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import type { Component } from 'svelte';
 import { compile, parse, parseCss } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import type { EngineStatus, ModelCatalogItem } from '../../src/shared/types';
 import { loadSvelte } from './load-svelte';
 
+type Dropdown = {
+  label: string;
+  options: Array<{ value: string; label: string; disabled?: boolean }>;
+  disabled: boolean;
+  onchange: (value: string) => void;
+};
+type Handler = (event?: object) => unknown;
+/** Log state of `ServerView`, which production fills from IPC after mounting. */
+export type ServerLogSeed = { state: 'loading' | 'ready' | 'error'; entries?: object[]; open?: boolean };
+
 declare global {
   var eveUi: {
-    clicks: Array<() => unknown>;
-    dropdowns: Array<{ label: string; onchange: (value: string) => void }>;
+    handlers: Handler[];
+    dropdowns: Dropdown[];
+    effects: Array<() => void>;
     loaded: boolean;
     engine?: object;
     sheetDraft: string | null;
+    devicesLoading: boolean;
+    logs: ServerLogSeed;
+    /** Which sheet the Settings page has open. */
+    activeSheet?: () => string | null;
+    /** The last rendered bottom sheet, which has no DOM and gets no new props. */
+    sheet?: { attach: (panel: object) => void; setOpen: (open: boolean) => void };
   };
 }
 
@@ -49,73 +67,105 @@ function replaceOnce(source: string, search: string, replacement: string): strin
   return source.replace(search, () => replacement);
 }
 
-/** A server render drops event handlers, so keep each `onclick` and tag its element with the index. */
-function keepClickHandlers(source: string): string {
-  const handlers: Array<{ start: number; end: number; expression: string }> = [];
+/** A server render drops event handlers, so keep each one and tag its element with the index. */
+function keepHandlers(source: string): string {
+  const handlers: Array<{ start: number; end: number; tag: string; expression: string }> = [];
+  type Node = { type?: string; name?: string; start: number; end: number; value?: { expression?: { start: number; end: number } }; attributes?: Node[] };
   const visit = (node: unknown): void => {
     if (!node || typeof node !== 'object') return;
-    const { type, name, start, end, value } = node as { type?: string; name?: string; start: number; end: number; value?: { expression?: { start: number; end: number } } };
-    if (type === 'Attribute' && name === 'onclick' && value?.expression) {
-      handlers.push({ start, end, expression: source.slice(value.expression.start, value.expression.end) });
-      return;
+    const { type, attributes } = node as Node;
+    // Only real elements: `<svelte:window>` and component props cannot take a data attribute.
+    if (type === 'RegularElement') {
+      for (const { name, start, end, value } of attributes ?? []) {
+        if ((name !== 'onclick' && name !== 'onkeydown') || !value?.expression) continue;
+        handlers.push({ start, end, tag: `data-${name.slice(2)}`, expression: source.slice(value.expression.start, value.expression.end) });
+      }
     }
     Object.values(node).forEach(visit);
   };
   visit(parse(source, { modern: true }).fragment);
   return handlers.sort((a, b) => b.start - a.start).reduce(
-    (result, { start, end, expression }) => `${result.slice(0, start)}data-click={globalThis.eveUi.clicks.push(${expression}) - 1}${result.slice(end)}`,
+    (result, { start, end, tag, expression }) => `${result.slice(0, start)}${tag}={globalThis.eveUi.handlers.push(${expression}) - 1}${result.slice(end)}`,
     source,
   );
 }
 
+const inScript = (source: string, code: string) => replaceOnce(source, '</script>', `${code}\n</script>`);
+// A server render runs no effects: a test can run these when it wants to.
+const holdEffect = (source: string) => replaceOnce(source, '$effect(', 'globalThis.eveUi.effects.push(');
+
+/** The few places a server render needs help to reach a state or to act on it. */
+const SEAMS: Record<string, (source: string) => string> = {
+  'settings-store.svelte.ts': (source) => replaceOnce(source, 'let settingsLoaded = $state(false);', 'let settingsLoaded = $state(globalThis.eveUi.loaded);'),
+  'SettingsView.svelte': (source) => inScript(
+    replaceOnce(source, 'const engine = createEngineSettings();', 'const engine = globalThis.eveUi.engine ?? createEngineSettings();'),
+    'globalThis.eveUi.activeSheet = () => activeSheet;',
+  ),
+  'DictationSettings.svelte': (source) => replaceOnce(source, 'let isLoadingDevices = $state(true);', 'let isLoadingDevices = $state(globalThis.eveUi.devicesLoading);'),
+  // Run the disclosure's effect inline: it is what opens a section that needs attention.
+  'SettingsGroup.svelte': (source) => replaceOnce(source, '$effect(', '((run: () => void) => run())('),
+  'SettingsBottomSheet.svelte': (source) => inScript(
+    holdEffect(source),
+    'globalThis.eveUi.sheet = { attach: (element: HTMLElement) => { panel = element; }, setOpen: (value: boolean) => { open = value; } };',
+  ),
+  'HotkeyCaptureModal.svelte': holdEffect,
+  'EveDropdown.svelte': (source) => inScript(source, 'globalThis.eveUi.dropdowns.push({ label, options, disabled, onchange });'),
+  'SpeechModelSelectionSheet.svelte': (source) => inScript(source, 'draftPresetId = globalThis.eveUi.sheetDraft;'),
+  'ServerView.svelte': (source) => [
+    ['let logs = $state<ServerLogEntry[]>([]);', 'let logs = $state((globalThis.eveUi.logs.entries ?? []) as ServerLogEntry[]);'],
+    ["let logsLoadState = $state<ServerLogLoadState>('loading');", 'let logsLoadState = $state(globalThis.eveUi.logs.state as ServerLogLoadState);'],
+    ['let showLogs = $state(false);', 'let showLogs = $state(globalThis.eveUi.logs.open ?? false);'],
+  ].reduce((result, [search, replacement]) => replaceOnce(result, search!, replacement!), source),
+};
+
 function transform(source: string, file: string): string {
-  if (file.endsWith('settings-store.svelte.ts')) {
-    return replaceOnce(source, 'let settingsLoaded = $state(false);', 'let settingsLoaded = $state(globalThis.eveUi.loaded);');
-  }
-  if (!file.endsWith('.svelte')) return source;
-  let seeded = keepClickHandlers(source);
-  if (file.endsWith('SettingsView.svelte')) {
-    seeded = replaceOnce(seeded, 'const engine = createEngineSettings();', 'const engine = globalThis.eveUi.engine ?? createEngineSettings();');
-  }
-  // A server render runs no effects: run the disclosure's, which opens it for attention.
-  if (file.endsWith('SettingsGroup.svelte')) {
-    seeded = replaceOnce(seeded, '$effect(', '((run: () => void) => run())(');
-  }
-  if (file.endsWith('EveDropdown.svelte')) {
-    seeded = replaceOnce(seeded, '</script>', 'globalThis.eveUi.dropdowns.push({ label, onchange });\n</script>');
-  }
-  if (file.endsWith('SpeechModelSelectionSheet.svelte')) {
-    seeded = replaceOnce(seeded, '</script>', 'draftPresetId = globalThis.eveUi.sheetDraft;\n</script>');
-  }
-  return seeded;
+  const kept = file.endsWith('.svelte') ? keepHandlers(source) : source;
+  return SEAMS[basename(file)]?.(kept) ?? kept;
 }
 
 /** Visible text of a markup fragment. */
 export const textOf = (markup: string) => markup.split(/<[^>]*>/).join('').replace(/\s+/g, ' ').trim();
 
-export function renderedPage(markup: string, clicks: Array<() => unknown> = [], dropdowns: typeof globalThis.eveUi.dropdowns = []) {
+export function renderedPage(markup: string, handlers: Handler[] = [], dropdowns: Dropdown[] = []) {
   const buttons = [...markup.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].map(([, attributes, inner]) => ({
     name: attributes!.match(/aria-label="([^"]*)"/)?.[1] ?? textOf(inner!),
     disabled: /\sdisabled\b/.test(attributes!),
     handler: attributes!.match(/data-click="(\d+)"/)?.[1],
   }));
   /** The button with this accessible name, or undefined when it is not offered. */
-  const button = (name: string) => buttons.find((candidate) => candidate.name === name);
+  const button = (name: string | RegExp) => buttons.find((candidate) => (typeof name === 'string' ? candidate.name === name : name.test(candidate.name)));
+  const dropdown = (label: string) => {
+    const found = dropdowns.find((candidate) => candidate.label === label);
+    if (!found) throw new Error(`No dropdown named "${label}"`);
+    return found;
+  };
   return {
     markup,
     button,
+    dropdown,
     /** Press a button as a browser would: a disabled one does nothing. */
-    click(name: string): unknown {
+    click(name: string | RegExp): unknown {
       const found = button(name);
       if (!found) throw new Error(`No button named "${name}"`);
       if (found.disabled) return undefined;
       if (found.handler === undefined) throw new Error(`Button "${name}" does nothing`);
-      return clicks[Number(found.handler)]!();
+      return handlers[Number(found.handler)]!();
     },
+    /** Send a key to the element whose opening tag contains `attribute`. */
+    keydown(attribute: string, event: object): void {
+      const index = (markup.match(/<[a-z]+\b[^>]*>/g) ?? [])
+        .find((tag) => tag.includes(attribute) && tag.includes('data-keydown='))
+        ?.match(/data-keydown="(\d+)"/)?.[1];
+      if (index === undefined) throw new Error(`Nothing with ${attribute} listens for keys`);
+      handlers[Number(index)]!(event);
+    },
+    /** Pick an option as a user could: only an offered one, and nothing while disabled. */
     choose(label: string, value: string): void {
-      const found = dropdowns.find((dropdown) => dropdown.label === label);
-      if (!found) throw new Error(`No dropdown named "${label}"`);
-      found.onchange(value);
+      const found = dropdown(label);
+      if (found.disabled) return;
+      const option = found.options.find((candidate) => candidate.value === value);
+      if (!option) throw new Error(`Dropdown "${label}" does not offer "${value}"`);
+      if (!option.disabled) found.onchange(value);
     },
     disclosure(headingId: string) {
       const block = markup.split(/(?=<details\b)/).find((part) => part.startsWith('<details') && part.includes(`id="${headingId}"`));
@@ -138,36 +188,52 @@ export async function loadSettingsUi(path: string) {
     dispose,
     render(
       props: Record<string, unknown> = {},
-      { loaded = true, engine, sheetDraft = null }: { loaded?: boolean; engine?: object; sheetDraft?: string | null } = {},
+      { loaded = true, engine, sheetDraft = null, devicesLoading = false, logs = { state: 'loading' } }: {
+        loaded?: boolean; engine?: object; sheetDraft?: string | null; devicesLoading?: boolean; logs?: ServerLogSeed;
+      } = {},
     ) {
       // The page starts the engine effects itself; an injected controller already owns its own.
       const injected = engine && Object.create(engine, { watch: { value: () => {} } }) as object;
-      globalThis.eveUi = { clicks: [], dropdowns: [], loaded, engine: injected, sheetDraft };
+      globalThis.eveUi = { handlers: [], dropdowns: [], effects: [], loaded, engine: injected, sheetDraft, devicesLoading, logs };
       const markup = render(module.default, { props }).body;
-      return renderedPage(markup, globalThis.eveUi.clicks, globalThis.eveUi.dropdowns);
+      return renderedPage(markup, globalThis.eveUi.handlers, globalThis.eveUi.dropdowns);
     },
   };
 }
 
 export type SettingsUi = Awaited<ReturnType<typeof loadSettingsUi>>;
 
-/** Rules of the stylesheet a component ships, with Svelte's scoping classes removed. */
-export function componentStyles(path: string) {
+/**
+ * Rules of a stylesheet, or of the one a component ships. Selectors lose Svelte's
+ * scoping class; `scoped` records that they had one.
+ */
+export function styleRules(path: string) {
   const file = new URL(`../../src/renderer/app/${path}`, import.meta.url);
-  const css = compile(readFileSync(file, 'utf8'), { filename: file.pathname, css: 'external', generate: 'server' }).css!.code;
-  const rules: Array<{ selector: string; media: string; declarations: Record<string, string> }> = [];
-  type Node = { type: string; name?: string; prelude?: unknown; property?: string; value?: string; block?: { children: Node[] } };
+  const source = readFileSync(file, 'utf8');
+  const css = path.endsWith('.css') ? source : compile(source, { filename: file.pathname, css: 'external', generate: 'server' }).css!.code;
+  const rules: Array<{ selector: string; media: string; scoped: boolean; declarations: Record<string, string> }> = [];
+  type Node = { type: string; prelude?: unknown; property?: string; value?: string; block?: { children: Node[] } };
   const visit = (nodes: Node[], media: string): void => {
     for (const node of nodes) {
       if (node.type === 'Atrule') visit(node.block?.children ?? [], String(node.prelude));
       if (node.type !== 'Rule') continue;
       const { start, end } = node.prelude as { start: number; end: number };
-      const declarations = Object.fromEntries(node.block!.children.filter((child) => child.type === 'Declaration').map((child) => [child.property!, child.value!]));
+      const children = node.block!.children;
+      visit(children, media);
+      const declarations = Object.fromEntries(children.filter((child) => child.type === 'Declaration').map((child) => [child.property!, child.value!]));
+      if (Object.keys(declarations).length === 0) continue;
       for (const selector of css.slice(start, end).split(',')) {
-        rules.push({ selector: selector.replace(/:where\(\.svelte-[a-z0-9]+\)|\.svelte-[a-z0-9]+/g, '').trim(), media, declarations });
+        const plain = selector.replace(/:where\(\.svelte-[a-z0-9]+\)|\.svelte-[a-z0-9]+/g, '').trim();
+        rules.push({ selector: plain, media, scoped: /\.svelte-/.test(selector), declarations });
       }
     }
   };
   visit(parseCss(css).children as unknown as Node[], '');
-  return rules;
+  /** Declarations of the rules for `selector`, later ones winning, as in a browser. */
+  const declared = (selector: string, media = '') => {
+    const found = rules.filter((rule) => rule.selector === selector && rule.media === media);
+    if (found.length === 0) throw new Error(`No rule for "${selector}" ${media} in ${path}`);
+    return Object.assign({}, ...found.map((rule) => rule.declarations)) as Record<string, string>;
+  };
+  return { rules, declared };
 }
