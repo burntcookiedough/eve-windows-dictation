@@ -161,6 +161,17 @@ test('installer include is installer-only and keeps the default app-running chec
   }
 });
 
+test('downloads and Retry reuse one nsDialogs timer host', () => {
+  const script = readText(join(appDir, 'build/installer.nsh'));
+  // Only the first download may create, replace or destroy the host.
+  const once = script.match(/\n( *)\$\{If\} \$eveDownloadTimerHost == ""\n[\s\S]*?\n\1\$\{EndIf\}\n/);
+  expect(once).not.toBeNull();
+  const changes = /nsDialogs::Create|(Pop|StrCpy) \$eveDownloadTimerHost|DestroyWindow\(p \$eveDownloadTimerHost\)/g;
+  const inside = once![0].match(changes) ?? [];
+  expect(inside.length).toBeGreaterThan(0);
+  expect(script.match(changes)).toEqual(inside);
+});
+
 test('pinned electron-builder templates still match the installer include assumptions', () => {
   const oneInstance = readText(join(templatesDir, 'include/allowOnlyOneInstallerInstance.nsh'));
   expect(oneInstance).toContain('!ifmacrondef customCheckAppRunning\n  !include "getProcessInfo.nsh"\n  Var pid\n!endif');

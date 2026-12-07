@@ -291,31 +291,37 @@ Function eveBeginDownload
   Push $1
   !insertmacro EVE_HIDE $evePage 1004
   !insertmacro EVE_HIDE $evePage 1006
-  ; The INSTFILES page is not an nsDialogs page. Create a private timer host
-  ; without displaying it or leaving nsDialogs in charge of the wizard.
-  System::Call 'user32::GetWindowLongW(p $HWNDPARENT, i 4) p .r1' ; DWLP_DLGPROC on x86
-  nsDialogs::Create 1018
-  Pop $eveDownloadTimerHost
-  ${If} $eveDownloadTimerHost == "error"
-    StrCpy $eveDownloadTimerHost 0
-  ${Else}
-    System::Call 'user32::SetWindowLongW(p $HWNDPARENT, i 4, p r1)'
-    ; Use a message-only host so INetC still discovers the real INSTFILES page.
-    System::Call 'user32::SetParent(p $eveDownloadTimerHost, p -3) p .r0' ; HWND_MESSAGE
-    ${If} $0 <> 0
-      ; nsDialogs replaces the timer on this same window and ID with its
-      ; callback, but reports no result. Check the initial allocation ourselves.
-      GetFunctionAddress $0 eveStyleDownload
-      System::Call 'user32::SetTimer(p $eveDownloadTimerHost, p r0, i ${EVE_DOWNLOAD_STYLE_MS}, p 0) p .r0'
+  ; The INSTFILES page is not an nsDialogs page. Create one private timer host
+  ; without displaying it or leaving nsDialogs in charge of the wizard. Every
+  ; later download, including Retry, reuses it: nsDialogs frees what Create
+  ; allocates only when its own page closes. Windows destroys the host when the
+  ; install thread ends. 0 means the host is unavailable.
+  ${If} $eveDownloadTimerHost == ""
+    System::Call 'user32::GetWindowLongW(p $HWNDPARENT, i 4) p .r1' ; DWLP_DLGPROC on x86
+    nsDialogs::Create 1018
+    Pop $eveDownloadTimerHost
+    ${If} $eveDownloadTimerHost == "error"
+      StrCpy $eveDownloadTimerHost 0
+    ${Else}
+      System::Call 'user32::SetWindowLongW(p $HWNDPARENT, i 4, p r1)'
+      ; Use a message-only host so INetC still discovers the real INSTFILES page.
+      System::Call 'user32::SetParent(p $eveDownloadTimerHost, p -3) p .r0' ; HWND_MESSAGE
+      ${If} $0 = 0
+        System::Call 'user32::DestroyWindow(p $eveDownloadTimerHost)'
+        StrCpy $eveDownloadTimerHost 0
+      ${EndIf}
     ${EndIf}
+  ${EndIf}
+  ${If} $eveDownloadTimerHost <> 0
+    ; nsDialogs replaces the timer on this same window and ID with its
+    ; callback, but reports no result. Check the initial allocation ourselves.
+    GetFunctionAddress $0 eveStyleDownload
+    System::Call 'user32::SetTimer(p $eveDownloadTimerHost, p r0, i ${EVE_DOWNLOAD_STYLE_MS}, p 0) p .r0'
+    ; Without a timer, keep INetC's progress and Cancel usable on the visible page.
     ${If} $0 <> 0
       ${NSD_CreateTimer} eveStyleDownload ${EVE_DOWNLOAD_STYLE_MS}
       ; The transfer dialog cannot paint while its parent is hidden.
       ShowWindow $evePage ${SW_HIDE}
-    ${Else}
-      ; Keep INetC's progress and Cancel usable if timer setup fails.
-      System::Call 'user32::DestroyWindow(p $eveDownloadTimerHost)'
-      StrCpy $eveDownloadTimerHost 0
     ${EndIf}
   ${EndIf}
   Pop $1
@@ -326,8 +332,6 @@ Function eveEndDownload
   Push $0
   ${If} $eveDownloadTimerHost <> 0
     ${NSD_KillTimer} eveStyleDownload
-    System::Call 'user32::DestroyWindow(p $eveDownloadTimerHost)'
-    StrCpy $eveDownloadTimerHost 0
   ${EndIf}
   GetDlgItem $0 $evePage 1006
   SendMessage $0 ${WM_SETTEXT} 0 "STR:Setting up Eve on this PC…"
