@@ -25,6 +25,8 @@ import {
 import type { ReleaseCheckStoreState } from '../src/main/services/settings.js';
 import { handleMainWindowOpen } from '../src/main/windows/main-window-open.js';
 import { DEFAULT_SETTINGS, type Settings } from '../src/shared/types.js';
+import type { createSettingsStore } from '../src/renderer/app/views/settings/settings-store.svelte.js';
+import { loadSettingsModule } from './support/settings-modules.js';
 
 function releaseItem(tag: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -567,11 +569,11 @@ describe('main wiring and Svelte rollback behavior', () => {
     updateSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => Promise<void>;
     toast: (message: string, type?: string) => void;
   }) => SettingsRollbackProbe;
+  let settingsStore: Awaited<ReturnType<typeof loadSettingsModule<{ createSettingsStore: typeof createSettingsStore }>>>;
 
   beforeAll(async () => {
     probeDir = mkdtempSync(join(tmpdir(), 'eve-release-check-probe-'));
     const svelteInternalClient = import.meta.resolve('svelte/internal/client');
-    const sharedTypesUrl = new URL('../src/shared/types.ts', import.meta.url).href;
 
     const extractScriptDecls = (fileUrl: URL, wantedVars: Set<string>, wantedFns: Set<string>): string => {
       const svelteSource = readFileSync(fileUrl, 'utf8');
@@ -624,40 +626,6 @@ describe('main wiring and Svelte rollback behavior', () => {
       }
     `;
 
-    const settingsDecls = extractScriptDecls(
-      new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url),
-      new Set(['settings']),
-      new Set(['updateSetting']),
-    );
-    const settingsProbeSource = `
-      import { DEFAULT_SETTINGS } from ${JSON.stringify(sharedTypesUrl)};
-      export function createSettingsRollbackProbe(env) {
-        const prevWindow = globalThis.window;
-        const window = { murmurMain: { updateSetting: env.updateSetting } };
-        const toast = env.toast;
-        let controls;
-        globalThis.window = window;
-        try {
-          const dispose = $effect.root(() => {
-            ${settingsDecls}
-            const runWithWindow = (fn) => (...args) => {
-              const saved = globalThis.window;
-              globalThis.window = window;
-              try { return fn(...args); } finally { globalThis.window = saved; }
-            };
-            controls = {
-              getSettings: () => ({ ...settings }),
-              setSetting: (key, value) => { settings[key] = value; },
-              updateSetting: runWithWindow(updateSetting),
-            };
-          });
-          return { ...controls, dispose };
-        } finally {
-          globalThis.window = prevWindow;
-        }
-      }
-    `;
-
     const compileProbe = (name: string, tsSource: string) => {
       const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(tsSource);
       const compiled = compileModule(js, { filename: `${name}.svelte.js`, generate: 'client', dev: false }).js.code
@@ -668,11 +636,25 @@ describe('main wiring and Svelte rollback behavior', () => {
     };
 
     ({ createAppNoticeProbe } = await import(compileProbe('app-notice-probe', appProbeSource)));
-    ({ createSettingsRollbackProbe } = await import(compileProbe('settings-rollback-probe', settingsProbeSource)));
+
+    settingsStore = await loadSettingsModule('settings-store.svelte.ts');
+    createSettingsRollbackProbe = (env) => {
+      const previousWindow = globalThis.window;
+      globalThis.window = { murmurMain: { updateSetting: env.updateSetting } } as unknown as typeof globalThis.window;
+      globalThis.eveTestToast = env.toast;
+      const store = settingsStore.module.createSettingsStore();
+      return {
+        getSettings: () => ({ ...store.values }),
+        setSetting: (key, value) => { store.values[key] = value; },
+        updateSetting: store.updateSetting,
+        dispose: () => { globalThis.window = previousWindow; },
+      };
+    };
   });
 
   afterAll(() => {
     if (probeDir) rmSync(probeDir, { recursive: true, force: true });
+    settingsStore?.dispose();
   });
 
   test('index.ts startApplication wires releaseChecker.isEnabled to normalized getSettings().checkForUpdates', async () => {
@@ -780,7 +762,7 @@ describe('main wiring and Svelte rollback behavior', () => {
     }
   });
 
-  test('SettingsView.svelte updateSetting rolls back failed writes unless superseded concurrently', async () => {
+  test('Settings updateSetting rolls back failed writes unless superseded concurrently', async () => {
     const toasts: Array<{ message: string; type?: string }> = [];
     const pendingWrites: Array<{ key: keyof Settings; value: unknown; deferred: PromiseWithResolvers<void> }> = [];
     const probe = createSettingsRollbackProbe({

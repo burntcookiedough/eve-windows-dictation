@@ -1,147 +1,97 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { compile } from 'svelte/compiler';
+import { readFileSync } from 'node:fs';
 import { render } from 'svelte/server';
 import { selectGpuFallbackWarning } from '../src/renderer/app/server-status';
 import type { ServerStatePayload } from '../src/shared/types';
+import { loadSvelte } from './support/load-svelte';
+import { settingsSource } from './support/settings-surface';
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
 }
 
-const settingsView = source('../src/renderer/app/views/SettingsView.svelte');
+const settingsView = settingsSource();
 const serverView = source('../src/renderer/app/views/ServerView.svelte');
 const serverFixture = source('./fixtures/ui/SettingsServerFixture.svelte');
 const settingsRow = source('../src/renderer/app/components/SettingsRow.svelte');
 const appCss = source('../src/renderer/app/app.css');
 const primaryPage = source('../src/renderer/app/components/PrimaryPage.svelte');
 
+async function renderSection(name: string, props: Record<string, unknown>): Promise<string> {
+  const { module, dispose } = await loadSvelte<{ default: Parameters<typeof render>[0] }>(
+    new URL(`../src/renderer/app/views/settings/${name}.svelte`, import.meta.url),
+    { generate: 'server' },
+  );
+  try {
+    return render(module.default, { props }).body;
+  } finally {
+    dispose();
+  }
+}
+
 describe('Settings server and diagnostics contracts', () => {
   test('Troubleshooting shows progress for a pending download without a phase', async () => {
-    const pendingStatus = settingsView.match(/{#if engineFailure}[\s\S]*?{\/if}/)?.[0];
-    if (!pendingStatus) throw new Error('Missing Troubleshooting readiness message');
-    const readinessUrl = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
-    const { js } = compile(`
-      <script>
-        import { formatReadinessMessage, getModelProgressPhase, getReadinessMessage, selectReadinessFailure } from ${JSON.stringify(readinessUrl)};
-        let { currentServerSnapshot } = $props();
-        let sharedEngineStatus = $derived(currentServerSnapshot.engineStatus);
-        let engineFailure = $derived(selectReadinessFailure(currentServerSnapshot));
-      </script>
-      ${pendingStatus}
-    `, { generate: 'server' });
+    const currentServerSnapshot: ServerStatePayload = {
+      status: 'running',
+      managed: true,
+      engineStatus: {
+        current: 'whisper',
+        status: 'ready',
+        pending: { engine: 'whisper', model: 'large-v3-turbo', status: 'loading' },
+      },
+      modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'downloading', progress_percent: 42 },
+    };
+    const engine = {
+      serverConnected: true,
+      serverSettings: {},
+      sharedServerState: currentServerSnapshot,
+      sharedEngineStatus: currentServerSnapshot.engineStatus,
+      currentServerSnapshot,
+      engineFailure: null,
+    };
 
-    const fixtureDir = mkdtempSync(join(tmpdir(), 'eve-settings-pending-status-'));
-    try {
-      const fixture = join(fixtureDir, 'pending-status.mjs');
-      writeFileSync(fixture, js.code.replace('svelte/internal/server', import.meta.resolve('svelte/internal/server')));
-      const { default: PendingStatus } = await import(pathToFileURL(fixture).href);
-      const currentServerSnapshot: ServerStatePayload = {
-        status: 'running',
-        managed: true,
-        engineStatus: {
-          current: 'whisper',
-          status: 'ready',
-          pending: { engine: 'whisper', model: 'large-v3-turbo', status: 'loading' },
-        },
-        modelDownload: { model: 'large-v3-turbo', size_gb: 1.5, status: 'downloading', progress_percent: 42 },
-      };
-
-      const { body } = render(PendingStatus, { props: { currentServerSnapshot } });
-      expect(body).toContain('Downloading model (42%). Keep Eve open until the download finishes.');
-    } finally {
-      rmSync(fixtureDir, { recursive: true, force: true });
-    }
+    const body = await renderSection('TroubleshootingSettings', { store: { values: {} }, engine });
+    expect(body).toContain('Downloading model (42%). Keep Eve open until the download finishes.');
   });
 
   test('the GPU setup card tells users to restart Eve after CPU fallback fails', async () => {
-    // Render the production status paragraph with the failed replacement server's state.
-    const status = settingsView.match(/<p data-gpu-pack-status>[\s\S]*?<\/p>/)?.[0];
-    const { js } = compile(
-      `<script>let { gpuPackState, sharedServerState, gpuFallbackWarning } = $props();</script>${status}`,
-      { generate: 'server' },
-    );
-    const fixtureDir = mkdtempSync(join(tmpdir(), 'eve-settings-gpu-status-'));
-    try {
-      const fixture = join(fixtureDir, 'gpu-pack-status.mjs');
-      writeFileSync(fixture, js.code.replace('svelte/internal/server', import.meta.resolve('svelte/internal/server')));
-      const { default: GpuPackStatus } = await import(pathToFileURL(fixture).href);
-      const { body } = render(GpuPackStatus, {
-        props: {
-          gpuPackState: { status: 'ready', packId: 'installed-pack' },
-          sharedServerState: {
-            status: 'running',
-            runtime: { pack_id: null, effective_device: null },
-            engineStatus: { status: 'error' },
-          },
-          gpuFallbackWarning: null,
+    // Render the production card with the failed replacement server's state.
+    const body = await renderSection('GpuPackCard', {
+      gpuPack: { state: { status: 'ready', packId: 'installed-pack' } },
+      engine: {
+        sharedServerState: {
+          status: 'running',
+          runtime: { pack_id: null, effective_device: null },
+          engineStatus: { status: 'error' },
         },
-      });
-      expect(body).toContain('restart Eve to use GPU support');
-    } finally {
-      rmSync(fixtureDir, { recursive: true, force: true });
-    }
+        gpuFallbackWarning: null,
+      },
+    });
+    expect(body).toContain('restart Eve to use GPU support');
   });
 
   test('GPU setup card ignores pre-pack cuda_unavailable/cuda_dll_missing warnings and keeps restart instruction', async () => {
-    const status = settingsView.match(/<p data-gpu-pack-status>[\s\S]*?<\/p>/)?.[0];
-    const { js } = compile(
-      `<script>let { gpuPackState, sharedServerState, gpuFallbackWarning } = $props();</script>${status}`,
-      { generate: 'server' },
-    );
-    const fixtureDir = mkdtempSync(join(tmpdir(), 'eve-settings-gpu-guidance-'));
-    try {
-      const fixture = join(fixtureDir, 'gpu-pack-status.mjs');
-      writeFileSync(fixture, js.code.replace('svelte/internal/server', import.meta.resolve('svelte/internal/server')));
-      const { default: GpuPackStatus } = await import(pathToFileURL(fixture).href);
+    const renderCard = (sharedServerState: ServerStatePayload, gpuFallbackWarning: unknown) =>
+      renderSection('GpuPackCard', {
+        gpuPack: { state: { status: 'ready', packId: 'installed-pack', restartRequired: true } },
+        engine: { sharedServerState, gpuFallbackWarning },
+      });
 
-      for (const serverWarning of [
-        {
-          code: 'cuda_unavailable',
-          message: 'CUDA was requested but is not available: The optional GPU runtime is not installed.',
-          action: 'Install a compatible NVIDIA driver or switch to CPU mode in Settings > Server.',
-          severity: 'warning' as const,
-        },
-        {
-          code: 'cuda_dll_missing',
-          message: 'CTranslate2 did not confirm CUDA runtime support.',
-          action: 'Check the CTranslate2 CUDA runtime and compatible NVIDIA driver, or switch to CPU mode in Settings > Server.',
-          severity: 'warning' as const,
-        },
-      ]) {
-        const sharedServerState: ServerStatePayload = {
-          status: 'running',
-          managed: true,
-          runtime: { app_build: '0.9.0-beta.5', server_build: '0.9.0-beta.5', pack_id: null, effective_device: 'cpu' },
-          engineStatus: { current: 'whisper', status: 'ready' },
-          diagnostics: {
-            generated_at: '2026-12-02T00:00:00Z',
-            cuda: { available: false, device: 'cpu' },
-            cuda_dlls: { available: false },
-            nvidia_driver: { available: true },
-            vc_redist: { required: false },
-            warnings: [serverWarning],
-          },
-        };
-        const selected = selectGpuFallbackWarning(sharedServerState);
-        expect(selected).toBeNull();
-        const { body } = render(GpuPackStatus, {
-          props: {
-            gpuPackState: { status: 'ready', packId: 'installed-pack', restartRequired: true },
-            sharedServerState,
-            gpuFallbackWarning: selected,
-          },
-        });
-        expect(body).toContain('Installed · restart Eve to use GPU support.');
-        expect(body).not.toContain('NVIDIA driver');
-        expect(body).not.toContain('CTranslate2');
-      }
-
-      // Actual ServerManager GPU->CPU fallback notice still surfaces when CPU server is ready.
-      const fallbackState: ServerStatePayload = {
+    for (const serverWarning of [
+      {
+        code: 'cuda_unavailable',
+        message: 'CUDA was requested but is not available: The optional GPU runtime is not installed.',
+        action: 'Install a compatible NVIDIA driver or switch to CPU mode in Settings > Server.',
+        severity: 'warning' as const,
+      },
+      {
+        code: 'cuda_dll_missing',
+        message: 'CTranslate2 did not confirm CUDA runtime support.',
+        action: 'Check the CTranslate2 CUDA runtime and compatible NVIDIA driver, or switch to CPU mode in Settings > Server.',
+        severity: 'warning' as const,
+      },
+    ]) {
+      const sharedServerState: ServerStatePayload = {
         status: 'running',
         managed: true,
         runtime: { app_build: '0.9.0-beta.5', server_build: '0.9.0-beta.5', pack_id: null, effective_device: 'cpu' },
@@ -149,29 +99,43 @@ describe('Settings server and diagnostics contracts', () => {
         diagnostics: {
           generated_at: '2026-12-02T00:00:00Z',
           cuda: { available: false, device: 'cpu' },
-          cuda_dlls: { available: true },
-          nvidia_driver: { available: false },
+          cuda_dlls: { available: false },
+          nvidia_driver: { available: true },
           vc_redist: { required: false },
-          warnings: [{
-            code: 'cuda_unavailable',
-            message: 'GPU unavailable — running on CPU: The selected model could not initialize the CUDA runtime.',
-            severity: 'warning',
-          }],
+          warnings: [serverWarning],
         },
       };
-      const fallbackSelected = selectGpuFallbackWarning(fallbackState);
-      expect(fallbackSelected?.code).toBe('cuda_unavailable');
-      const { body: fallbackBody } = render(GpuPackStatus, {
-        props: {
-          gpuPackState: { status: 'ready', packId: 'installed-pack', restartRequired: true },
-          sharedServerState: fallbackState,
-          gpuFallbackWarning: fallbackSelected,
-        },
-      });
-      expect(fallbackBody).toContain('GPU unavailable — running on CPU');
-    } finally {
-      rmSync(fixtureDir, { recursive: true, force: true });
+      const selected = selectGpuFallbackWarning(sharedServerState);
+      expect(selected).toBeNull();
+      const body = await renderCard(sharedServerState, selected);
+      expect(body).toContain('Installed · restart Eve to use GPU support.');
+      expect(body).not.toContain('NVIDIA driver');
+      expect(body).not.toContain('CTranslate2');
     }
+
+    // Actual ServerManager GPU->CPU fallback notice still surfaces when CPU server is ready.
+    const fallbackState: ServerStatePayload = {
+      status: 'running',
+      managed: true,
+      runtime: { app_build: '0.9.0-beta.5', server_build: '0.9.0-beta.5', pack_id: null, effective_device: 'cpu' },
+      engineStatus: { current: 'whisper', status: 'ready' },
+      diagnostics: {
+        generated_at: '2026-12-02T00:00:00Z',
+        cuda: { available: false, device: 'cpu' },
+        cuda_dlls: { available: true },
+        nvidia_driver: { available: false },
+        vc_redist: { required: false },
+        warnings: [{
+          code: 'cuda_unavailable',
+          message: 'GPU unavailable — running on CPU: The selected model could not initialize the CUDA runtime.',
+          severity: 'warning',
+        }],
+      },
+    };
+    const fallbackSelected = selectGpuFallbackWarning(fallbackState);
+    expect(fallbackSelected?.code).toBe('cuda_unavailable');
+    const fallbackBody = await renderCard(fallbackState, fallbackSelected);
+    expect(fallbackBody).toContain('GPU unavailable — running on CPU');
   });
 
   test('keeps server status in Engine and nests full diagnostics under Advanced', () => {
@@ -254,7 +218,7 @@ describe('Settings server and diagnostics contracts', () => {
     expect(primaryPage).toContain('class="primary-page__scroll"');
     expect(appCss).toContain('.primary-page__scroll {');
     expect(appCss).toContain('overflow-y: auto;');
-    expect(settingsView).toContain('options={toWhisperLanguageOptions()}');
+    expect(settingsView).toContain('options={toWhisperLanguageOptions(');
     expect(serverView).toContain('[overflow-wrap:anywhere]');
     expect(serverView).toContain('serverState.version !== undefined');
     expect(serverView).toContain('serverState.uptime !== undefined');

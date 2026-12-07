@@ -1,12 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { compile } from 'svelte/compiler';
-import ts from 'typescript';
+import { loadEngineSettings } from './support/engine-settings-probe';
 
-// Run the production functions and Svelte effects, with synthetic
+// Run the production engine settings module and its effects, with synthetic
 // IPC and state boundaries. This does not mount SettingsView or open a mic.
 interface ProbeState {
   serverSettings: Record<string, { value: unknown }> | null;
@@ -30,99 +25,40 @@ interface Probe {
   snapshot(): ProbeState;
   dispose(): void;
 }
-let createProbe: (ipc: object, initial?: object) => Probe;
-let directory: string;
+let createProbe: (ipc: object, initial?: Record<string, unknown>) => Probe;
+let engine: Awaited<ReturnType<typeof loadEngineSettings>>;
 beforeAll(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'eve-settings-reconciliation-'));
-  const component = readFileSync(new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url), 'utf8');
-  const script = component.split('<script lang="ts">')[1]!.split('</script>')[0]!;
-  const source = ts.createSourceFile('settings.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const names = new Set(['loadServerSettings', 'applyEngineSettings', 'revertEngineSettings',
-    'finishEnginePreparation', 'confirmEnginePreparationStatus', 'refreshCommittedSettings']);
-  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? ''));
-  const decl = (name: string) => {
-    const stmt = source.statements.find(
-      node => ts.isVariableStatement(node) && node.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === name),
-    );
-    if (!stmt) throw new Error(`Production declaration ${name} not found`);
-    return stmt.getText(source);
-  };
-  const effect = source.statements.find(node => ts.isExpressionStatement(node)
-    && node.expression.getText(source).startsWith('$effect(')
-    && node.getText(source).includes('shouldRefreshCommittedSettings('));
-  const syncEffect = source.statements.find(node => ts.isExpressionStatement(node)
-    && node.expression.getText(source).startsWith('$effect(')
-    && node.getText(source).includes('shouldRetryServerSettings('));
-  if (!effect || !syncEffect || functions.length < 5) throw new Error('Production confirmation flow not found');
-  const helper = new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url).href;
-  const readinessHelper = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
-  const serverStatusHelper = new URL('../src/renderer/app/server-status.ts', import.meta.url).href;
-  const recoveryHelper = new URL('../src/renderer/app/server-settings-recovery.ts', import.meta.url).href;
-  const input = `
-    import {untrack} from '${import.meta.resolve('svelte/internal/client')}';
-    import {derived as derivedStore,writable} from '${import.meta.resolve('svelte/store')}';
-    import {enginePreparationPhase,engineSettingsPatchMatches,clearAppliedEngineSettings,shouldRefreshCommittedSettings} from '${helper}';
-    import {formatReadinessMessage,getReadinessMessage,resolveReadinessErrorCode,selectReadinessFailure} from '${readinessHelper}';
-    import {getServerStatusPhase} from '${serverStatusHelper}';
-    import {recoverInterruptedManagedPreparation,serverSettingsStateKey,shouldClearServerSettings,shouldRetryServerSettings} from '${recoveryHelper}';
-        let {ipc, initial} = $props();
-        const window = {murmurMain: ipc};
-        const serverStatusState = writable({state: initial.serverState ?? null});
-        let pendingEngine = $state(initial.pending ?? {whisper_model:'submitted'});
-        let enginePreparationPatch = $state({whisper_model:'submitted'});
-        let enginePreparationRequested = $state(initial.requested ?? true), enginePreparationActive = $state(initial.active ?? true);
-        let enginePreparationObserved = $state(initial.observed ?? true);
-        let engineApplying = $state(false), refreshingCommittedSettings = $state(false);
-        let engineApplyError = $state(''), serverSettings = $state(null), modelCatalog = $state([]);
-        let serverSettingsLoading = $state(false), serverConnected = $state(true);
-        let serverSettingsRead = null;
-        ${decl('lastServerSettingsAttemptKey')}
-        let engineStatus = $state({current:'whisper',status:'ready'});
-        ${decl('settingsEngineRevision')}
-        ${decl('lastSharedServerState')}
-        ${decl('sharedServerSequence')}
-        ${decl('sharedServerSnapshot')}
-        ${decl('sharedServerState')}
-        ${decl('sharedServerRevision')}
-        ${decl('lastSyncedServerRevision')}
-        const stagedPreset = null;
-        ${decl('settingsEngineIsNewer')}
-        ${decl('sharedEngineStatus')}
-        ${decl('currentServerSnapshot')}
-        ${decl('preparationFailed')}
-        ${decl('engineFailure')}
-        ${decl('engineFailureMessage')}
-        ${decl('serverStatusLabel')}
-        ${functions.map(node => node.getText(source)).join('\n')}
-        ${syncEffect.getText(source)}
-        ${effect.getText(source)}
-        export const controls = {
-          read: loadServerSettings,
-          apply: applyEngineSettings, revert: revertEngineSettings,
-          confirm: confirmEnginePreparationStatus,
-          status: value => serverStatusState.set({state: {status: 'running', engineStatus: value}}),
-          serverState: value => serverStatusState.set({state: value}),
-          stage: patch => {pendingEngine = {...pendingEngine,...patch};},
-          snapshot: () => JSON.parse(JSON.stringify({pendingEngine,enginePreparationPatch,serverSettings,
-            enginePreparationRequested,enginePreparationActive,enginePreparationObserved,
-            engineApplyError,engineFailureMessage,serverStatusLabel,engineStatus,refreshingCommittedSettings})),
-        };
-  `;
-  const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(input);
-  const compiled = compile(`<script>${js}</script>`, { filename: 'ReconciliationProbe.svelte', generate: 'client', dev: false }).js.code
-    .replaceAll('svelte/internal/client', import.meta.resolve('svelte/internal/client'))
-    .replaceAll('svelte/internal/disclose-version', import.meta.resolve('svelte/internal/disclose-version'));
-  const output = join(directory, 'confirmation.mjs');
-  writeFileSync(output, compiled);
-  const { default: ReconciliationProbe } = await import(pathToFileURL(output).href);
-  const { effect_root } = await import('svelte/internal/client');
+  engine = await loadEngineSettings();
   createProbe = (ipc, initial = {}) => {
-    let controls!: Omit<Probe, 'dispose'>;
-    const dispose = effect_root(() => { ({ controls } = ReconciliationProbe(undefined, { ipc, initial })); });
-    return { ...controls, dispose };
+    const { controller, dispose } = engine.create(ipc, {
+      serverState: initial.serverState ?? null,
+      state: {
+        pendingEngine: initial.pending ?? { whisper_model: 'submitted' },
+        enginePreparationPatch: { whisper_model: 'submitted' },
+        enginePreparationRequested: initial.requested ?? true,
+        enginePreparationActive: initial.active ?? true,
+        enginePreparationObserved: initial.observed ?? true,
+        serverConnected: true,
+        engineStatus: { current: 'whisper', status: 'ready' },
+      },
+      watch: true,
+    });
+    return {
+      read: controller.loadServerSettings,
+      apply: () => controller.applyEngineSettings(),
+      revert: controller.revertEngineSettings,
+      confirm: controller.confirmEnginePreparationStatus,
+      status: value => engine.publish({ status: 'running', engineStatus: value }),
+      serverState: engine.publish,
+      stage: patch => {
+        for (const [key, value] of Object.entries(patch)) controller.updateEngineSetting(key, value);
+      },
+      snapshot: () => controller.snapshot() as unknown as ProbeState,
+      dispose,
+    };
   };
 });
-afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true }); });
+afterAll(() => engine?.unload());
 
 const ready = { current: 'whisper', status: 'ready' };
 const loading = { current: 'whisper', status: 'loading' };

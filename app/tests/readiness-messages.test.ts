@@ -17,8 +17,7 @@ import { getServerStatusPhase } from '../src/renderer/app/server-status';
 import { GPU_FALLBACK_WARNING_PREFIX } from '../src/shared/constants';
 import type { ServerStatePayload } from '../src/shared/types';
 import { condenseWarning } from '../src/renderer/overlay/pill-view';
-import ts from 'typescript';
-import { compileModule } from 'svelte/compiler';
+import { loadEngineSettings } from './support/engine-settings-probe';
 
 describe('shared readiness message mapping', () => {
   test.each([
@@ -407,58 +406,21 @@ describe('selectReadinessFailure priority and Settings status label', () => {
   });
 
   test('Settings shows loading and terminal failures from the current server snapshot', async () => {
-    const workDir = mkdtempSync(join(tmpdir(), 'eve-settings-status-label-'));
+    const engine = await loadEngineSettings();
+    const evaluateSettingsStatus = (serverState: object, engineStatusOverride: object | null = null) => {
+      const { controller, dispose } = engine.create({}, {
+        serverState,
+        state: engineStatusOverride === null ? {} : {
+          engineStatus: engineStatusOverride,
+          settingsEngineRevision: 'current',
+          serverConnected: true,
+        },
+      });
+      const { serverStatusLabel, enginePendingMessage, engineFailureMessage } = controller;
+      dispose();
+      return { serverStatusLabel, enginePendingMessage, engineFailureMessage };
+    };
     try {
-      const settingsSource = readFileSync(new URL('../src/renderer/app/views/SettingsView.svelte', import.meta.url), 'utf8');
-      const script = settingsSource.split('<script lang="ts">')[1]!.split('</script>')[0]!;
-      const parsed = ts.createSourceFile('SettingsView.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-      const decl = (name: string) => {
-        const stmt = parsed.statements.find(
-          (node) => ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name),
-        );
-        if (!stmt) throw new Error(`Missing declaration ${name}`);
-        return stmt.getText(parsed);
-      };
-      const readinessUrl = new URL('../src/shared/readiness-messages.ts', import.meta.url).href;
-      const statusUrl = new URL('../src/renderer/app/server-status.ts', import.meta.url).href;
-      const txUrl = new URL('../src/renderer/app/engine-settings-transaction.ts', import.meta.url).href;
-      const input = `
-        import { formatReadinessMessage, getModelProgressPhase, getReadinessMessage, selectReadinessFailure } from '${readinessUrl}';
-        import { getServerStatusPhase } from '${statusUrl}';
-        import { enginePreparationPhase } from '${txUrl}';
-        export function evaluateSettingsStatus(serverState, engineStatusOverride = null) {
-          let result;
-          const dispose = $effect.root(() => {
-            const sharedServerState = serverState;
-            const engineStatus = engineStatusOverride ?? null;
-            const sharedServerRevision = 0;
-            const settingsEngineRevision = engineStatusOverride === null ? null : sharedServerRevision;
-            const serverConnected = serverState?.status === 'running';
-            const stagedPreset = null;
-            const enginePreparationActive = false;
-            const engineApplying = false;
-            const engineApplyError = '';
-            ${decl('settingsEngineIsNewer')}
-            ${decl('sharedEngineStatus')}
-            ${decl('currentServerSnapshot')}
-            ${decl('preparationFailed')}
-            ${decl('engineFailure')}
-            ${decl('engineFailureMessage')}
-            ${decl('enginePendingMessage')}
-            ${decl('serverStatusLabel')}
-            result = { serverStatusLabel, enginePendingMessage, engineFailureMessage };
-          });
-          dispose();
-          return result;
-        }
-      `;
-      const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(input);
-      const compiled = compileModule(js, { filename: 'settingsStatus.svelte.js', generate: 'client', dev: false }).js.code
-        .replaceAll('svelte/internal/client', import.meta.resolve('svelte/internal/client'));
-      const outPath = join(workDir, 'settingsStatus.mjs');
-      writeFileSync(outPath, compiled);
-      const { evaluateSettingsStatus } = await import(pathToFileURL(outPath).href);
-
       const loading = evaluateSettingsStatus({
         status: 'running',
         managed: true,
@@ -518,7 +480,7 @@ describe('selectReadinessFailure priority and Settings status label', () => {
       expect(readyFromSettings.serverStatusLabel).toBe('running · model ready');
       expect(readyFromSettings.engineFailureMessage).toBe('');
     } finally {
-      rmSync(workDir, { recursive: true, force: true });
+      engine.unload();
     }
   });
 });
