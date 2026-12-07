@@ -275,6 +275,37 @@ class AcceptanceScoreTests(unittest.TestCase):
         gates = {row[1]: row for row in assess("close-quiet", evidence)}
         self.assertEqual(gates["Long peak RSS"][4], "OPEN")
 
+    def test_long_rss_uses_sampled_window_shape_to_pass_or_fail_and_rejects_gaps(self):
+        valid_window = {
+            "duration_s": 1803.0, "sampled_s": 1802.9, "stop_elapsed_s": 1800.1,
+            "start_gap_s": 0.05, "end_gap_s": 0.05, "max_gap_s": 1.02,
+        }
+        passing = {"resources": {
+            "long_peak_rss_gib": 1.125, "long_rss_growth_pct": 2.5,
+            "long_sample_count": 1803, "long_window_sample_count": 1803,
+            "long_sample_errors": 0, "long_rss_window": valid_window,
+        }}
+        gates = {row[1]: row for row in assess("far-moderate", passing)}
+        self.assertEqual(gates["Long peak RSS"][4], "PASS")
+        self.assertEqual(gates["Long RSS growth, minute 5 → 30"][4], "PASS")
+        self.assertIn("1803.0s, max gap 1.02s, end gap 0.05s", gates["Long peak RSS"][3])
+
+        failing = {"resources": {**passing["resources"], "long_peak_rss_gib": 2.6, "long_rss_growth_pct": 16.0}}
+        gates = {row[1]: row for row in assess("close-quiet", failing)}
+        self.assertEqual(gates["Long peak RSS"][4], "FAIL")
+        self.assertEqual(gates["Long RSS growth, minute 5 → 30"][4], "FAIL")
+
+        for bad_field, bad_value in (("end_gap_s", 3.5), ("max_gap_s", 3.0), ("stop_elapsed_s", 1790.0)):
+            with self.subTest(bad_field=bad_field):
+                claimed = {"resources": {
+                    **passing["resources"], "long_rss_window_covered": True,
+                    "long_rss_window": {**valid_window, bad_field: bad_value},
+                }}
+                gates = {row[1]: row for row in assess("far-moderate", claimed)}
+                self.assertEqual(gates["Long peak RSS"][4], "OPEN")
+                self.assertEqual(gates["Long RSS growth, minute 5 → 30"][4], "OPEN")
+                self.assertIn("window coverage unverified", gates["Long peak RSS"][3])
+
     def test_robustness_preserves_positive_leak_and_forced_exit(self):
         evidence = {"candidate": CANDIDATE, "robustness": {
             "canary-off": {"status": "OPEN", "matches": 1, "canary_inserted": False},

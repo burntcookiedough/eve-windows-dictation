@@ -78,8 +78,12 @@ transcript heuristics appear below the frozen gate table.
 RSS uses the owned app tree's working set, including the verified managed
 server PID. Sampling targets one second, permits at most 2.5 seconds between
 samples and validates each window boundary within two seconds. Sampler errors
-leave coverage unverified. Idle CPU uses same-process-set interval deltas
-across two minutes. Cancellation records the quit request and app exit path.
+leave coverage unverified. `resources.long_rss_window` records the Long window's
+`duration_s`, `sampled_s`, `stop_elapsed_s`, `start_gap_s`, `end_gap_s`, and
+`max_gap_s`, which the scorer validates alongside `long_rss_window_covered` after
+synchronous scoring runs outside the sampling window. Idle CPU uses
+same-process-set interval deltas across two minutes. Cancellation records the
+quit request and app exit path.
 
 `resources.long_rss_breakdown` records the Long working-set peak and the
 minute-5 and minute-30 readings in bytes for the managed server subtree and
