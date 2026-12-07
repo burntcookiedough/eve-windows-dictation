@@ -234,7 +234,7 @@ $evidence = if (Test-Path -LiteralPath $evidencePath) {
 } else { $null }
 
 $expectedEvents = @(
-    'staging', 'download-baseline:alpha5', 'download-baseline:beta3', 'download-baseline:beta4',
+    'staging', 'download-baseline:alpha5', 'download-baseline:beta3', 'download-baseline:beta4', 'download-baseline:beta5',
     'settings', 'sentinels',
     'install:baseline:alpha5:0.8.2-alpha.5', 'observe:alpha5_baseline_initialize', 'seed', 'observe:alpha5_baseline_read',
     'staging', 'install:candidate:0.9.0-beta.6', 'observe:alpha5_candidate_upgrade_read_mutate',
@@ -250,6 +250,11 @@ $expectedEvents = @(
     'staging', 'install:candidate:0.9.0-beta.6', 'observe:beta4_candidate_upgrade_read_mutate',
     'observe:beta4_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.6',
     'install:baseline:beta4:0.9.0-beta.4', 'observe:beta4_baseline_rollback_read', 'uninstall:baseline:0.9.0-beta.4',
+    'settings', 'sentinels',
+    'install:baseline:beta5:0.9.0-beta.5', 'observe:beta5_baseline_initialize', 'seed', 'observe:beta5_baseline_read',
+    'staging', 'install:candidate:0.9.0-beta.6', 'observe:beta5_candidate_upgrade_read_mutate',
+    'observe:beta5_candidate_relaunch_verify', 'uninstall:candidate:0.9.0-beta.6',
+    'install:baseline:beta5:0.9.0-beta.5', 'observe:beta5_baseline_rollback_read', 'uninstall:baseline:0.9.0-beta.5',
     'staging'
 )
 foreach ($call in $script:StagingCalls) {
@@ -267,7 +272,7 @@ foreach ($call in $script:ObservationCalls) {
     }
 }
 foreach ($call in $script:InitializerCalls) {
-    if ($call.UserDataDir -notin @((Join-Path $Root 'profile-alpha5\Eve'), (Join-Path $Root 'profile-beta3\Eve'), (Join-Path $Root 'profile-beta4\Eve')) -or
+    if ($call.UserDataDir -notin @($baselines | ForEach-Object { Join-Path $Root "profile-$($_.Id)\Eve" }) -or
         ($call.Kind -eq 'sentinels' -and ($call.CacheRoot -cne (Join-Path $Root 'hf') -or $call.GpuPackRoot -cne (Join-Path $Root 'gpu-packs')))) {
         throw 'Initialization must use the owned profile, cache, and GPU-pack directories.'
     }
@@ -275,12 +280,11 @@ foreach ($call in $script:InitializerCalls) {
 if ($Mode -eq 'success') {
     if ($failure) { throw "Expected success but got failure: $failure" }
     if (-not $script:Stopped) { throw 'Cleanup was not called in finally block.' }
-    if ($script:InstallDirs.Count -ne 9) {
-        throw "Expected 9 installations across three baselines, got $($script:InstallDirs.Count)."
+    if ($script:InstallDirs.Count -ne 12) {
+        throw "Expected 12 installations across four baselines, got $($script:InstallDirs.Count)."
     }
     $expectedCandidate = Join-Path $script:CandidateArtifactDir "Eve.Web.Setup.$script:CandidateVersion.exe"
-    if ($script:InstallerPaths[1] -cne $expectedCandidate -or $script:InstallerPaths[4] -cne $expectedCandidate -or
-        $script:InstallerPaths[7] -cne $expectedCandidate) {
+    if (@(1, 4, 7, 10 | Where-Object { $script:InstallerPaths[$_] -cne $expectedCandidate }).Count) {
         throw 'Every candidate installation must use the staged candidate artifact.'
     }
     if (($script:Events -join '|') -cne ($expectedEvents -join '|')) {
@@ -315,7 +319,7 @@ if ($Mode -eq 'success') {
     } elseif ($Mode -in @('settings-failure', 'sentinels-failure')) {
         $expectedPhase = 'alpha5_qa_profile_setup'
         $expectedFailure = if ($Mode -eq 'settings-failure') { 'Synthetic settings initialization failure.' } else { 'Synthetic sentinel initialization failure.' }
-        $expectedPrefix = if ($Mode -eq 'settings-failure') { $expectedEvents[0..3] } else { $expectedEvents[0..4] }
+        $expectedPrefix = if ($Mode -eq 'settings-failure') { $expectedEvents[0..$baselines.Count] } else { $expectedEvents[0..($baselines.Count + 1)] }
         if ($evidence.phases['baseline_download'].status -cne 'passed') { throw 'Setup failure changed the download outcome.' }
     } elseif ($Mode -eq 'cleanup-failure') {
         $expectedPhase = 'candidate_final_binding'

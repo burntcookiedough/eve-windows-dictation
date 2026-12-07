@@ -152,9 +152,8 @@ its path as `-ManifestPath` to `installer-smoke.ps1` and `release-verify.ps1` to
 compare every expected installed file's length and SHA256. Without it, those
 standalone scripts explicitly report byte verification as unverified. The hosted
 lifecycle gate requires the manifest and checks the candidate after upgrade from
-each pinned baseline in `Get-UpgradeBaselines` (`scripts/installer-candidate-artifacts.ps1`,
-currently `v0.8.2-alpha.5` and `v0.9.0-beta.3`); historical baseline files are not
-compared to the candidate manifest. After each baseline's upgrade, rollback, and
+each pinned baseline in `Get-UpgradeBaselines` (`scripts/installer-candidate-artifacts.ps1`);
+historical baseline files are not compared to the candidate manifest. After each baseline's upgrade, rollback, and
 removal (verifying profile, shared model cache, and `%LOCALAPPDATA%\Eve\gpu-packs`
 sentinels), the hosted gate separately installs the candidate into a fresh
 runner-owned installation and QA profile, verifies its bytes and explicit tiny/CPU
@@ -240,7 +239,7 @@ with `candidate_source` and its numeric `candidate_id`.
   from the pinned payload archive, then checks the derived hash against its pin.
 
 The gate runs the selected bytes against every pinned baseline in
-`Get-UpgradeBaselines` (currently `v0.8.2-alpha.5` and `v0.9.0-beta.3`) for
+`Get-UpgradeBaselines` for
 baseline schema initialization, fictional History seeding, renderer
 read/filter/render, designated deletion, relaunch persistence, settings,
 profile/cache/GPU-pack sentinel carry-over, and rollback via loopback CDP. It retains one

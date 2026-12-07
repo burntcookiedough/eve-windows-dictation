@@ -165,8 +165,8 @@ if ($Mode -notin @('earlier-profile-removed', 'earlier-profile-changed', 'baseli
 }
 if ($Mode -eq 'success') {
     if ($failure) { throw $failure }
-    if (($script:downloadedBaselines -join ',') -ne 'v0.8.2-alpha.5,v0.9.0-beta.3,v0.9.0-beta.4') {
-        throw "Expected all three pinned baselines to download, got: $($script:downloadedBaselines -join ',')"
+    if (($script:downloadedBaselines -join ',') -ne 'v0.8.2-alpha.5,v0.9.0-beta.3,v0.9.0-beta.4,v0.9.0-beta.5') {
+        throw "Expected all four pinned baselines to download, got: $($script:downloadedBaselines -join ',')"
     }
     if (-not ($script:cleanLaunch -and $script:cleanInference -and $script:cleanRemoval)) { throw 'Candidate clean install, launch, inference and removal were not all exercised.' }
     if (-not $script:dataResetCase) { throw 'The Delete all Eve data case did not run.' }

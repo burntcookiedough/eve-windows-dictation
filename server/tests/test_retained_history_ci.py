@@ -241,10 +241,12 @@ def test_retained_download_binds_run_archive_and_staged_files(tmp_path, defect, 
         'beta3_candidate_removal', 'beta3_baseline_rollback', 'beta3_baseline_removal',
         'beta4_baseline_install_launch', 'beta4_candidate_upgrade',
         'beta4_candidate_removal', 'beta4_baseline_rollback', 'beta4_baseline_removal',
+        'beta5_baseline_install_launch', 'beta5_candidate_upgrade',
+        'beta5_candidate_removal', 'beta5_baseline_rollback', 'beta5_baseline_removal',
         'candidate_clean_install', 'candidate_clean_removal', 'cleanup', 'overall',
     )}
     if defect == 'phase':
-        del phases['beta4_baseline_rollback']
+        del phases['beta5_baseline_rollback']
     files['qa/candidate-phase-status.json'] = json.dumps({
         'schema': 1, 'commit': commit, 'version': version, 'overallStatus': 'passed', 'phases': phases,
     })
