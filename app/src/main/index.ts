@@ -511,9 +511,7 @@ async function startRecording(
     const { effects } = dispatch({ type: 'FINAL', sessionId: sessionGeneration, hasText: Boolean(frame.text) });
     const permit = effects.find(effect => effect.type === 'deliver');
     if (!permit) {
-      if (effects.some(effect => effect.type === 'abort')) {
-        log.warn('Server finalized with no text before capture drained.');
-      }
+      if (effects.some(effect => effect.type === 'abort')) log.warn('Server finalized with no text before capture drained.');
       return 'failed';
     }
     if (!permit.paste) log.warn('Server finalized before capture drained; saving without pasting.');
