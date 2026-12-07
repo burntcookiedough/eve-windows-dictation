@@ -142,6 +142,18 @@ export interface GpuPackManager {
   acquireRuntime(): Promise<RuntimeLease | null>;
 }
 
+export interface GpuPackContext {
+  readonly root: string;
+  readonly rootIsAbsolute: boolean;
+  readonly partialRemovalMarker: string;
+  readonly descriptor: NormalizedDescriptor;
+  readonly source?: GpuPackAssetSource;
+  readonly fetch: GpuPackFetchSeam;
+  readonly getFreeDiskSpace?: (targetPath: string) => Promise<number | null>;
+  readonly isProcessAlive: (pid: number) => boolean;
+  readonly publish: (next: GpuPackState) => GpuPackState;
+}
+
 export interface NormalizedDescriptor {
   readonly ctranslate2BuildId: string;
   readonly platform: 'win32-x64';
