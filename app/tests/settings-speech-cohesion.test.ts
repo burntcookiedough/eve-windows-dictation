@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { speechModelPresetsFromCatalog } from '../src/renderer/app/speech-model-presets';
 import type { EngineStatus, ModelDownloadState } from '../src/shared/types';
 import { loadEngineSettings } from './support/engine-settings-probe';
-import { CATALOG, componentStyles, loadSettingsUi, serverResponse, textOf, type SettingsUi } from './support/settings-ui';
+import { CATALOG, loadSettingsUi, serverResponse, styleRules, textOf, type SettingsUi } from './support/settings-ui';
 
 const PRESETS = speechModelPresetsFromCatalog(CATALOG);
 const [turbo, large, small] = [PRESETS[0]!, PRESETS[1]!, PRESETS[2]!];
@@ -128,8 +128,7 @@ describe('curated speech model chooser', () => {
     expect(markup).not.toMatch(/(?:text|accent)-(?:emerald|sky|amber|red)-|rounded-/);
     expect(markup).not.toContain('Apply and prepare model confirms');
 
-    const styles = componentStyles('components/SpeechModelChooser.svelte');
-    const declared = (selector: string) => styles.find((rule) => rule.selector === selector)!.declarations;
+    const { rules: styles, declared } = styleRules('components/SpeechModelChooser.svelte');
     expect(declared('.model-choice-control').appearance).toBe('none');
     expect(declared('.model-state').color).toStartWith('var(--fg2');
     const paint = styles.flatMap((rule) => Object.entries(rule.declarations))
@@ -264,8 +263,7 @@ describe('compatibility controls and disclosures', () => {
     } finally {
       dispose();
     }
-    const styles = componentStyles('components/SettingsGroup.svelte');
-    const declared = (selector: string, media = '') => styles.find((rule) => rule.selector === selector && rule.media === media)!.declarations;
+    const { declared } = styleRules('components/SettingsGroup.svelte');
     expect(declared('.settings-disclosure-content')['grid-template-rows']).toBe('0fr');
     expect(declared('.settings-disclosure[open] .settings-disclosure-content')['grid-template-rows']).toBe('1fr');
     expect(declared('.settings-disclosure-content', '(prefers-reduced-motion: reduce)')['transition-duration']).toBe('1ms');
