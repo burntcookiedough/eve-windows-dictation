@@ -123,7 +123,7 @@ describe('speech model selection in Settings', () => {
   });
 
   const html = (loaded: LoadedComponent, props: Record<string, unknown> = {}) =>
-    render(loaded.module.default, { props }).body.replace(/<!--[\s\S]*?-->/g, '');
+    render(loaded.module.default, { props }).body;
   /** Attributes of the button with this text, or undefined when it is not offered. */
   const button = (markup: string, text: string) => markup.match(new RegExp(`<button([^>]*)>\\s*${text}\\s*</button>`))?.[1];
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
