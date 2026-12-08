@@ -73,6 +73,20 @@ export class HealthSnapshot {
     return true;
   }
 
+  /** A polled reply. A reply without a version keeps the last one. */
+  applyPolled(health: HealthState): boolean {
+    const changed = this.apply(health);
+    if (!health.version || health.version === this.version) return changed;
+    this.version = health.version;
+    return true;
+  }
+
+  /** Forgets the server entirely, version included. */
+  reset(): void {
+    this.version = null;
+    this.clear();
+  }
+
   /** Clears transient snapshot fields without resetting `version` (quirk a). */
   clear(): boolean {
     return this.apply({});

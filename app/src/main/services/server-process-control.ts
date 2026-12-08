@@ -1,4 +1,4 @@
-import { execFile } from 'child_process';
+import { execFile, type ChildProcess } from 'child_process';
 import fs from 'fs';
 import { promisify } from 'util';
 import type { ServerPidFile } from '../../shared/types.js';
@@ -166,4 +166,62 @@ export async function terminateProcesses(
 
   remaining = await waitRemaining(remaining, FORCE_STOP_TIMEOUT_MS);
   return { exited: remaining.length === 0, remainingPids: remaining.map((t) => t.pid) };
+}
+
+/**
+ * Ask the server to shut down over HTTP, then force-stop whatever is still running.
+ * A skipped or failed graceful request falls through to the forced path.
+ */
+export async function stopServerProcesses(
+  options: {
+    port: number | undefined;
+    child: ChildProcess | null;
+    childPid: number | undefined;
+    daemonPid: number | undefined;
+    daemonStartedAt: number;
+    graceMs: number;
+    skipGraceful: boolean;
+  },
+  probe: ProcessProbe,
+): Promise<{ exited: boolean; remainingPids: number[] }> {
+  const { port, child, childPid, daemonPid, daemonStartedAt, graceMs, skipGraceful } = options;
+  const pids = [...new Set([childPid, daemonPid])].filter((pid): pid is number => pid !== undefined);
+
+  // Try graceful shutdown via API first
+  if (!skipGraceful && port) {
+    try {
+      const response = await fetch(`http://localhost:${port}/shutdown`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(Math.min(graceMs, 5000)),
+      });
+      if (response.ok) {
+        const exited = await Promise.all(pids.map((pid) => probe.waitForProcessExit(pid, graceMs)));
+        if (exited.every(Boolean)) return { exited: true, remainingPids: [] };
+      }
+    } catch (error) {
+      serverManagerLog.warn('Graceful shutdown failed', { error: error as Error });
+    }
+  }
+
+  if (!skipGraceful) serverManagerLog.warn('Graceful server shutdown did not complete; force killing server process', { graceMs });
+
+  const targets: TerminationTarget[] = [];
+  if (child) {
+    targets.push({ pid: childPid, signal: (sig) => child.kill(sig) });
+  }
+  if (daemonPid && daemonPid !== childPid) {
+    targets.push({
+      pid: daemonPid,
+      signal: (sig) => process.kill(daemonPid, sig),
+      // Re-verify before every signal: Windows can reuse the PID after SIGTERM.
+      canSignal: async () => {
+        if (!probe.isProcessAlive(daemonPid)) return false;
+        const owned = await probe.isOwnedServerProcess(daemonPid, daemonStartedAt);
+        if (!owned) serverManagerLog.warn('Refusing to stop unverified PID', { pid: daemonPid });
+        return owned;
+      },
+    });
+  }
+
+  return terminateProcesses(targets, FORCE_STOP_TIMEOUT_MS, probe);
 }
