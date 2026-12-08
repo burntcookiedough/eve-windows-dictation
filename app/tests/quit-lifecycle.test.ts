@@ -8,6 +8,7 @@ import { recordingDelivery } from '../src/main/services/delivery-status.js';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
 import { applyDataReset, clearGpuPackData, createResetRelaunchArgument, gpuPackStorageRoot, isResetRelaunchArgument, prepareDataReset } from '../src/main/data-reset.js';
 import { createDiagnosticLogTransport, ensureDiagnosticLogDirectory } from '../src/main/services/diagnostic-logs.js';
+import { innerStatement, topLevelStatement, transpileMain } from './support/main-source.js';
 import { mainFunctions, recordingGlobals, sessionIn } from './support/recording-shell.js';
 
 function probe() {
@@ -114,11 +115,7 @@ test('no renderer or a destroyed window does not block ordinary quit', () => {
 });
 
 function probeMainShutdown(cleanup: () => Promise<unknown>, overrides: Record<string, unknown> = {}) {
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const listener = source.statements.find(node => node.getText(source).startsWith("app.on('will-quit'"));
-  const script = mainFunctions('dispatch') + ts.transpileModule(listener!.getText(source), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const script = mainFunctions('dispatch') + transpileMain(topLevelStatement("app.on('will-quit'"));
   const events: string[] = [];
   let quit!: (event: { preventDefault: () => void }) => Promise<void>;
   const context = {
@@ -180,13 +177,8 @@ test.each([false, undefined])('a refused reset exits after a cleanup result of %
 test.each(['cancel', 'confirm', 'relative-cache'] as const)('the main-process reset flow applies %s safely', async (outcome) => {
   const choice = outcome === 'cancel' ? 0 : 1;
   const accepted = outcome === 'confirm';
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const statements = source.statements.filter(node =>
-    (ts.isFunctionDeclaration(node) && ['dispatch', 'setupMainWindowHandlers', 'requestDataReset', 'relaunchForDataReset'].includes(node.name?.text ?? '')) ||
-    node.getText(source).startsWith("app.on('will-quit'"));
-  const script = ts.transpileModule(statements.map(node => node.getText(source)).join('\n'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const script = mainFunctions('dispatch', 'setupMainWindowHandlers', 'requestDataReset', 'relaunchForDataReset')
+    + transpileMain(topLevelStatement("app.on('will-quit'"));
   const mainFrame = {};
   const sender = { id: 42, mainFrame };
   const mainWindow = { isDestroyed: () => false, webContents: sender };
@@ -340,13 +332,7 @@ test('a failed transcription abort still closes History and stops the server', a
 });
 
 function recordingListener(name: 'onFinal' | 'onClose'): string {
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const startRecording = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording');
-  if (!startRecording || !ts.isFunctionDeclaration(startRecording)) throw new Error('Missing startRecording');
-  const listener = startRecording.body!.statements.find(node => node.getText(source).startsWith(`service.${name}(`));
-  return mainFunctions('dispatch') + ts.transpileModule(listener!.getText(source), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  return mainFunctions('dispatch') + transpileMain(innerStatement('startRecording', `service.${name}(`));
 }
 
 function queuedLongClose() {

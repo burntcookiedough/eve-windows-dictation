@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { build, resolveConfig } from 'vite';
 import { IPC_CHANNELS } from '../src/shared/constants.js';
+import { mainFunctions } from './support/main-source';
 
 const viteConfigFile = fileURLToPath(new URL('../vite.config.ts', import.meta.url));
 const rendererRoot = fileURLToPath(new URL('../src/renderer/', import.meta.url));
@@ -151,17 +151,7 @@ test('Vite Lab flag requires dev serve mode with explicit EVE_DEV_LAB=1', async 
 test.each([{ isPackaged: true }, { isPackaged: false }])(
   'only development registers Lab recording controls (packaged: $isPackaged)',
   ({ isPackaged }) => {
-    const source = ts.createSourceFile(
-      'index.ts',
-      readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-    );
-    const setup = source.statements.find(node =>
-      ts.isFunctionDeclaration(node) && node.name?.text === 'setupMainWindowHandlers');
-    const { outputText } = ts.transpileModule(setup!.getText(source), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    });
+    const outputText = mainFunctions('setupMainWindowHandlers');
     const handlers: string[] = [];
     runInNewContext(outputText + '\nsetupMainWindowHandlers();', {
       app: { isPackaged },

@@ -10,6 +10,7 @@ import { IPC_CHANNELS } from '../src/shared/constants.js';
 import { getModelProgressView } from '../src/shared/model-progress.js';
 import { DEFAULT_SETTINGS, type GpuPackState } from '../src/shared/types.js';
 import { loadSvelte } from './support/load-svelte.js';
+import { MAIN_LIFECYCLE_SOURCES } from './support/main-source.js';
 import { mainFunctions, recordingGlobals } from './support/recording-shell.js';
 import { SETTINGS_SURFACE_FILES } from './support/settings-surface.js';
 
@@ -21,7 +22,7 @@ const trayModuleUrl = new URL('../src/main/services/tray.ts', import.meta.url).h
 
 const VISIBLE_PRODUCT_FILES = [
   'src/main/bootstrap.ts',
-  'src/main/index.ts',
+  ...MAIN_LIFECYCLE_SOURCES,
   'src/main/services/diagnostics-report.ts',
   'src/main/services/tray.ts',
   'src/renderer/app/components/TitleBar.svelte',
