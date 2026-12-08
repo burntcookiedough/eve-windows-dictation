@@ -1,11 +1,8 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
+import { mainFunctions } from './support/main-source';
 
-const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-const start = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'startApplication');
-const script = ts.transpileModule(start!.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const script = mainFunctions('startApplication');
 
 async function serverActionAtStartup(isPackaged: boolean, env: Record<string, string>): Promise<string[]> {
   const actions: string[] = [];

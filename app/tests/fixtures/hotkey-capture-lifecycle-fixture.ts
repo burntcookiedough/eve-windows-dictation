@@ -1,11 +1,10 @@
 import { describe, expect, mock, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import { DEFAULT_SETTINGS } from '../../src/shared/types.js';
 import { isCapturing, transition } from '../../src/main/services/recording-session';
 import { recordingGlobals, sessionIn } from '../support/recording-shell';
+import { innerStatement, mainFunctionNode, transpileMain } from '../support/main-source';
 
 type KeyboardEvent = {
   keycode: number;
@@ -676,14 +675,10 @@ test('recovery logs name the boundary and no typed keys', () => {
 });
 
 function recordingProbe(holdToTalk: boolean) {
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const functions = source.statements.filter(ts.isFunctionDeclaration);
-  const toggle = functions.find(node => node.name?.text === 'toggleLongRecording')!;
-  const start = functions.find(node => node.name?.text === 'startApplication')!;
-  const register = start.body!.statements.find(node => node.getText(source).startsWith('setupHotkeyService('))!;
-  const script = ts.transpileModule([toggle, register].map(node => node.getText(source)).join('\n'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const script = transpileMain(
+    mainFunctionNode('toggleLongRecording'),
+    innerStatement('startApplication', 'setupHotkeyService('),
+  );
   const events: string[] = [];
   let callbacks!: HotkeyCallbacks;
   const state = {
