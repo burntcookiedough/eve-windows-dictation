@@ -23,7 +23,8 @@ const api: Partial<Window['murmurMain']> = {
   }),
   getAppVersion: async () => 'fixture',
   enterSetup: async () => 1,
-  getHotkeyDisplayName: async (hotkey) => hotkey.altKey ? 'Ctrl+Alt+Win' : 'Ctrl+Win',
+  // The fixture has no context bridge, so copy the argument as the bridge would. A Proxy throws.
+  getHotkeyDisplayName: async (hotkey) => structuredClone(hotkey).altKey ? 'Ctrl+Alt+Win' : 'Ctrl+Win',
   getServerStatus: async () => server,
   getServerSettings: async () => { throw new Error('No fixture server settings'); },
   getHistoryEntries: async () => ({ entries: [], hasMore: false }),

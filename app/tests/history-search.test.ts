@@ -1,154 +1,18 @@
-import { Database as BunDatabase } from 'bun:sqlite';
-import { afterEach, describe, expect, mock, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import type { DictationSessionMode, HistoryFilters, TranscriptionEntry } from '../src/shared/types.js';
+import { afterEach, describe, expect, test } from 'bun:test';
+import type { DictationSessionMode, HistoryFilters } from '../src/shared/types.js';
+import { historySandbox, transcription, type History } from './support/history-service';
 
-const temporaryDirectories: string[] = [];
+const sandbox = historySandbox();
+afterEach(() => sandbox.dispose());
 
-function bindNamedParams(sql: string, params?: Record<string, unknown>): Record<string, unknown> {
-  if (!params) return {};
-  const bound: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(params)) {
-    if (sql.includes(`@${key}`)) {
-      bound[`@${key}`] = value === undefined ? null : value;
-    }
-  }
-  return bound;
+function createHistoryService(entries: Array<{ id: string; text: string; sessionMode?: DictationSessionMode }>): History {
+  return sandbox.open(entries.map((item, index) => ({
+    ...transcription(item.id, 1_750_000_000_000 + index * 1000, item.text),
+    sessionMode: item.sessionMode ?? 'quick',
+  }))).service;
 }
 
-/**
- * Minimal better-sqlite3-compatible wrapper around bun:sqlite so real
- * HistoryService SQLite queries run in `bun test` without spawning electron.exe.
- */
-class BunBetterSqliteAdapter {
-  private readonly inner: BunDatabase;
-  private txDepth = 0;
-
-  constructor(filename: string, options?: { readonly?: boolean; fileMustExist?: boolean }) {
-    this.inner = new BunDatabase(filename, {
-      readonly: Boolean(options?.readonly),
-      create: !options?.fileMustExist,
-    });
-  }
-
-  pragma(statement: string): unknown {
-    return this.inner.query(`PRAGMA ${statement}`).all();
-  }
-
-  exec(sql: string): this {
-    this.inner.exec(sql);
-    return this;
-  }
-
-  prepare(sql: string) {
-    const query = this.inner.query(sql);
-    return {
-      run: (params?: Record<string, unknown>) => {
-        const bound = bindNamedParams(sql, params);
-        return Object.keys(bound).length > 0 ? query.run(bound as never) : query.run();
-      },
-      get: (params?: Record<string, unknown>) => {
-        const bound = bindNamedParams(sql, params);
-        const row = Object.keys(bound).length > 0 ? query.get(bound as never) : query.get();
-        return row ?? undefined;
-      },
-      all: (params?: Record<string, unknown>) => {
-        const bound = bindNamedParams(sql, params);
-        return Object.keys(bound).length > 0 ? query.all(bound as never) : query.all();
-      },
-      iterate: (params?: Record<string, unknown>) => {
-        const bound = bindNamedParams(sql, params);
-        return (Object.keys(bound).length > 0 ? query.iterate(bound as never) : query.iterate()) as IterableIterator<unknown>;
-      },
-    };
-  }
-
-  transaction<T extends (...args: never[]) => unknown>(fn: T): T & { immediate: T } {
-    const execTx = (beginSql: string, ...args: Parameters<T>): ReturnType<T> => {
-      const depth = this.txDepth;
-      const savepoint = `sp_${depth}`;
-      this.inner.exec(depth === 0 ? beginSql : `SAVEPOINT ${savepoint}`);
-      this.txDepth += 1;
-      try {
-        const result = fn(...args);
-        this.inner.exec(depth === 0 ? 'COMMIT' : `RELEASE SAVEPOINT ${savepoint}`);
-        return result as ReturnType<T>;
-      } catch (error) {
-        try {
-          if (depth === 0) {
-            this.inner.exec('ROLLBACK');
-          } else {
-            this.inner.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-            this.inner.exec(`RELEASE SAVEPOINT ${savepoint}`);
-          }
-        } catch {
-          // Ignore rollback error after failed transaction.
-        }
-        throw error;
-      } finally {
-        this.txDepth -= 1;
-      }
-    };
-    const runTx = ((...args: Parameters<T>) => execTx('BEGIN', ...args)) as T & { immediate: T };
-    runTx.immediate = ((...args: Parameters<T>) => execTx('BEGIN IMMEDIATE', ...args)) as T;
-    return runTx;
-  }
-
-  close(): void {
-    this.inner.close();
-  }
-}
-
-mock.module('better-sqlite3', () => ({
-  default: BunBetterSqliteAdapter,
-}));
-
-mock.module('electron', () => ({
-  app: {
-    getPath: () => tmpdir(),
-  },
-}));
-
-const { HistoryService } = await import('../src/main/services/history.js');
-
-const openServices: Array<InstanceType<typeof HistoryService>> = [];
-
-afterEach(() => {
-  for (const service of openServices.splice(0)) {
-    service.close();
-  }
-  for (const dir of temporaryDirectories.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function createHistoryService(entries: Array<{ id: string; text: string; sessionMode?: DictationSessionMode }>): InstanceType<typeof HistoryService> {
-  const dir = mkdtempSync(path.join(tmpdir(), 'eve-history-search-'));
-  temporaryDirectories.push(dir);
-  const service = new HistoryService(path.join(dir, 'history.db'));
-  service.initialize();
-  openServices.push(service);
-
-  const baseTimestamp = 1_750_000_000_000;
-  entries.forEach((item, index) => {
-    const entry: TranscriptionEntry = {
-      id: item.id,
-      timestamp: baseTimestamp + index * 1000,
-      text: item.text,
-      audioDuration: 5,
-      transcriptionTime: 500,
-      confidence: 0.95,
-      sessionMode: item.sessionMode ?? 'quick',
-    };
-    service.save(entry);
-  });
-
-  return service;
-}
-
-function searchBoth(service: InstanceType<typeof HistoryService>, filters: HistoryFilters) {
+function searchBoth(service: History, filters: HistoryFilters) {
   const entryIds = service.getEntries(0, 50, filters).entries.map((entry) => entry.id);
   const ids = service.getEntryIds(filters);
   return { entryIds, ids };

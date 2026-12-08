@@ -13,6 +13,8 @@ export interface LoadSvelteOptions {
   generate: 'client' | 'server';
   /** Rewrite a production source before compiling it, for example to expose a seed. */
   transform?: (source: string, file: string) => string;
+  /** Rewrite the compiled JavaScript of a file. */
+  rewrite?: (code: string, file: string) => string;
 }
 
 function sourceFile(path: string): string {
@@ -25,7 +27,7 @@ function sourceFile(path: string): string {
  * Import a production `.svelte` or `.svelte.ts` file without a bundler. Plain
  * TypeScript dependencies are imported as-is, so tests share their stores.
  */
-export async function loadSvelte<T>(entry: URL, { generate, transform }: LoadSvelteOptions) {
+export async function loadSvelte<T>(entry: URL, { generate, transform, rewrite }: LoadSvelteOptions) {
   const directory = mkdtempSync(join(tmpdir(), 'eve-svelte-'));
   const compiled = new Map<string, string>();
   const stylesheet = join(directory, 'stylesheet.mjs');
@@ -61,7 +63,7 @@ export async function loadSvelte<T>(entry: URL, { generate, transform }: LoadSve
           }).outputText,
           { generate, filename: file.replace(/\.ts$/, '.js') },
         ).js.code;
-    writeFileSync(output, code.replace(
+    writeFileSync(output, (rewrite ? rewrite(code, file) : code).replace(
       // Static imports and re-exports only; markup strings never match this shape.
       /^(import\s*(?:[\w$*{},\s]+?\bfrom\s*)?|export\s*[\w$*{},\s]+?\bfrom\s*)(['"])([^'"\n]+)\2/gm,
       (_match, head: string, quote: string, specifier: string) => `${head}${quote}${specifierUrl(specifier, file)}${quote}`,
