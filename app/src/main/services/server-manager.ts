@@ -729,8 +729,10 @@ export class ServerManager {
   }
 
   /**
-   * Retries GPU after an engine settings change while a session CPU fallback
-   * is active. A change that selects CPU keeps the fallback server.
+   * Retries GPU after a confirmed engine settings change while a session CPU
+   * fallback is active. The server saves an engine change only once its model
+   * is ready, so call this after confirmation, never right after the PATCH.
+   * A change that selects CPU keeps the fallback server.
    */
   retryGpuAfterEngineChange(patch: Record<string, unknown>): Promise<void> {
     if (!this.gpuFallbackNotice || patch.whisper_device === 'cpu'

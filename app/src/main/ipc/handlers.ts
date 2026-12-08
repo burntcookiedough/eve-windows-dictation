@@ -385,6 +385,15 @@ export function setupIpcHandlers(
     return serverManagerRef.getState();
   });
 
+  // The renderer calls this once the server confirms an engine change is saved.
+  ipcMain.handle(IPC_CHANNELS.SERVER_RETRY_GPU, async (_event, patch: unknown) => {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new TypeError('Invalid engine settings patch');
+    }
+    await serverManagerRef?.retryGpuAfterEngineChange(patch as Record<string, unknown>);
+    return serverManagerRef?.getState() ?? null;
+  });
+
   ipcMain.handle(IPC_CHANNELS.SERVER_GET_LOGS, () => {
     if (!serverManagerRef) {
       return [];
@@ -417,10 +426,7 @@ export function setupIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.UPDATE_SERVER_SETTINGS,
     async (_event, patch: Record<string, unknown>) => {
-      const settings = await updateServerSettings(patch, getServerApiUrl());
-      // The saved choice is in place, so a restarted server loads it on GPU.
-      await serverManagerRef?.retryGpuAfterEngineChange(patch);
-      return settings;
+      return updateServerSettings(patch, getServerApiUrl());
     }
   );
 

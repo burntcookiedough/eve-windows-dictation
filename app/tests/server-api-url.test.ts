@@ -117,6 +117,8 @@ function runServerSettingsIpcProbe(
     const results = {
       get: await invoke(${JSON.stringify(IPC_CHANNELS.GET_SERVER_SETTINGS)}),
       update: await invoke(${JSON.stringify(IPC_CHANNELS.UPDATE_SERVER_SETTINGS)}, { whisper_model: 'small' }),
+      retryGpu: await invoke(${JSON.stringify(IPC_CHANNELS.SERVER_RETRY_GPU)}, { whisper_model: 'small' }),
+      retryGpuInvalid: await invoke(${JSON.stringify(IPC_CHANNELS.SERVER_RETRY_GPU)}, ['whisper_model']),
       remove: await invoke(${JSON.stringify(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS)}, { confirmed: true }),
     };
 
@@ -149,6 +151,10 @@ function runServerSettingsIpcProbe(
 describe('server API endpoint selection', () => {
   const configured = 'ws://localhost:51717/transcribe';
   const dynamic = 'ws://localhost:51490/transcribe';
+  const retryResults = {
+    retryGpu: { ok: true },
+    retryGpuInvalid: { ok: false, error: 'Invalid engine settings patch' },
+  };
   const expectedChannels = [
     IPC_CHANNELS.GET_SERVER_SETTINGS,
     IPC_CHANNELS.UPDATE_SERVER_SETTINGS,
@@ -174,10 +180,9 @@ describe('server API endpoint selection', () => {
       expect(packaged.results).toEqual({
         get: { ok: false, error: 'Managed server URL unavailable' },
         update: { ok: false, error: 'Managed server URL unavailable' },
+        ...retryResults,
         remove: { ok: false, error: 'Managed server URL unavailable' },
       });
-      // A rejected settings update never restarts the server.
-      expect(packaged.gpuRetries).toEqual([]);
     }
 
     const packagedRunning = runServerSettingsIpcProbe(true, { status: 'running', wsUrl: dynamic });
@@ -187,11 +192,13 @@ describe('server API endpoint selection', () => {
       { url: 'http://localhost:51490/settings', method: 'PATCH', body: JSON.stringify({ whisper_model: 'small' }) },
       { url: 'http://localhost:51490/models/remove-downloaded', method: 'POST', body: null },
     ]);
-    // GPU is retried only after the server saved the engine change.
+    // The PATCH never restarts the server: the server saves an engine change
+    // only after its model loads, so GPU is retried on its own request.
     expect(packagedRunning.gpuRetries).toEqual([{ patch: { whisper_model: 'small' }, afterRequests: 2 }]);
     expect(packagedRunning.results).toEqual({
       get: { ok: true },
       update: { ok: true },
+      ...retryResults,
       remove: { ok: true },
     });
 
@@ -205,6 +212,7 @@ describe('server API endpoint selection', () => {
     expect(devFallback.results).toEqual({
       get: { ok: true },
       update: { ok: true },
+      ...retryResults,
       remove: { ok: true },
     });
   });

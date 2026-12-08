@@ -356,6 +356,7 @@ export function createEngineSettings() {
       } else if (response.engine_status.status === 'ready' && !response.engine_status.pending) {
         if (engineSettingsPatchMatches(patch, serverSettings)) {
           pendingEngine = clearAppliedEngineSettings(pendingEngine, patch);
+          retryGpuAfterConfirmedChange(patch);
         }
       }
     } catch (error) {
@@ -372,6 +373,15 @@ export function createEngineSettings() {
     } finally {
       if (isCurrent()) engineApplying = false;
     }
+  }
+
+  // The server saves an engine change only after its model is ready. Main
+  // retries GPU from here, after confirmation, and only during a CPU fallback.
+  // A failed retry never undoes the confirmed change.
+  function retryGpuAfterConfirmedChange(patch: Record<string, unknown>): void {
+    void Promise.resolve()
+      .then(() => window.murmurMain.retryGpuAfterEngineChange(patch))
+      .catch(() => {});
   }
 
   function finishEnginePreparation(message = ''): void {
@@ -416,6 +426,7 @@ export function createEngineSettings() {
       }
       pendingEngine = clearAppliedEngineSettings(pendingEngine, patch);
       finishEnginePreparation();
+      retryGpuAfterConfirmedChange(patch);
     } finally {
       refreshingCommittedSettings = false;
     }

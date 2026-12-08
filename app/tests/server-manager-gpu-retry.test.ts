@@ -77,9 +77,10 @@ function health(gpu: boolean, outcome: 'ready' | 'cuda_dll_missing'): HealthStat
 
 /**
  * A packaged manager whose GPU launches fail or succeed in the scripted order.
- * CPU launches always become ready.
+ * CPU launches always become ready. With `stuckCpu`, the first CPU server
+ * ignores every stop signal.
  */
-function scriptedManager(gpuOutcomes: Array<'ready' | 'cuda_dll_missing'>) {
+function scriptedManager(gpuOutcomes: Array<'ready' | 'cuda_dll_missing'>, { stuckCpu = false } = {}) {
   const alive = new Set<number>();
   const launches: Array<{ pid: number; port: number; gpu: boolean; outcome: 'ready' | 'cuda_dll_missing' }> = [];
   const launchOn = (port: number) => launches.find((launch) => launch.port === port)!;
@@ -109,9 +110,10 @@ function scriptedManager(gpuOutcomes: Array<'ready' | 'cuda_dll_missing'>) {
       const pid = 41_000 + launches.length;
       const outcome = gpu ? gpuOutcomes.shift() : 'ready';
       if (!outcome) throw new Error('Unscripted GPU launch');
+      const stuck = stuckCpu && !gpu && !launches.some((launch) => !launch.gpu);
       launches.push({ pid, port: 9_700 + launches.length, gpu, outcome });
       alive.add(pid);
-      return new MockChildProcess(pid, () => alive.delete(pid)) as unknown;
+      return new MockChildProcess(pid, () => { if (!stuck) alive.delete(pid); }) as unknown;
     }) as ServerManagerDeps['spawn'],
     waitForPidFile: async () => {
       const launch = launches[launches.length - 1];
@@ -148,6 +150,18 @@ describe('ServerManager GPU retry after a session CPU fallback (#420)', () => {
     await manager.restart();
     expect(devices()).toEqual(['gpu', 'cpu', 'gpu', 'cpu']);
     expect(manager.getState().status).toBe('running');
+    expect(manager.getState().runtime?.effective_device).toBe('cpu');
+    expect(fallbackWarnings()).toHaveLength(1);
+  });
+
+  test('a restart whose stop fails keeps the CPU fallback for the next server', async () => {
+    // A spare GPU outcome lets a wrongly cleared fallback show up as a GPU launch.
+    const { manager, devices, fallbackWarnings } = scriptedManager(['cuda_dll_missing', 'ready'], { stuckCpu: true });
+    await manager.start();
+    expect(devices()).toEqual(['gpu', 'cpu']);
+
+    await manager.restart();
+    expect(devices()).toEqual(['gpu', 'cpu', 'cpu']);
     expect(manager.getState().runtime?.effective_device).toBe('cpu');
     expect(fallbackWarnings()).toHaveLength(1);
   });
