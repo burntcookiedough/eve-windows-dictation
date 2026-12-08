@@ -13,10 +13,7 @@ import {
 import {
   addLocalDays,
   buildPhraseStats,
-  calcProcessingRatio,
-  calcWordsPerMinute,
   countWords,
-  formatTrendLabel,
   getInsightsRangeDayCount,
   getLocalDayKey,
   getLocalDayStart,
@@ -37,85 +34,35 @@ import type {
   InsightsEntryStat,
   InsightsRange,
   InsightsResponse,
-  InsightsSummary,
-  InsightsTrendPoint,
   InsightsWordStat,
   TranscriptionEntry,
 } from '../../shared/types.js';
+import { SqliteHistoryExportSnapshot, type HistoryExportSnapshot } from './history-export-snapshot.js';
+import {
+  buildSummary,
+  buildTrends,
+  computeCurrentStreak,
+  emptyDailyRow,
+  normalizeDailyRow,
+  safeCount,
+  toEntryStat,
+  type DailyRollupRow,
+} from './history-insights-math.js';
+import {
+  buildHistoryQuery,
+  buildIdParams,
+  buildIdPlaceholders,
+  computeDateGroup,
+  HISTORY_ID_CHUNK_SIZE,
+  mapInsightSourceEntry,
+  mapTranscriptionEntry,
+  selectEntriesByIds,
+} from './history-records.js';
+
+export type { HistoryExportSnapshot };
 
 const INSIGHTS_PHRASE_ENTRY_LIMIT = 5000;
-const HISTORY_ID_CHUNK_SIZE = 500;
 const log = createLogger('History');
-
-function computeDateGroup(timestamp: number): string {
-  const now = new Date();
-  const date = new Date(timestamp);
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const yesterday = new Date(today.getTime() - 86400000);
-  const weekAgo = new Date(today.getTime() - 7 * 86400000);
-
-  if (date >= today) return 'Today';
-  if (date >= yesterday) return 'Yesterday';
-  if (date >= weekAgo) return 'This Week';
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
-interface HistoryQuery {
-  whereClause: string;
-  params: Record<string, unknown>;
-}
-
-export interface HistoryExportSnapshot {
-  iterateExportEntries(ids?: readonly string[]): IterableIterator<TranscriptionEntry>;
-  close(): void;
-}
-
-function buildHistoryQuery(filters?: HistoryFilters): HistoryQuery {
-  const conditions: string[] = [];
-  const params: Record<string, unknown> = {};
-
-  if (filters?.sessionMode) {
-    conditions.push('sessionMode = @sessionMode');
-    params.sessionMode = filters.sessionMode;
-  }
-  if (filters?.text) {
-    conditions.push("text LIKE @textSearch ESCAPE '\\'");
-    params.textSearch = `%${filters.text.replace(/[\\%_]/g, '\\$&')}%`;
-  }
-  if (filters?.dateFrom !== undefined) {
-    conditions.push('timestamp >= @dateFrom');
-    params.dateFrom = filters.dateFrom;
-  }
-  if (filters?.dateTo !== undefined) {
-    conditions.push('timestamp <= @dateTo');
-    params.dateTo = filters.dateTo;
-  }
-  if (filters?.minDuration !== undefined) {
-    conditions.push('audioDuration >= @minDuration');
-    params.minDuration = filters.minDuration;
-  }
-  if (filters?.maxDuration !== undefined) {
-    conditions.push('audioDuration <= @maxDuration');
-    params.maxDuration = filters.maxDuration;
-  }
-  if (filters?.minConfidence !== undefined) {
-    conditions.push('confidence >= @minConfidence');
-    params.minConfidence = filters.minConfidence;
-  }
-
-  return {
-    whereClause: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '',
-    params,
-  };
-}
-
-function buildIdParams(ids: string[]): Record<string, string> {
-  return Object.fromEntries(ids.map((id, index) => [`id${index}`, id]));
-}
-
-function buildIdPlaceholders(ids: string[]): string {
-  return ids.map((_id, index) => `@id${index}`).join(', ');
-}
 
 export class HistoryService {
   private db: Database.Database | null = null;
@@ -324,7 +271,7 @@ export class HistoryService {
     }
 
     const remove = this.db.transaction((selectedIds: string[]): HistoryDeleteResult => {
-      const existing = this.getEntriesByIds(selectedIds);
+      const existing = selectEntriesByIds(this.db!, selectedIds);
       const existingIds = new Set(existing.map((entry) => entry.id));
       const missingIds = selectedIds.filter((id) => !existingIds.has(id));
       let deletedCount = 0;
@@ -846,38 +793,6 @@ export class HistoryService {
     this.setRetentionMetaInt('last_auto_cutoff', cutoff);
   }
 
-  private getEntriesByIds(ids: string[]): TranscriptionEntry[] {
-    if (!this.db || ids.length === 0) return [];
-    const entries: TranscriptionEntry[] = [];
-
-    for (let offset = 0; offset < ids.length; offset += HISTORY_ID_CHUNK_SIZE) {
-      const chunk = ids.slice(offset, offset + HISTORY_ID_CHUNK_SIZE);
-      const rows = this.db.prepare(`
-        SELECT
-          id,
-          timestamp,
-          text,
-          confidence,
-          audioDuration,
-          transcriptionTime,
-          wordCount,
-          sessionMode,
-          engine,
-          model,
-          device,
-          computeType,
-          cudaActive,
-          editedAt,
-          originalText
-        FROM transcriptions
-        WHERE id IN (${buildIdPlaceholders(chunk)})
-      `).all(buildIdParams(chunk));
-      entries.push(...rows.map(mapTranscriptionEntry));
-    }
-
-    return entries;
-  }
-
   getInsights(range: InsightsRange, now = Date.now()): InsightsResponse {
     if (!this.db) throw new Error('Database not initialized');
     if (this.processPendingInsights(this.queryCatchupLimit) >= this.queryCatchupLimit) {
@@ -888,8 +803,8 @@ export class HistoryService {
     const rangeStart = getRangeStart(range, generatedAt);
     const dayStart = rangeStart === null ? null : getLocalDayKey(rangeStart);
     const rows = this.getDailyRows(dayStart);
-    const trends = this.buildTrends(rows, range, generatedAt);
-    const summary = this.buildSummary(rows);
+    const trends = buildTrends(rows, range, generatedAt);
+    const summary = buildSummary(rows);
     const indexing = this.getIndexingStatus();
     const commonWords = this.getCommonWords(dayStart, 18);
     const sourceEntries = this.getSourceEntries(rangeStart, INSIGHTS_PHRASE_ENTRY_LIMIT);
@@ -1352,58 +1267,6 @@ export class HistoryService {
     return row ? toEntryStat(mapInsightSourceEntry(row)) : undefined;
   }
 
-  private buildTrends(rows: DailyRollupRow[], range: InsightsRange, now: number): InsightsTrendPoint[] {
-    const normalizedRows = rows.map(normalizeDailyRow);
-    const rowMap = new Map(normalizedRows.map((row) => [row.day, row]));
-    const activeRows = range === 'all'
-      ? normalizedRows
-      : buildRangeDayKeys(range, now).map((day) => rowMap.get(day) ?? emptyDailyRow(day));
-
-    return activeRows.map((row) => ({
-      date: row.day,
-      label: formatTrendLabel(row.day),
-      dictations: row.dictations,
-      words: row.words,
-      audioSeconds: row.audioSeconds,
-      processingMs: row.processingMs,
-      avgWpm: calcWordsPerMinute(row.words, row.audioSeconds),
-      avgConfidence: safeConfidence(row.confidenceSum, row.confidenceCount),
-      avgProcessingRatio: calcProcessingRatio(row.audioSeconds, row.processingMs),
-    }));
-  }
-
-  private buildSummary(rows: DailyRollupRow[]): InsightsSummary {
-    const normalizedRows = rows.map(normalizeDailyRow);
-    const totalDictations = normalizedRows.reduce((sum, row) => safeAdd(sum, row.dictations), 0);
-    const totalWords = normalizedRows.reduce((sum, row) => safeAdd(sum, row.words), 0);
-    const totalAudioSeconds = normalizedRows.reduce((sum, row) => safeAdd(sum, row.audioSeconds), 0);
-    const totalProcessingMs = normalizedRows.reduce((sum, row) => safeAdd(sum, row.processingMs), 0);
-    const confidenceSum = normalizedRows.reduce((sum, row) => safeAdd(sum, row.confidenceSum), 0);
-    const confidenceCount = normalizedRows.reduce((sum, row) => safeAdd(sum, row.confidenceCount), 0);
-    const busiest = [...normalizedRows].sort((a, b) => b.words - a.words || b.dictations - a.dictations)[0];
-
-    return {
-      totalDictations,
-      totalWords,
-      totalAudioSeconds,
-      totalProcessingMs,
-      avgConfidence: safeConfidence(confidenceSum, confidenceCount),
-      // Weighted by recorded audio duration so a one-word clip cannot skew the speaking pace.
-      avgWpm: calcWordsPerMinute(totalWords, totalAudioSeconds),
-      avgProcessingRatio: calcProcessingRatio(totalAudioSeconds, totalProcessingMs),
-      avgWordsPerDictation: totalDictations > 0 ? totalWords / totalDictations : 0,
-      longestStreakDays: computeLongestStreak(rows),
-      busiestDay: busiest && busiest.dictations > 0
-        ? {
-            date: busiest.day,
-            label: formatTrendLabel(busiest.day),
-            words: busiest.words,
-            dictations: busiest.dictations,
-          }
-        : undefined,
-    };
-  }
-
   private getCommonWords(dayStart: string | null, limit: number): InsightsWordStat[] {
     if (!this.db) throw new Error('Database not initialized');
     const rows = dayStart === null
@@ -1472,208 +1335,4 @@ export class HistoryService {
       LIMIT @limit
     `).all({ rangeStart, limit }).map(mapInsightSourceEntry).map(toEntryStat);
   }
-}
-
-class SqliteHistoryExportSnapshot implements HistoryExportSnapshot {
-  private readonly db: Database.Database;
-  private closed = false;
-
-  constructor(dbPath: string) {
-    this.db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    try {
-      this.db.exec('BEGIN');
-      this.db.prepare('SELECT 1 FROM transcriptions LIMIT 1').get();
-    } catch (error) {
-      this.db.close();
-      throw error;
-    }
-  }
-
-  *iterateExportEntries(ids?: readonly string[]): IterableIterator<TranscriptionEntry> {
-    const requestedIds = ids === undefined ? undefined : new Set(ids);
-    const rows = this.db.prepare(`
-      SELECT
-        id,
-        timestamp,
-        text,
-        confidence,
-        audioDuration,
-        transcriptionTime,
-        wordCount,
-        sessionMode,
-        engine,
-        model,
-        device,
-        computeType,
-        cudaActive,
-        editedAt,
-        originalText
-      FROM transcriptions
-      ORDER BY timestamp DESC, id DESC
-    `).iterate();
-
-    for (const row of rows) {
-      const entry = mapTranscriptionEntry(row);
-      if (!requestedIds || requestedIds.has(entry.id)) yield entry;
-    }
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      this.db.exec('ROLLBACK');
-    } finally {
-      this.db.close();
-    }
-  }
-}
-
-interface DailyRollupRow {
-  day: string;
-  dictations: number;
-  words: number;
-  audioSeconds: number;
-  processingMs: number;
-  confidenceSum: number;
-  confidenceCount: number;
-}
-
-function normalizeDailyRow(row: DailyRollupRow): DailyRollupRow {
-  return {
-    day: typeof row.day === 'string' ? row.day : '',
-    dictations: safeCount(row.dictations),
-    words: safeCount(row.words),
-    audioSeconds: safeNonNegative(row.audioSeconds),
-    processingMs: safeNonNegative(row.processingMs),
-    confidenceSum: safeNonNegative(row.confidenceSum),
-    confidenceCount: safeCount(row.confidenceCount),
-  };
-}
-
-function safeCount(value: number): number {
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
-}
-
-function safeNonNegative(value: number): number {
-  return Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-function safeConfidence(sum: number, count: number): number {
-  if (!Number.isFinite(sum) || !Number.isFinite(count) || count <= 0) return 0;
-  const clamped = Math.min(1, Math.max(0, sum / count));
-  return Math.round(clamped * 1e12) / 1e12;
-}
-
-function safeAdd(first: number, second: number): number {
-  const sum = first + second;
-  return Number.isFinite(sum) ? sum : Number.MAX_VALUE;
-}
-
-function emptyDailyRow(day: string): DailyRollupRow {
-  return {
-    day,
-    dictations: 0,
-    words: 0,
-    audioSeconds: 0,
-    processingMs: 0,
-    confidenceSum: 0,
-    confidenceCount: 0,
-  };
-}
-
-function buildRangeDayKeys(range: Exclude<InsightsRange, 'all'>, now: number): string[] {
-  const start = getRangeStart(range, now) ?? now;
-  const days = getInsightsRangeDayCount(range);
-  return Array.from({ length: days }, (_, index) => getLocalDayKey(addLocalDays(start, index)));
-}
-
-function computeCurrentStreak(rows: DailyRollupRow[], now: number): number {
-  const activeDays = new Set(rows.filter((row) => row.dictations > 0).map((row) => row.day));
-  let cursor = now;
-  if (!activeDays.has(getLocalDayKey(cursor))) cursor = addLocalDays(cursor, -1);
-  let streak = 0;
-  while (activeDays.has(getLocalDayKey(cursor))) {
-    streak += 1;
-    cursor = addLocalDays(cursor, -1);
-  }
-  return streak;
-}
-
-function computeLongestStreak(rows: DailyRollupRow[]): number {
-  let longest = 0;
-  let current = 0;
-  let previousDay: string | null = null;
-
-  for (const row of rows.filter((item) => item.dictations > 0)) {
-    const isConsecutive = previousDay !== null && getNextLocalDayKey(previousDay) === row.day;
-    if (isConsecutive) {
-      current += 1;
-    } else {
-      current = 1;
-    }
-    longest = Math.max(longest, current);
-    previousDay = row.day;
-  }
-
-  return longest;
-}
-
-function getNextLocalDayKey(dayKey: string): string {
-  const [year, month, day] = dayKey.split('-').map(Number);
-  const localMidnight = new Date(year ?? 0, (month ?? 1) - 1, day ?? 1).getTime();
-  return getLocalDayKey(addLocalDays(localMidnight, 1));
-}
-
-function toEntryStat(entry: InsightSourceEntry): InsightsEntryStat {
-  const wordCount = safeCount(entry.wordCount ?? countWords(entry.text));
-  const audioDuration = safeNonNegative(entry.audioDuration);
-  const transcriptionTime = safeNonNegative(entry.transcriptionTime);
-  return {
-    id: entry.id,
-    timestamp: entry.timestamp,
-    text: entry.text,
-    wordCount,
-    audioDuration,
-    transcriptionTime,
-    processingRatio: calcProcessingRatio(audioDuration, transcriptionTime),
-  };
-}
-
-function mapTranscriptionEntry(row: unknown): TranscriptionEntry {
-  const item = row as Record<string, unknown>;
-  return {
-    id: String(item.id),
-    timestamp: Number(item.timestamp),
-    text: String(item.text ?? ''),
-    confidence: Number(item.confidence ?? 0),
-    audioDuration: Number(item.audioDuration ?? 0),
-    transcriptionTime: Number(item.transcriptionTime ?? 0),
-    wordCount: item.wordCount === null || item.wordCount === undefined ? undefined : Number(item.wordCount),
-    sessionMode: item.sessionMode === 'quick' || item.sessionMode === 'long' ? item.sessionMode : undefined,
-    engine: optionalString(item.engine),
-    model: optionalString(item.model),
-    device: optionalString(item.device),
-    computeType: optionalString(item.computeType),
-    cudaActive: item.cudaActive === null || item.cudaActive === undefined ? undefined : Boolean(item.cudaActive),
-    editedAt: item.editedAt === null || item.editedAt === undefined ? undefined : Number(item.editedAt),
-    originalText: optionalString(item.originalText),
-  };
-}
-
-function mapInsightSourceEntry(row: unknown): InsightSourceEntry {
-  const item = row as Record<string, unknown>;
-  return {
-    id: String(item.id),
-    timestamp: Number(item.timestamp),
-    text: String(item.text ?? ''),
-    confidence: Number(item.confidence ?? 0),
-    audioDuration: Number(item.audioDuration ?? 0),
-    transcriptionTime: Number(item.transcriptionTime ?? 0),
-    wordCount: item.wordCount === null || item.wordCount === undefined ? undefined : Number(item.wordCount),
-  };
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
