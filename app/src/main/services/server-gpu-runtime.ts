@@ -110,6 +110,27 @@ export class RuntimeLeaseLedger {
     }
   }
 
+  /**
+   * Release the lease of a stopped server. A lease that cannot be released stays
+   * retained under its consumers, so the next replace() retries it.
+   */
+  async releaseStopped(
+    lease: RuntimeLease | null,
+    consumers: RuntimeConsumers,
+    isProcessAlive: (pid: number) => boolean,
+  ): Promise<void> {
+    this.active = null;
+    if (lease) {
+      try {
+        await this.release(lease);
+      } catch (error) {
+        this.retained.set(lease, consumers);
+        log.warn('Failed to release runtime lease on stop', { error });
+      }
+    }
+    await this.replace(null, [], false, isProcessAlive);
+  }
+
   setConsumers(pids: number[], identified: boolean): void {
     this.consumers = { pids, identified };
   }

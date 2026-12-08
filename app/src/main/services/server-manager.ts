@@ -27,7 +27,6 @@ import {
   STOP_TIMEOUT_MS,
   serverManagerLog as log,
   type GpuFallbackNotice,
-  type LifecycleRequestKind,
   type ServerCommand,
   type ServerManagerDeps,
   type TerminationTarget,
@@ -67,6 +66,7 @@ import {
 import { fetchHealthState, HealthPoller, waitForHealthy } from './server-health-probe.js';
 import { HealthSnapshot, serverStatePayload } from './server-health-snapshot.js';
 import { ServerLogCapture } from './server-log-capture.js';
+import { LifecycleQueue } from './server-lifecycle-queue.js';
 
 export type { ServerManagerDeps };
 
@@ -81,8 +81,7 @@ export class ServerManager {
   private readonly leases = new RuntimeLeaseLedger();
   private processGeneration = 0;
   private startInFlight: Promise<void> | null = null;
-  private lifecycleTail: Promise<void> = Promise.resolve();
-  private lastLifecycleRequest: { kind: LifecycleRequestKind; promise: Promise<void> } | null = null;
+  private readonly lifecycle = new LifecycleQueue();
   private cleaningUp = false;
   private unidentifiedLegacyLaunches = 0;
   private childProcess: ChildProcess | null = null;
@@ -126,18 +125,11 @@ export class ServerManager {
     return this.leases.retained;
   }
 
-  private async expectedRuntime(): Promise<{
-    identity: ExpectedRuntimeIdentity;
-    gpuRuntime: ValidatedGpuRuntime | null;
-  }> {
+  private async expectedRuntime(): Promise<ExpectedRuntimeIdentity> {
     const gpuRuntime = this.gpuFallbackNotice
       ? null
       : (await this.gpuPackManager?.getValidatedRuntime() ?? null);
-    const build = this.deps?.appVersion ?? app.getVersion();
-    return {
-      identity: expectedRuntimeIdentity(build, gpuRuntime?.packId ?? null),
-      gpuRuntime,
-    };
+    return expectedRuntimeIdentity(this.deps?.appVersion ?? app.getVersion(), gpuRuntime?.packId ?? null);
   }
 
   setMainWindow(window: BrowserWindow): void {
@@ -220,7 +212,7 @@ export class ServerManager {
           await this.replaceRuntimeLease(null, [], false);
         },
         onGpuFallback: async (fallback, generation) => {
-          await this.enqueueLifecycle('gpu-fallback', async () => {
+          await this.lifecycle.enqueue('gpu-fallback', async () => {
             if (this.healthPoller.isCurrent(generation)) await this.restartWithoutGpu(fallback);
           });
         },
@@ -241,15 +233,9 @@ export class ServerManager {
             this.status = 'running';
             this.currentError = null;
           }
-          const snapshotChanged = this.snapshot.apply(health);
-          let shouldBroadcast = recovered || snapshotChanged;
+          const changed = this.snapshot.applyPolled(health);
 
-          if (health.version && health.version !== this.snapshot.version) {
-            this.snapshot.version = health.version;
-            shouldBroadcast = true;
-          }
-
-          if (shouldBroadcast) {
+          if (recovered || changed) {
             this.broadcastState();
           }
         },
@@ -342,8 +328,7 @@ export class ServerManager {
     const pidData = this.readPidFile();
     if (!pidData) {
       log.info('No PID file found');
-      this.snapshot.version = null;
-      this.snapshot.clear();
+      this.snapshot.reset();
       this.updateStatus('stopped');
       return false;
     }
@@ -352,8 +337,7 @@ export class ServerManager {
     if (!this.isProcessAlive(pidData.pid)) {
       log.info('PID file exists but process is dead, cleaning up');
       removeStalePidFile(this.getPidFilePath());
-      this.snapshot.version = null;
-      this.snapshot.clear();
+      this.snapshot.reset();
       this.updateStatus('stopped');
       return false;
     }
@@ -369,15 +353,12 @@ export class ServerManager {
       isOwnedServerProcess: (pid, startedAt) => this.isOwnedServerProcess(pid, startedAt),
       getHealthState: (port) => this.getHealthState(port),
       expectedIdentity: async () => (this.deps?.isPackaged ?? app.isPackaged)
-        ? (await this.expectedRuntime()).identity : null,
+        ? this.expectedRuntime() : null,
       holdLease: (lease, pid) => this.replaceRuntimeLease(lease, [pid], true),
       adoptServer: (pidData, health, lease, identity) => this.adoptServer(pidData, health, lease, identity),
       terminateExisting: (targets) => this.terminateProcesses(targets, FORCE_KILL_GRACE_MS, { abortIfCleaningUp: true }),
       shouldAbort: () => this.cleaningUp,
-      clearSnapshot: () => {
-        this.snapshot.version = null;
-        this.snapshot.clear();
-      },
+      clearSnapshot: () => this.snapshot.reset(),
       reportError: (message) => this.updateStatus('error', message),
     };
   }
@@ -415,7 +396,7 @@ export class ServerManager {
    */
   start(): Promise<void> {
     if (this.cleaningUp) return Promise.resolve();
-    const attempt = this.enqueueLifecycle('start', async () => {
+    const attempt = this.lifecycle.enqueue('start', async () => {
       if (!this.cleaningUp) await this.startOnce();
     });
     this.startInFlight = attempt;
@@ -423,23 +404,6 @@ export class ServerManager {
       if (this.startInFlight === attempt) this.startInFlight = null;
     };
     void attempt.then(clearStart, clearStart);
-    return attempt;
-  }
-
-  private enqueueLifecycle(
-    kind: LifecycleRequestKind,
-    action: () => Promise<void>,
-  ): Promise<void> {
-    if (kind !== 'cleanup' && this.lastLifecycleRequest?.kind === kind) {
-      return this.lastLifecycleRequest.promise;
-    }
-    const attempt = this.lifecycleTail.then(action);
-    this.lastLifecycleRequest = { kind, promise: attempt };
-    this.lifecycleTail = attempt.then(() => {}, () => {});
-    const clearLast = () => {
-      if (this.lastLifecycleRequest?.promise === attempt) this.lastLifecycleRequest = null;
-    };
-    void attempt.then(clearLast, clearLast);
     return attempt;
   }
 
@@ -457,7 +421,7 @@ export class ServerManager {
     const existingPid = this.readPidFile();
     if (existingPid) {
       if (this.isProcessAlive(existingPid.pid) && !(await adoptOrStopRunningServer(
-        existingPid, expectedRuntime?.identity ?? null, this.adoptionHost(),
+        existingPid, expectedRuntime, this.adoptionHost(),
       ))) return;
       removeStalePidFile(this.getPidFilePath());
     }
@@ -493,8 +457,7 @@ export class ServerManager {
     log.info('Starting server', { command: serverCmd.command, cwd: serverCmd.cwd });
     this.updateStatus('starting');
     this.managed = true;
-    this.snapshot.version = null;
-    this.snapshot.clear();
+    this.snapshot.reset();
     this.logCapture.reset();
     await this.replaceRuntimeLease(processLease, [], false);
     if (this.cleaningUp) {
@@ -552,8 +515,7 @@ export class ServerManager {
           this.stopHealthPolling();
           this.pidFile = null;
           this.startedAt = null;
-          this.snapshot.version = null;
-          this.snapshot.clear();
+          this.snapshot.reset();
         },
         status: () => this.status,
         updateStatus: (status, error) => this.updateStatus(status, error),
@@ -668,7 +630,7 @@ export class ServerManager {
    * Stop the server.
    */
   stop(): Promise<void> {
-    return this.enqueueLifecycle('stop', () => this.stopOnce());
+    return this.lifecycle.enqueue('stop', () => this.stopOnce());
   }
 
   private async stopOnce(
@@ -733,21 +695,8 @@ export class ServerManager {
       this.childProcess = null;
       this.pidFile = null;
       this.startedAt = null;
-      this.snapshot.version = null;
-      this.snapshot.clear();
-      this.activeRuntimeLease = null;
-
-      if (lease) {
-        try {
-          await this.leases.release(lease);
-        } catch (leaseErr) {
-          // The shared release failed. Retry through normal lease cleanup and
-          // keep tracking it if the file still cannot be removed.
-          this.retainedRuntimeLeases.set(lease, runtimeConsumers);
-          log.warn('Failed to release runtime lease on stop', { error: leaseErr });
-        }
-      }
-      await this.replaceRuntimeLease(null, [], false);
+      this.snapshot.reset();
+      await this.leases.releaseStopped(lease, runtimeConsumers, (pid) => this.isProcessAlive(pid));
 
       this.updateStatus('stopped');
     } catch (error) {
@@ -766,7 +715,7 @@ export class ServerManager {
     }
 
     log.info('Restarting server');
-    return this.enqueueLifecycle('restart', async () => {
+    return this.lifecycle.enqueue('restart', async () => {
       await this.stopOnce();
       if (!this.cleaningUp) await this.startOnce();
     });
@@ -779,10 +728,10 @@ export class ServerManager {
     this.cleaningUp = true;
     this.stopHealthPolling();
 
-    if (forDataReset || this.childProcess || (this.managed && this.pidFile) || this.startInFlight || this.lastLifecycleRequest) {
+    if (forDataReset || this.childProcess || (this.managed && this.pidFile) || this.startInFlight || this.lifecycle.busy) {
       log.info('Cleaning up server on app quit');
       const allowAdopted = forDataReset && (this.deps?.isPackaged ?? app.isPackaged);
-      await this.enqueueLifecycle('cleanup', () => this.stopOnce(QUIT_SERVER_GRACE_MS, { allowAdopted }));
+      await this.lifecycle.enqueue('cleanup', () => this.stopOnce(QUIT_SERVER_GRACE_MS, { allowAdopted }));
     }
 
     this.logCapture.clearPendingDelivery();
