@@ -57,7 +57,13 @@ import {
   expectedRuntimeIdentity,
   RuntimeLeaseLedger,
 } from './server-gpu-runtime.js';
-import { awaitLaunchReadiness, ManagedLaunch } from './server-launch.js';
+import {
+  awaitLaunchReadiness,
+  ManagedLaunch,
+  releaseLeaseAfterFailedStartup,
+  startupFailureMessage,
+  watchLaunchedChild,
+} from './server-launch.js';
 import { fetchHealthState, HealthPoller, waitForHealthy } from './server-health-probe.js';
 import { HealthSnapshot, serverStatePayload } from './server-health-snapshot.js';
 import { ServerLogCapture } from './server-log-capture.js';
@@ -536,74 +542,21 @@ export class ServerManager {
       if (childPid && !directRuntimeProcess) this.unidentifiedLegacyLaunches += 1;
       this.leases.setConsumers(childPid ? [childPid] : [], directRuntimeProcess && childPid !== undefined);
 
-      // Handle process exit - registered before any await so child death is never missed
-      child.on('exit', (code, signal) => {
-        log.info('Server process exited', { code, signal, childPid });
-
-        if (processGeneration !== this.processGeneration) {
-          log.info('Ignoring exit from stale child process', { childPid });
-          void spawned.release();
-          return;
-        }
-
-        if (spawned.wrapperExitedWithLiveServer()) {
-          log.info('Wrapper process exited but server process is still alive', { childPid, actualServerPid: spawned.boundServerPid });
-          if (this.childProcess === child) {
-            this.childProcess = null;
-          }
-          return;
-        }
-
-        if (this.childProcess === child) {
-          this.childProcess = null;
-        }
-        this.stopHealthPolling();
-        this.pidFile = null;
-        this.startedAt = null;
-        this.snapshot.version = null;
-        this.snapshot.clear();
-
-        void spawned.release();
-
-        if (this.status !== 'stopping') {
-          if (this.status !== 'error') {
-            this.updateStatus('error', 'Server process exited unexpectedly');
-          }
-        } else {
-          this.updateStatus('stopped');
-        }
-      });
-
-      child.on('error', (error) => {
-        log.error('Failed to start server process or child stream error', { error });
-
-        if (processGeneration !== this.processGeneration) {
-          log.info('Ignoring error from stale child process', { childPid });
-          void spawned.release();
-          return;
-        }
-
-        if (spawned.anyAlive()) {
-          log.warn('Child process emitted error while process is still alive; retaining refs and lease', {
-            childPid,
-            serverPid: spawned.boundServerPid,
-          });
-          this.updateStatus('error', 'Server process error');
-          return;
-        }
-
-        if (this.childProcess === child) {
-          this.childProcess = null;
-        }
-        this.stopHealthPolling();
-        this.pidFile = null;
-        this.startedAt = null;
-        this.snapshot.version = null;
-        this.snapshot.clear();
-
-        void spawned.release(true);
-
-        this.updateStatus('error', 'Failed to start server');
+      // Registered before any await so child death is never missed.
+      watchLaunchedChild(spawned, {
+        isCurrent: () => processGeneration === this.processGeneration,
+        detachChild: () => {
+          if (this.childProcess === child) this.childProcess = null;
+        },
+        forgetServer: () => {
+          this.stopHealthPolling();
+          this.pidFile = null;
+          this.startedAt = null;
+          this.snapshot.version = null;
+          this.snapshot.clear();
+        },
+        status: () => this.status,
+        updateStatus: (status, error) => this.updateStatus(status, error),
       });
 
       const readiness = await awaitLaunchReadiness(
@@ -652,20 +605,7 @@ export class ServerManager {
       }
     } catch (error) {
       log.error('Failed to start server', { error: error as Error });
-      const rawMsg = (error as Error)?.message ?? '';
-      const safeMsg = rawMsg.includes('PID file')
-        ? 'Server did not write PID file within timeout'
-        : rawMsg.includes('health check')
-        ? 'Server health check did not pass within timeout'
-        : rawMsg.includes('ownership')
-        ? 'Server process ownership could not be verified'
-        : rawMsg.includes('identity')
-        ? 'Server runtime identity did not match this Eve build'
-        : rawMsg.includes('bind')
-        ? 'Failed to bind runtime lease to server process'
-        : 'Failed to start server';
-
-      this.updateStatus('error', safeMsg);
+      this.updateStatus('error', startupFailureMessage(error));
 
       // Kill the process if it's still running
       const childPid = launch?.childPid;
@@ -675,15 +615,7 @@ export class ServerManager {
         if (!childPid || !this.isProcessAlive(childPid)) this.childProcess = null;
       }
 
-      if ((!launch || launch.canReleaseAfterFailure()) && this.activeRuntimeLease === processLease && processLease) {
-        if (launch) {
-          await launch.release();
-        } else {
-          // spawn() failed before process callbacks and their release queue exist.
-          try { await this.leases.release(processLease); } catch {}
-          this.leases.clearActiveIf(processLease);
-        }
-      }
+      await releaseLeaseAfterFailedStartup(launch, processLease, this.leases);
     }
 
     if (immediateGpuFallback) await this.restartWithoutGpu(immediateGpuFallback);

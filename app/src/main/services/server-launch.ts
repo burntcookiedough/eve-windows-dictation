@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'child_process';
-import type { ServerPidFile } from '../../shared/types.js';
+import type { ServerPidFile, ServerStatus } from '../../shared/types.js';
 import type { RuntimeLease } from './gpu-pack-manager.js';
 import type { RuntimeLeaseLedger } from './server-gpu-runtime.js';
 import { matchesExpectedRuntime, type ExpectedRuntimeIdentity, type HealthState } from './server-health.js';
@@ -96,6 +96,77 @@ export class ManagedLaunch {
   }
 }
 
+export interface LaunchedChildHost {
+  /** False once a newer launch or an adoption has replaced this child. */
+  isCurrent: () => boolean;
+  /** Drops the manager's handle if it still points at this child. */
+  detachChild: () => void;
+  /** Stops polling and clears everything published about the server. */
+  forgetServer: () => void;
+  status: () => ServerStatus;
+  updateStatus: (status: ServerStatus, error?: string) => void;
+}
+
+/** Register `exit` then `error`. Call synchronously after spawn(). */
+export function watchLaunchedChild(launch: ManagedLaunch, host: LaunchedChildHost): void {
+  const { child, childPid } = launch;
+
+  child.on('exit', (code, signal) => {
+    log.info('Server process exited', { code, signal, childPid });
+
+    if (!host.isCurrent()) {
+      log.info('Ignoring exit from stale child process', { childPid });
+      void launch.release();
+      return;
+    }
+
+    if (launch.wrapperExitedWithLiveServer()) {
+      log.info('Wrapper process exited but server process is still alive', { childPid, actualServerPid: launch.boundServerPid });
+      host.detachChild();
+      return;
+    }
+
+    host.detachChild();
+    host.forgetServer();
+
+    void launch.release();
+
+    if (host.status() !== 'stopping') {
+      if (host.status() !== 'error') {
+        host.updateStatus('error', 'Server process exited unexpectedly');
+      }
+    } else {
+      host.updateStatus('stopped');
+    }
+  });
+
+  child.on('error', (error) => {
+    log.error('Failed to start server process or child stream error', { error });
+
+    if (!host.isCurrent()) {
+      log.info('Ignoring error from stale child process', { childPid });
+      void launch.release();
+      return;
+    }
+
+    if (launch.anyAlive()) {
+      log.warn('Child process emitted error while process is still alive; retaining refs and lease', {
+        childPid,
+        serverPid: launch.boundServerPid,
+      });
+      host.updateStatus('error', 'Server process error');
+      return;
+    }
+
+    host.detachChild();
+    host.forgetServer();
+
+    void launch.release(true);
+
+    host.updateStatus('error', 'Failed to start server');
+  });
+}
+
 export interface LaunchReadinessHost {
   waitForPidFile: (timeoutMs: number, spawnStartedAt: number) => Promise<ServerPidFile | null>;
   isProcessAlive: (pid: number) => boolean;
@@ -188,4 +259,40 @@ export async function awaitLaunchReadiness(
   }
 
   return { kind: 'ready', pidData, health };
+}
+
+/** User-facing copy for a failed startup, matched on the messages thrown above. */
+export function startupFailureMessage(error: unknown): string {
+  const rawMsg = (error as Error)?.message ?? '';
+  return rawMsg.includes('PID file')
+    ? 'Server did not write PID file within timeout'
+    : rawMsg.includes('health check')
+    ? 'Server health check did not pass within timeout'
+    : rawMsg.includes('ownership')
+    ? 'Server process ownership could not be verified'
+    : rawMsg.includes('identity')
+    ? 'Server runtime identity did not match this Eve build'
+    : rawMsg.includes('bind')
+    ? 'Failed to bind runtime lease to server process'
+    : 'Failed to start server';
+}
+
+/**
+ * Release a failed startup's lease, only once every possible consumer is known to
+ * be dead. `launch` is undefined when spawn() itself failed.
+ */
+export async function releaseLeaseAfterFailedStartup(
+  launch: ManagedLaunch | undefined,
+  lease: RuntimeLease | null,
+  leases: RuntimeLeaseLedger,
+): Promise<void> {
+  if (launch && !launch.canReleaseAfterFailure()) return;
+  if (!lease || leases.active !== lease) return;
+  if (launch) {
+    await launch.release();
+    return;
+  }
+  // spawn() failed before process callbacks and their release queue exist.
+  try { await leases.release(lease); } catch {}
+  leases.clearActiveIf(lease);
 }
