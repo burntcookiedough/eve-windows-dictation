@@ -51,8 +51,8 @@ import {
   gpuStartupFinished,
   gpuStartupTimeoutNotice,
 } from './server-gpu-fallback.js';
+import { adoptDetectedServer, adoptOrStopRunningServer, type AdoptionHost } from './server-adoption.js';
 import {
-  acquireAdoptionLease,
   acquireLaunchRuntime,
   expectedRuntimeIdentity,
   RuntimeLeaseLedger,
@@ -352,68 +352,28 @@ export class ServerManager {
       return false;
     }
 
-    if (!(await this.isOwnedServerProcess(pidData.pid, pidData.startedAt))) {
-      log.warn('PID file belongs to an unverified process; refusing adoption', {
-        pid: pidData.pid,
-      });
-      this.updateStatus('error', 'Server process ownership could not be verified');
-      return false;
-    }
+    return adoptDetectedServer(pidData, this.adoptionHost());
+  }
 
-    // Check health only after process ownership is proven.
-    const health = await this.getHealthState(pidData.port);
-    if (!health.healthy) {
-      log.warn('Server process alive but not responding to health checks');
-      this.snapshot.version = null;
-      this.snapshot.clear();
-      this.updateStatus('error', 'Server not responding');
-      return false;
-    }
-
-    const isPackaged = this.deps?.isPackaged ?? app.isPackaged;
-    const expected = isPackaged ? (await this.expectedRuntime()).identity : null;
-    if (expected && !matchesExpectedRuntime(health.runtime, expected)) {
-      log.warn('Detected server runtime does not match this Eve build');
-      this.updateStatus('error', 'Existing server uses a different runtime; start Eve server to replace it');
-      return false;
-    }
-
-    let adoptedLease: RuntimeLease | null = null;
-    if (health.runtime?.pack_id) {
-      const adoption = await acquireAdoptionLease(this.gpuPackManager, health.runtime.pack_id, pidData.pid);
-      switch (adoption.kind) {
-        case 'no_manager':
-          log.warn('Detected server requires GPU pack but GpuPackManager is unavailable; refusing adoption');
-          this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
-          return false;
-        case 'acquire_failed':
-          log.warn('Failed to acquire runtime lease for detected server', { error: adoption.error });
-          this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
-          return false;
-        case 'none':
-          log.warn('Failed to acquire runtime lease for detected server; refusing adoption');
-          this.updateStatus('error', 'GPU runtime lease unavailable for existing server');
-          return false;
-        case 'mismatch':
-          log.warn('Acquired lease packId does not match detected server packId; releasing and refusing adoption');
-          try { await this.leases.release(adoption.lease); } catch {}
-          this.updateStatus('error', 'GPU runtime mismatch for existing server');
-          return false;
-        case 'bind_failed':
-          log.warn('Failed to bind server PID to acquired lease; retaining protection and refusing adoption', { error: adoption.error });
-          await this.replaceRuntimeLease(adoption.lease, [pidData.pid], true);
-          this.updateStatus('error', 'Failed to bind GPU lease to existing server');
-          return false;
-        case 'bound':
-          adoptedLease = adoption.lease;
-      }
-    }
-
-    // Found a healthy server
-    await this.adoptServer(pidData, health, adoptedLease, expected);
-
-    log.info('Detected running server', { pid: pidData.pid, port: pidData.port });
-    return true;
+  private adoptionHost(): AdoptionHost {
+    return {
+      gpuPackManager: this.gpuPackManager,
+      leases: this.leases,
+      isProcessAlive: (pid) => this.isProcessAlive(pid),
+      isOwnedServerProcess: (pid, startedAt) => this.isOwnedServerProcess(pid, startedAt),
+      getHealthState: (port) => this.getHealthState(port),
+      expectedIdentity: async () => (this.deps?.isPackaged ?? app.isPackaged)
+        ? (await this.expectedRuntime()).identity : null,
+      holdLease: (lease, pid) => this.replaceRuntimeLease(lease, [pid], true),
+      adoptServer: (pidData, health, lease, identity) => this.adoptServer(pidData, health, lease, identity),
+      terminateExisting: (targets) => this.terminateProcesses(targets, FORCE_KILL_GRACE_MS, { abortIfCleaningUp: true }),
+      shouldAbort: () => this.cleaningUp,
+      clearSnapshot: () => {
+        this.snapshot.version = null;
+        this.snapshot.clear();
+      },
+      reportError: (message) => this.updateStatus('error', message),
+    };
   }
 
   /** Publishes a healthy server that Eve found running rather than spawned. */
@@ -489,67 +449,10 @@ export class ServerManager {
 
     // Check for existing server first
     const existingPid = this.readPidFile();
-    if (existingPid && this.isProcessAlive(existingPid.pid)) {
-      const owned = await this.isOwnedServerProcess(existingPid.pid, existingPid.startedAt);
-      if (this.cleaningUp) return;
-      if (!owned) {
-        log.warn('PID file belongs to an unverified process; refusing replacement', {
-          pid: existingPid.pid,
-        });
-        this.updateStatus('error', 'Server process ownership could not be verified');
-        return;
-      }
-
-      let adoptedLease: RuntimeLease | null = null;
-      let leaseOk = true;
-      const health = await this.getHealthState(existingPid.port);
-      if (this.cleaningUp) return;
-      if (
-        health.healthy
-        && (!expectedRuntime || matchesExpectedRuntime(health.runtime, expectedRuntime.identity))
-      ) {
-        if (health.runtime?.pack_id) {
-          const adoption = await acquireAdoptionLease(this.gpuPackManager, health.runtime.pack_id, existingPid.pid);
-          // A mismatched or unbound lease stays held until the server is confirmed dead.
-          if ('lease' in adoption) adoptedLease = adoption.lease;
-          leaseOk = adoption.kind === 'bound';
-        }
-
-        if (leaseOk) {
-          log.info('Found existing healthy server, adopting');
-          await this.adoptServer(existingPid, health, adoptedLease, expectedRuntime?.identity ?? null);
-          return;
-        }
-
-        log.warn('Existing server GPU pack could not be leased; terminating it to avoid unleased GPU runtime');
-      }
-
-      log.warn('Existing owned Eve server is unhealthy or uses a different runtime; terminating it');
-      if (adoptedLease) await this.replaceRuntimeLease(adoptedLease, [existingPid.pid], true);
-      try {
-        const result = await this.terminateProcesses(
-          [{ pid: existingPid.pid, signal: (sig) => process.kill(existingPid.pid, sig) }],
-          FORCE_KILL_GRACE_MS,
-          { abortIfCleaningUp: true },
-        );
-        if (result.aborted) {
-          return;
-        }
-        if (!result.exited) {
-          this.updateStatus('error', 'Existing server did not stop');
-          return;
-        }
-      } catch {
-        this.updateStatus('error', 'Existing server could not be stopped');
-        return;
-      } finally {
-        if (adoptedLease && !this.isProcessAlive(existingPid.pid)) {
-          try { await this.leases.release(adoptedLease); } catch {}
-          this.leases.clearActiveIf(adoptedLease);
-        }
-      }
-      removeStalePidFile(this.getPidFilePath());
-    } else if (existingPid) {
+    if (existingPid) {
+      if (this.isProcessAlive(existingPid.pid) && !(await adoptOrStopRunningServer(
+        existingPid, expectedRuntime?.identity ?? null, this.adoptionHost(),
+      ))) return;
       removeStalePidFile(this.getPidFilePath());
     }
 
