@@ -16,6 +16,7 @@ import { DEFAULT_SETTINGS, finalDelivery } from '../src/shared/types.js';
 import type { Settings, TranscriptionEntry } from '../src/shared/types.js';
 import { isBusy, isCapturing } from '../src/main/services/recording-session';
 import { recordingGlobals } from './support/recording-shell';
+import { mainFunctions } from './support/main-source';
 
 class MockClipboardItem {
   readonly types: string[];
@@ -1591,13 +1592,7 @@ describe('persistent paste helper', () => {
   });
 
   test('a Quick start just before a Long keydown lets Long paste once into its own window', async () => {
-    const source = ts.createSourceFile('index.ts',
-      readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-    const names = ['dispatch', 'startRecording', 'stopRecording', 'queueLongRecordingAfterStop', 'toggleLongRecording', 'showRecordingBusy'];
-    const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ''));
-    const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    }).outputText;
+    const script = mainFunctions('dispatch', 'startRecording', 'stopRecording', 'queueLongRecordingAfterStop', 'toggleLongRecording', 'showRecordingBusy');
     const previousTick = KEYDOWN_TICK;
     const queuedTick = previousTick + 1;
     const nextTick = queuedTick + 1;

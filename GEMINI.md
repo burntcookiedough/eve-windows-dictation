@@ -17,7 +17,7 @@ Pick your role skill (copies are also installed in `~/.gemini/config/skills/`):
 
 - Follow the root [Windows safety rules](AGENTS.md#windows-safety). Run focused local checks in PowerShell and use hosted Windows CI for desktop coverage.
 - Use the verification commands in the [app](app/AGENTS.md#how-to-verify), [server](server/AGENTS.md#how-to-verify), or [scripts](scripts/AGENTS.md#how-to-verify) guide.
-- When changing `app/src/main/index.ts` or `App.svelte`, update the importing tests' stubs and run the relevant local-safe tests. From `app/`, find candidates with `Get-ChildItem tests -File | Select-String -List -Pattern 'index\.ts|App\.svelte' | Where-Object Path -NotMatch 'rendered'`.
+- When changing `app/src/main/index.ts` or `App.svelte`, update the importing tests' stubs and run the relevant local-safe tests. From `app/`, find candidates with `Get-ChildItem tests -File | Select-String -List -Pattern 'index\.ts|App\.svelte|main-source|recording-shell' | Where-Object Path -NotMatch 'rendered'`.
 - From the root, run `python scripts/version.py check` and `git diff --check`.
 
 ## Implementation tasks only

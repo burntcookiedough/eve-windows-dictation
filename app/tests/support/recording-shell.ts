@@ -3,9 +3,7 @@
  * with the real session reducer and no Electron.
  */
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { CaptureSession } from '../../src/main/services/capture-session';
 import { recordingDelivery } from '../../src/main/services/delivery-status';
@@ -22,6 +20,9 @@ import { TranscriptionConnectionCancelledError, TranscriptionService } from '../
 import { IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../../src/shared/constants';
 import { DEFAULT_SETTINGS, finalDelivery } from '../../src/shared/types';
 import type { DictationSessionMode, RecordingStatePayload } from '../../src/shared/types';
+import { innerStatement, mainConstants, mainFunctions, transpileMain } from './main-source';
+
+export { mainFunctions };
 
 /** The lifecycle globals `dispatch` and its readers need. */
 export function recordingGlobals() {
@@ -60,33 +61,14 @@ export function sessionIn(
   );
 }
 
-const source = ts.createSourceFile('index.ts',
-  readFileSync(new URL('../../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-
-const transpile = (nodes: ts.Node[]) => ts.transpileModule(nodes.map(node => node.getText(source)).join('\n'), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-/** The named top-level functions of `index.ts`, ready to run in a context. */
-export function mainFunctions(...names: string[]): string {
-  const found = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ''));
-  if (found.length !== names.length) throw new Error(`Missing a function in index.ts: ${names.join(', ')}`);
-  return transpile(found);
-}
-
 function shellScript(): string {
-  const dwells = source.statements.filter(node =>
-    ts.isVariableStatement(node) && node.getText(source).startsWith('const OVERLAY_'));
-  const startApplication = source.statements.find(node =>
-    ts.isFunctionDeclaration(node) && node.name?.text === 'startApplication') as ts.FunctionDeclaration;
-  const hotkeys = startApplication.body!.statements.find(node => node.getText(source).startsWith('setupHotkeyService('))!;
   // `var` keeps the dwell constants re-readable across later runs in the context.
-  return transpile(dwells).replaceAll('const ', 'var ') + mainFunctions(
+  return transpileMain(...mainConstants('OVERLAY_')).replaceAll('const ', 'var ') + mainFunctions(
     'dispatch', 'startRecording', 'stopRecording', 'queueLongRecordingAfterStop', 'toggleLongRecording',
     'showRecordingBusy', 'beginOverlaySession', 'clearOverlayDismissTimers', 'sendOverlayRecordingState',
     'scheduleOverlayDismiss', 'broadcastRecordingState', 'updateRecordingState', 'updateConnectionState',
     'updateTranscription', 'getRecordingDebugState', 'setupMainWindowHandlers',
-  ) + transpile([hotkeys]);
+  ) + transpileMain(innerStatement('startApplication', 'setupHotkeyService('));
 }
 
 export const syntheticFinalFrame = {

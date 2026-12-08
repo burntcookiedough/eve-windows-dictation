@@ -1,13 +1,12 @@
 import { expect, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import { SetupPractice } from '../src/main/services/setup-practice';
 import { IPC_CHANNELS } from '../src/shared/constants';
 import type { SetupPracticeUpdate } from '../src/shared/types';
 import { isCapturing } from '../src/main/services/recording-session';
 import { recordingGlobals, sessionIn } from './support/recording-shell';
+import { mainFunctions } from './support/main-source';
 
 test('Done becomes available only after a nonblank practice result and can retry a failed save', () => {
   const updates: SetupPracticeUpdate[] = [];
@@ -44,10 +43,7 @@ test('leaving during a recording drops its late result and prevents queued pract
 });
 
 function probeSetup(recordingSource: 'setup' | 'normal' = 'setup') {
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['setupMainWindowHandlers', 'setupDictationTarget', 'resolveDictationTarget'].includes(node.name?.text ?? ''));
-  const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const script = mainFunctions('setupMainWindowHandlers', 'setupDictationTarget', 'resolveDictationTarget');
   const updates: SetupPracticeUpdate[] = [];
   const contents = Object.assign(new EventEmitter(), {
     id: 1, mainFrame: {}, isDestroyed: () => false,
