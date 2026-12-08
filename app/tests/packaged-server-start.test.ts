@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { runInNewContext } from 'node:vm';
-import { mainFunctions } from './support/main-source';
+import { mainFunctions, startupGlobals } from './support/main-source';
 
 const script = mainFunctions('startApplication');
 
@@ -14,7 +14,7 @@ async function serverActionAtStartup(isPackaged: boolean, env: Record<string, st
     getSetting: () => false,
     onAutoPasteChange: () => {},
     pasteHelper: { setAutoPaste: () => {}, readiness: () => 'off', onReadinessChange: () => {} },
-    historyService: null, gpuPackManager: null, serverManager: null, mainWindow: null, overlayWindow: null,
+    ...startupGlobals(),
     HistoryService: class { initialize() {} },
     createAppGpuPackManager: () => ({}), gpuPackStorageRoot: () => '',
     createReleaseUpdateChecker: () => ({ checkOnLaunch: async () => null }),
@@ -28,7 +28,7 @@ async function serverActionAtStartup(isPackaged: boolean, env: Record<string, st
       getState() { return { status: 'running' }; }
     },
     setupIpcHandlers: () => {}, setupAudioHandler: () => {}, setupMainWindowHandlers: () => {},
-    setupDisplayChangeHandlers: () => {}, setupTray: () => {}, secondInstanceShowRequested: false,
+    setupTray: () => {}, secondInstanceShowRequested: false,
     createMainWindow: async () => ({}), createOverlayWindow: async () => ({}),
     setupHotkeyService: () => {},
     app: { isPackaged, getPath: () => '', getVersion: () => '0.9.0-beta.2', on: () => {} },

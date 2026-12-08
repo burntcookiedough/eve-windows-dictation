@@ -1,7 +1,11 @@
 import { isPerfTraceEnabled, perfTraceManager } from './services/perf-trace.js';
-import { app, BrowserWindow, dialog, ipcMain, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { createOverlayWindow, showOverlay, hideOverlay, positionOverlayOnActiveDisplay } from './windows/overlay.js';
 import { createMainWindow, quitForDataReset, showMainWindow } from './windows/main.js';
+import { attachMainWindow, attachOverlayWindow, mainWindow, overlayWindow } from './windows/app-windows.js';
+import { trackOverlayDisplay } from './windows/overlay-display-follow.js';
+import { attachAppServices, historyService, serverManager } from './app-services.js';
+import { recordingStartRefusal } from './dictation/recording-readiness.js';
 import { setupHotkeyService } from './services/hotkey.js';
 import { setupTray } from './services/tray.js';
 import { setupIpcHandlers } from './ipc/handlers.js';
@@ -23,12 +27,6 @@ import type { TextFrameFinal } from '../shared/protocol.js';
 import { IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../shared/constants.js';
 import { buildHotwordsPrompt } from '../shared/hotwords.js';
 import { getAudioFrameLevel } from '../shared/audio-level.js';
-import {
-  formatReadinessMessage,
-  getModelProgressPhase,
-  getReadinessMessage,
-  selectReadinessFailure,
-} from '../shared/readiness-messages.js';
 import type {
   RecordingStatePayload,
   ConnectionStatePayload,
@@ -56,14 +54,9 @@ import { ensureDiagnosticLogDirectory } from './services/diagnostic-logs.js';
 
 const log = createLogger('App');
 
-let overlayWindow: BrowserWindow | null = null;
-let mainWindow: BrowserWindow | null = null;
 let secondInstanceShowRequested = false;
 let transcriptionService: TranscriptionService | null = null;
 let captureSession: CaptureSession | null = null;
-let historyService: HistoryService | null = null;
-let serverManager: ServerManager | null = null;
-let gpuPackManager: ReturnType<typeof createAppGpuPackManager> | null = null;
 let quitCleanupStarted = false;
 let dataResetDialogOpen = false;
 let dataResetRequested: readonly string[] | null = null;
@@ -364,56 +357,10 @@ async function startRecording(
   // Packaged builds only trust the URL discovered from the managed server.
   const serverState = serverManager?.getState();
   const discoveredServerUrl = serverState?.wsUrl;
-  // A failed switch to another model leaves the current engine ready; only a
-  // failed process or an engine that is not ready blocks recording.
-  const processFailed =
-    serverState?.status === 'error' || Boolean(serverState?.error?.trim());
-  const readinessFailure =
-    app.isPackaged && (processFailed || serverState?.engineStatus?.status !== 'ready')
-      ? selectReadinessFailure(serverState)
-      : null;
-  if (app.isPackaged && readinessFailure) {
-    log.warn('Cannot start recording: speech setup needs attention', {
-      serverStatus: serverState?.status,
-      engineStatus: serverState?.engineStatus?.status ?? 'unknown',
-      code: readinessFailure.code,
-    });
-    showTransientOverlayError(readinessFailure.code, readinessFailure.formatted, sessionMode);
-    practice?.fail('engine');
-    return;
-  }
-
-  if (app.isPackaged && !discoveredServerUrl) {
-    log.error('Cannot start recording: managed server URL unavailable', {
-      serverStatus: serverState?.status,
-      managed: serverState?.managed,
-    });
-    const message = formatReadinessMessage(getReadinessMessage('connecting'));
-    showTransientOverlayError('connecting', message, sessionMode);
-    practice?.fail('engine');
-    return;
-  }
-
-  if (
-    app.isPackaged &&
-    serverState?.engineStatus?.status !== 'ready'
-  ) {
-    const engineStatus = serverState?.engineStatus;
-    const modelDownload = serverState?.modelDownload;
-    const code = getModelProgressPhase(modelDownload) ?? 'engine_not_ready';
-    const message = formatReadinessMessage(
-      getReadinessMessage(code, {
-        percent: code === 'downloading' ? modelDownload?.progress_percent : undefined,
-        model: modelDownload?.model,
-      }),
-    );
-    log.warn('Cannot start recording: speech model is not ready', {
-      engine: engineStatus?.current,
-      engineStatus: engineStatus?.status ?? 'unknown',
-      code,
-      message: engineStatus?.message,
-    });
-    showTransientOverlayError(code, message, sessionMode);
+  const refusal = recordingStartRefusal(serverState, app.isPackaged);
+  if (refusal) {
+    log[refusal.level](refusal.logMessage, refusal.logFields);
+    showTransientOverlayError(refusal.code, refusal.message, sessionMode);
     practice?.fail('engine');
     return;
   }
@@ -845,27 +792,6 @@ function relaunchForDataReset(sharedPaths: readonly string[]): void {
   app.relaunch({ args: [...args, '--show-window', argument] });
 }
 
-// Handle display configuration changes (monitors added/removed/changed)
-function setupDisplayChangeHandlers() {
-  screen.on('display-removed', (_event, oldDisplay) => {
-    log.info('Display removed', { displayId: oldDisplay.id, bounds: oldDisplay.bounds });
-    if (isCapturing(session) && overlayWindow) {
-      // Reposition overlay to ensure it's on a valid display
-      positionOverlayOnActiveDisplay(overlayWindow);
-      log.debug('Repositioned overlay after display removal');
-    }
-  });
-
-  screen.on('display-metrics-changed', (_event, display, changedMetrics) => {
-    log.info('Display metrics changed', { displayId: display.id, changedMetrics });
-    if (isCapturing(session) && overlayWindow) {
-      // Reposition overlay in case work area changed
-      positionOverlayOnActiveDisplay(overlayWindow);
-      log.debug('Repositioned overlay after display metrics change');
-    }
-  });
-}
-
 async function startApplication(): Promise<void> {
   log.info('Eve starting');
   // Start the foreground tracker before registering hotkeys. Dictation can
@@ -874,12 +800,13 @@ async function startApplication(): Promise<void> {
   onAutoPasteChange(enabled => pasteHelper.setAutoPaste(enabled));
 
   // Initialize history service early
-  historyService = new HistoryService();
-  historyService.initialize();
+  const history = new HistoryService();
+  attachAppServices({ historyService: history });
+  history.initialize();
   log.info('History service initialized');
 
   // Register retention before speech startup so a server startup failure cannot skip it.
-  historyService.startRetentionSchedule?.(
+  history.startRetentionSchedule?.(
     () => getSetting('historyRetention'),
     (result, status) => {
       if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
@@ -893,11 +820,12 @@ async function startApplication(): Promise<void> {
   );
 
   // GPU-pack identity and storage are machine-local; installation requires an explicit user action.
-  gpuPackManager = createAppGpuPackManager(gpuPackStorageRoot(app.getPath('appData'), process.env.LOCALAPPDATA));
+  const gpuPack = createAppGpuPackManager(gpuPackStorageRoot(app.getPath('appData'), process.env.LOCALAPPDATA));
+  attachAppServices({ gpuPackManager: gpuPack });
 
   // Initialize server manager
-  const server = new ServerManager(gpuPackManager);
-  serverManager = server;
+  const server = new ServerManager(gpuPack);
+  attachAppServices({ serverManager: server });
   // Ready also waits, for a bounded time, until auto-paste can insert text.
   pasteHelper.onReadinessChange(readiness => server.setPasteReadiness(readiness));
   server.setPasteReadiness(pasteHelper.readiness());
@@ -910,32 +838,34 @@ async function startApplication(): Promise<void> {
     getState: getReleaseCheckState,
     setState: setReleaseCheckState,
   });
-  setupIpcHandlers(historyService, serverManager, gpuPackManager, releaseChecker);
+  setupIpcHandlers(history, server, gpuPack, releaseChecker);
   setupAudioHandler();
   setupMainWindowHandlers();
-  setupDisplayChangeHandlers();
+  trackOverlayDisplay({ overlay: () => overlayWindow, capturing: () => isCapturing(session) });
   void releaseChecker.checkOnLaunch().catch(() => {});
 
   // The explicit launcher flag shows Eve without changing the saved preference.
   const showOnLaunch = process.argv.includes('--show-window');
   const startMinimized = getSetting('startMinimized') && !showOnLaunch;
-  mainWindow = await createMainWindow({ startMinimized, onCreated: window => { mainWindow = window; } });
+  const main = await createMainWindow({ startMinimized, onCreated: attachMainWindow });
+  attachMainWindow(main);
   log.info('Main window created', { startMinimized });
   if (secondInstanceShowRequested) {
     secondInstanceShowRequested = false;
-    showMainWindow(mainWindow);
+    showMainWindow(main);
   }
 
   // Give server manager reference to main window for state broadcasts
-  serverManager.setMainWindow(mainWindow);
+  server.setMainWindow(main);
 
   // Create overlay window (pre-warmed, hidden)
-  overlayWindow = await createOverlayWindow();
+  const overlay = await createOverlayWindow();
+  attachOverlayWindow(overlay);
   log.info('Overlay window created');
 
   // Open DevTools in development
   if (['dev', 'development'].includes(process.env.NODE_ENV?.toLowerCase() ?? '')) {
-    mainWindow.webContents.openDevTools({ mode: 'detach' });
+    main.webContents.openDevTools({ mode: 'detach' });
   }
 
   // Register the dictation hook before the server can report Ready.

@@ -10,7 +10,7 @@ import { SetupPractice } from '../src/main/services/setup-practice';
 import type { SetupPracticeUpdate } from '../src/shared/types';
 import { idleSession, isBusy, isCapturing, transition } from '../src/main/services/recording-session';
 import { recordingGlobals, recordingShell, sessionIn, speechServer, waitFor } from './support/recording-shell';
-import { findCall, mainFunctionNodes, mainFunctions, transpileMain } from './support/main-source';
+import { findCall, mainFunctionNodes, mainFunctions, startupGlobals, transpileMain } from './support/main-source';
 
 for (const startupAutoPaste of [true, false]) {
   test(`hotkeys are live before Ready and auto-paste toggles never gate them (auto-paste at startup: ${startupAutoPaste})`, async () => {
@@ -31,7 +31,7 @@ for (const startupAutoPaste of [true, false]) {
         readiness: () => startupAutoPaste ? 'warming' : 'off',
         onReadinessChange: (callback: typeof reportReadiness) => { reportReadiness = callback; },
       },
-      historyService: null, gpuPackManager: null, serverManager: null, mainWindow: null, overlayWindow: null,
+      ...startupGlobals(),
       HistoryService: class { initialize() {} },
       createAppGpuPackManager: () => ({}), gpuPackStorageRoot: () => '',
       createReleaseUpdateChecker: () => ({ checkOnLaunch: async () => null }),
@@ -44,7 +44,7 @@ for (const startupAutoPaste of [true, false]) {
         getState() { return { status: 'running' }; }
       },
       setupIpcHandlers: () => {}, setupAudioHandler: () => {}, setupMainWindowHandlers: () => {},
-      setupDisplayChangeHandlers: () => {}, setupTray: () => {}, secondInstanceShowRequested: false,
+      setupTray: () => {}, secondInstanceShowRequested: false,
       createMainWindow: async () => ({}), createOverlayWindow: async () => ({}),
       setupHotkeyService: () => events.push('hotkeys'),
       app: { isPackaged: false, getPath: () => '', getVersion: () => '0.9.0-beta.2', on: () => {} },

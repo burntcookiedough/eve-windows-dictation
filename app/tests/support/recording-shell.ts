@@ -5,6 +5,7 @@
 import { once } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { recordingStartRefusal } from '../../src/main/dictation/recording-readiness';
 import { CaptureSession } from '../../src/main/services/capture-session';
 import { recordingDelivery } from '../../src/main/services/delivery-status';
 import {
@@ -28,7 +29,7 @@ export { mainFunctions };
 export function recordingGlobals() {
   return {
     session: idleSession<unknown>(), transition, isBusy, isCapturing,
-    pendingEvents: null, recordingPractice: null,
+    pendingEvents: null, recordingPractice: null, recordingStartRefusal,
   };
 }
 

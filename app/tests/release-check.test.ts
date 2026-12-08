@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { compileModule } from 'svelte/compiler';
 import ts from 'typescript';
-import { mainFunctions } from './support/main-source';
+import { mainFunctions, startupGlobals } from './support/main-source';
 import {
   compareSemver,
   findNewerRelease,
@@ -678,7 +678,7 @@ describe('main wiring and Svelte rollback behavior', () => {
       getSetting: () => rawSettingValue,
       onAutoPasteChange: () => {},
       pasteHelper: { setAutoPaste: () => {}, readiness: () => 'off', onReadinessChange: () => {} },
-      historyService: null, gpuPackManager: null, serverManager: null, mainWindow: null, overlayWindow: null,
+      ...startupGlobals(),
       HistoryService: class { initialize() {} },
       createAppGpuPackManager: () => ({}), gpuPackStorageRoot: () => '',
       createReleaseUpdateChecker: (deps: typeof capturedDeps) => {
@@ -699,7 +699,7 @@ describe('main wiring and Svelte rollback behavior', () => {
         getState() { return { status: 'running' }; }
       },
       setupIpcHandlers: () => {}, setupAudioHandler: () => {}, setupMainWindowHandlers: () => {},
-      setupDisplayChangeHandlers: () => {}, setupTray: () => {}, secondInstanceShowRequested: false,
+      setupTray: () => {}, secondInstanceShowRequested: false,
       createMainWindow: async () => ({}), createOverlayWindow: async () => ({}),
       setupHotkeyService: () => {},
       app: { isPackaged: false, getPath: () => '', getVersion: () => '0.9.0-beta.6', on: () => {} },
