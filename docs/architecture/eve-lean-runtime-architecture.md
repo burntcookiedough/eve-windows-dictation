@@ -82,6 +82,24 @@ Module boundaries:
 | Renderer Settings | Opt-in action, progress, integrity and capability display | Available while server is down; no path/URL access |
 | Release verification | Assert CPU closure lacks Torch/CUDA; verify pack hashes, assets, notices, and real inference | Block release candidate |
 
+### `ServerManager` code map
+
+All modules live under `app/src/main/services/`. `server-manager.ts` is the lifecycle coordinator: start, stop, restart, quit cleanup, publishing state, and the one-time CPU fallback. Nothing in these modules imports it.
+
+| Module | Responsibility |
+| --- | --- |
+| `server-manager-contracts.ts` | Shared types, timing constants, the `ServerManager` logger |
+| `server-lifecycle-queue.ts` | One-at-a-time lifecycle requests and same-kind coalescing |
+| `server-launch-environment.ts` | Packaged interpreter selection and the child environment |
+| `server-launch.ts` | One managed launch: bind, readiness, child exit and error, failure copy |
+| `server-adoption.ts` | A running server Eve did not spawn: adopt it, refuse it, or stop it |
+| `server-gpu-runtime.ts` | Expected runtime identity, launch and adoption leases, `RuntimeLeaseLedger` |
+| `server-gpu-fallback.ts` | CUDA error classification, GPU startup deadline, fallback diagnostics |
+| `server-process-control.ts` | PID file, liveness, Windows ownership check, graceful and forced stop |
+| `server-health-probe.ts` | `/health` requests, readiness wait, `HealthPoller` |
+| `server-health-snapshot.ts` | Last reported health and the state payload sent to the renderer |
+| `server-log-capture.ts` | Child output ring buffer and batched delivery |
+
 ## Evidence and blast radius
 
 On pinned Windows CPython 3.11, current release site-packages measured **4,941,557,529 bytes**; Torch's directory measured **4,644,232,862 bytes**. A CPU Faster-Whisper closure measured **285,496,116 bytes**. The raw closure difference is **4,656,061,413 bytes (94.2%)**, before packaging filters and compression. The standalone Python runtime was **75,592,946 bytes** in both cases. This is a source of leverage, not a promised installer saving. The previous HTML's size estimates are unverified; the actual archive, installed directory, and clean test model cache must be measured separately.
