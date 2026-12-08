@@ -181,6 +181,57 @@ describe('History storage', () => {
     expect(service.getInsights('all', NOW).summary).toMatchObject({ totalDictations: 1, totalWords: 2 });
   });
 
+  test('returns every stored field, and safe defaults for a row with none, from each read', () => {
+    const full: TranscriptionEntry = {
+      id: 'full',
+      timestamp: NOW,
+      text: 'edited words',
+      confidence: 0.75,
+      audioDuration: 4,
+      transcriptionTime: 250,
+      wordCount: 2,
+      sessionMode: 'long',
+      engine: 'synthetic-engine',
+      model: 'synthetic-model',
+      device: 'cuda',
+      computeType: 'float16',
+      cudaActive: true,
+      editedAt: NOW + 5,
+      originalText: 'original words',
+    };
+    const bare: TranscriptionEntry = {
+      id: 'bare',
+      timestamp: NOW - 1000,
+      text: 'bare words',
+      confidence: 0,
+      audioDuration: 0,
+      transcriptionTime: 0,
+      wordCount: undefined,
+      sessionMode: undefined,
+      engine: undefined,
+      model: undefined,
+      device: undefined,
+      computeType: undefined,
+      cudaActive: undefined,
+      editedAt: undefined,
+      originalText: undefined,
+    };
+    const { service, dbPath } = sandbox.open([full]);
+    const legacy = new Database(dbPath);
+    legacy.exec(`INSERT INTO transcriptions (id, timestamp, text) VALUES ('bare', ${bare.timestamp}, 'bare words')`);
+    legacy.close();
+
+    expect([service.getById('full'), service.getById('bare')]).toStrictEqual([full, bare]);
+    expect(service.getEntries(0, 10).entries.map(({ dateGroup: _group, ...entry }) => entry))
+      .toStrictEqual([full, bare]);
+    const snapshot = service.createExportSnapshot();
+    try {
+      expect([...snapshot.iterateExportEntries()]).toStrictEqual([full, bare]);
+    } finally {
+      snapshot.close();
+    }
+  });
+
   test('exports the entries that existed when the snapshot opened', () => {
     const { service } = sandbox.open([
       transcription('older', NOW - 1000, 'older words'),

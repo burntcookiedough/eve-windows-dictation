@@ -2,6 +2,10 @@ import type Database from 'better-sqlite3';
 import type { HistoryFilters, InsightSourceEntry, TranscriptionEntry } from '../../shared/types.js';
 
 export const HISTORY_ID_CHUNK_SIZE = 500;
+/** The columns `mapTranscriptionEntry` reads. */
+export const TRANSCRIPTION_COLUMNS =
+  'id, timestamp, text, confidence, audioDuration, transcriptionTime, wordCount, sessionMode, '
+  + 'engine, model, device, computeType, cudaActive, editedAt, originalText';
 
 export function computeDateGroup(timestamp: number): string {
   const now = new Date();
@@ -74,22 +78,7 @@ export function selectEntriesByIds(db: Database.Database, ids: string[]): Transc
   for (let offset = 0; offset < ids.length; offset += HISTORY_ID_CHUNK_SIZE) {
     const chunk = ids.slice(offset, offset + HISTORY_ID_CHUNK_SIZE);
     const rows = db.prepare(`
-      SELECT
-        id,
-        timestamp,
-        text,
-        confidence,
-        audioDuration,
-        transcriptionTime,
-        wordCount,
-        sessionMode,
-        engine,
-        model,
-        device,
-        computeType,
-        cudaActive,
-        editedAt,
-        originalText
+      SELECT ${TRANSCRIPTION_COLUMNS}
       FROM transcriptions
       WHERE id IN (${buildIdPlaceholders(chunk)})
     `).all(buildIdParams(chunk));

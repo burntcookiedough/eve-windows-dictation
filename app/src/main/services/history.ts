@@ -57,6 +57,7 @@ import {
   mapInsightSourceEntry,
   mapTranscriptionEntry,
   selectEntriesByIds,
+  TRANSCRIPTION_COLUMNS,
 } from './history-records.js';
 
 export type { HistoryExportSnapshot };
@@ -197,22 +198,7 @@ export class HistoryService {
 
     // Fetch one extra to determine if there are more entries
     const query = `
-      SELECT
-        id,
-        timestamp,
-        text,
-        confidence,
-        audioDuration,
-        transcriptionTime,
-        wordCount,
-        sessionMode,
-        engine,
-        model,
-        device,
-        computeType,
-        cudaActive,
-        editedAt,
-        originalText
+      SELECT ${TRANSCRIPTION_COLUMNS}
       FROM transcriptions
       ${whereClause}
       ORDER BY timestamp DESC, id DESC
@@ -302,22 +288,7 @@ export class HistoryService {
     if (!this.db) throw new Error('Database not initialized');
 
     const stmt = this.db.prepare(`
-      SELECT
-        id,
-        timestamp,
-        text,
-        confidence,
-        audioDuration,
-        transcriptionTime,
-        wordCount,
-        sessionMode,
-        engine,
-        model,
-        device,
-        computeType,
-        cudaActive,
-        editedAt,
-        originalText
+      SELECT ${TRANSCRIPTION_COLUMNS}
       FROM transcriptions
       WHERE id = @id
     `);
@@ -559,22 +530,7 @@ export class HistoryService {
       }
 
       const expired = this.db!.prepare(`
-        SELECT
-          id,
-          timestamp,
-          text,
-          confidence,
-          audioDuration,
-          transcriptionTime,
-          wordCount,
-          sessionMode,
-          engine,
-          model,
-          device,
-          computeType,
-          cudaActive,
-          editedAt,
-          originalText
+        SELECT ${TRANSCRIPTION_COLUMNS}
         FROM transcriptions
         WHERE timestamp <= @effectiveCutoff
         ORDER BY timestamp ASC, id ASC
@@ -843,22 +799,7 @@ export class HistoryService {
     if (!this.db) throw new Error('Database not initialized');
 
     const rows = this.db.prepare(`
-      SELECT
-        id,
-        timestamp,
-        text,
-        confidence,
-        audioDuration,
-        transcriptionTime,
-        wordCount,
-        sessionMode,
-        engine,
-        model,
-        device,
-        computeType,
-        cudaActive,
-        editedAt,
-        originalText
+      SELECT ${TRANSCRIPTION_COLUMNS}
       FROM transcriptions
     `).all().map(mapTranscriptionEntry);
 

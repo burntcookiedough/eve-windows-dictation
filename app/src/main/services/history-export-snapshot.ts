@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import type { TranscriptionEntry } from '../../shared/types.js';
-import { mapTranscriptionEntry } from './history-records.js';
+import { mapTranscriptionEntry, TRANSCRIPTION_COLUMNS } from './history-records.js';
 
 export interface HistoryExportSnapshot {
   iterateExportEntries(ids?: readonly string[]): IterableIterator<TranscriptionEntry>;
@@ -25,22 +25,7 @@ export class SqliteHistoryExportSnapshot implements HistoryExportSnapshot {
   *iterateExportEntries(ids?: readonly string[]): IterableIterator<TranscriptionEntry> {
     const requestedIds = ids === undefined ? undefined : new Set(ids);
     const rows = this.db.prepare(`
-      SELECT
-        id,
-        timestamp,
-        text,
-        confidence,
-        audioDuration,
-        transcriptionTime,
-        wordCount,
-        sessionMode,
-        engine,
-        model,
-        device,
-        computeType,
-        cudaActive,
-        editedAt,
-        originalText
+      SELECT ${TRANSCRIPTION_COLUMNS}
       FROM transcriptions
       ORDER BY timestamp DESC, id DESC
     `).iterate();
