@@ -30,6 +30,11 @@ export interface ProbeOptions {
   stubs?: string[];
   /** Source replacements in the component itself; each must match. */
   replace?: Array<[string, string]>;
+  /**
+   * A server render computes each `$derived` once. Set this to recompute them on
+   * every read, so handlers see the state they changed, as in a browser.
+   */
+  liveDeriveds?: boolean;
 }
 
 const stub = (name: string) => `<script>let props = $props(); globalThis.eveProbe.stubs['${name}'] = props;</script><div data-stub="${name}"></div>`;
@@ -66,6 +71,9 @@ export async function probeComponent(path: string, options: ProbeOptions = {}) {
       const kept = keepHandlers(source);
       return file === entryFile ? instrument(kept, options) : kept;
     },
+    rewrite: (code, file) => (options.liveDeriveds && file === entryFile
+      ? code.replaceAll('$.derived(', '((read) => read)(')
+      : code),
   });
   return {
     dispose,

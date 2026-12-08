@@ -78,7 +78,7 @@ export function keepHandlers(source: string): string {
     // Only real elements: `<svelte:window>` and component props cannot take a data attribute.
     if (type === 'RegularElement') {
       for (const { name, start, end, value } of attributes ?? []) {
-        if ((name !== 'onclick' && name !== 'onkeydown') || !value?.expression) continue;
+        if (!['onclick', 'onkeydown', 'onchange', 'oninput'].includes(name!) || !value?.expression) continue;
         handlers.push({ start, end, tag: `data-${name.slice(2)}`, expression: source.slice(value.expression.start, value.expression.end) });
       }
     }
@@ -144,10 +144,19 @@ export function renderedPage(markup: string, handlers: Handler[] = [], dropdowns
     if (!found) throw new Error(`No dropdown named "${label}"`);
     return found;
   };
+  /** Send an event to the element whose opening tag contains `attribute`. */
+  const send = (attribute: string, type: 'keydown' | 'change' | 'input', event: object): void => {
+    const index = (markup.match(/<[a-z]+\b[^>]*>/g) ?? [])
+      .find((tag) => tag.includes(attribute) && tag.includes(`data-${type}=`))
+      ?.match(new RegExp(`data-${type}="(\\d+)"`))?.[1];
+    if (index === undefined) throw new Error(`Nothing with ${attribute} listens for ${type}`);
+    handlers[Number(index)]!(event);
+  };
   return {
     markup,
     button,
     dropdown,
+    send,
     /** Press a button as a browser would: a disabled one does nothing. */
     click(name: string | RegExp): unknown {
       const found = button(name);
@@ -157,13 +166,7 @@ export function renderedPage(markup: string, handlers: Handler[] = [], dropdowns
       return handlers[Number(found.handler)]!();
     },
     /** Send a key to the element whose opening tag contains `attribute`. */
-    keydown(attribute: string, event: object): void {
-      const index = (markup.match(/<[a-z]+\b[^>]*>/g) ?? [])
-        .find((tag) => tag.includes(attribute) && tag.includes('data-keydown='))
-        ?.match(/data-keydown="(\d+)"/)?.[1];
-      if (index === undefined) throw new Error(`Nothing with ${attribute} listens for keys`);
-      handlers[Number(index)]!(event);
-    },
+    keydown: (attribute: string, event: object) => send(attribute, 'keydown', event),
     /** Pick an option as a user could: only an offered one, and nothing while disabled. */
     choose(label: string, value: string): void {
       const found = dropdown(label);
