@@ -88,6 +88,18 @@ export function selectEntriesByIds(db: Database.Database, ids: string[]): Transc
   return entries;
 }
 
+export function deleteEntriesByIds(db: Database.Database, ids: string[]): number {
+  let deletedCount = 0;
+  for (let offset = 0; offset < ids.length; offset += HISTORY_ID_CHUNK_SIZE) {
+    const chunk = ids.slice(offset, offset + HISTORY_ID_CHUNK_SIZE);
+    const result = db.prepare(
+      `DELETE FROM transcriptions WHERE id IN (${buildIdPlaceholders(chunk)})`
+    ).run(buildIdParams(chunk));
+    deletedCount += result.changes;
+  }
+  return deletedCount;
+}
+
 export function mapTranscriptionEntry(row: unknown): TranscriptionEntry {
   const item = row as Record<string, unknown>;
   return {

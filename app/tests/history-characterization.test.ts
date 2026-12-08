@@ -232,6 +232,27 @@ describe('History storage', () => {
     }
   });
 
+  test('deletes by ID in batches of at most 500, for both bulk delete and prune', () => {
+    const { service } = sandbox.open();
+    databaseOf(service).transaction(() => {
+      for (let index = 0; index < 1702; index += 1) {
+        service.save(transcription(`entry-${index}`, NOW - index, 'synthetic words'));
+      }
+    })();
+    const batches: number[] = [];
+    BunBetterSqliteAdapter.onPrepare = (sql) => {
+      if (sql.startsWith('DELETE FROM transcriptions WHERE id IN')) batches.push(sql.match(/@id\d+/g)!.length);
+    };
+
+    // The 1,201 newest by bulk delete, then the 501 older ones by manual prune.
+    const bulk = service.deleteMany(service.getEntryIds().slice(0, 1201));
+    const pruned = service.pruneExpiredEntries('7d', NOW, { cutoffTimestamp: NOW });
+
+    expect([bulk.deletedCount, pruned.deletedCount]).toEqual([1201, 501]);
+    expect(batches).toEqual([500, 500, 201, 500, 1]);
+    expect(service.getEntryIds()).toEqual([]);
+  });
+
   test('exports the entries that existed when the snapshot opened', () => {
     const { service } = sandbox.open([
       transcription('older', NOW - 1000, 'older words'),

@@ -50,10 +50,8 @@ import {
 } from './history-insights-math.js';
 import {
   buildHistoryQuery,
-  buildIdParams,
-  buildIdPlaceholders,
   computeDateGroup,
-  HISTORY_ID_CHUNK_SIZE,
+  deleteEntriesByIds,
   mapInsightSourceEntry,
   mapTranscriptionEntry,
   selectEntriesByIds,
@@ -260,15 +258,7 @@ export class HistoryService {
       const existing = selectEntriesByIds(this.db!, selectedIds);
       const existingIds = new Set(existing.map((entry) => entry.id));
       const missingIds = selectedIds.filter((id) => !existingIds.has(id));
-      let deletedCount = 0;
-
-      for (let offset = 0; offset < selectedIds.length; offset += HISTORY_ID_CHUNK_SIZE) {
-        const chunk = selectedIds.slice(offset, offset + HISTORY_ID_CHUNK_SIZE);
-        const result = this.db!.prepare(
-          `DELETE FROM transcriptions WHERE id IN (${buildIdPlaceholders(chunk)})`
-        ).run(buildIdParams(chunk));
-        deletedCount += result.changes;
-      }
+      const deletedCount = deleteEntriesByIds(this.db!, selectedIds);
 
       this.removeEntriesFromInsightsWithinTransaction(existing);
 
@@ -542,14 +532,7 @@ export class HistoryService {
         : expired;
 
       const candidateIds = candidates.map((entry) => entry.id);
-      let deletedCount = 0;
-      for (let offset = 0; offset < candidateIds.length; offset += HISTORY_ID_CHUNK_SIZE) {
-        const chunk = candidateIds.slice(offset, offset + HISTORY_ID_CHUNK_SIZE);
-        const result = this.db!.prepare(
-          `DELETE FROM transcriptions WHERE id IN (${buildIdPlaceholders(chunk)})`
-        ).run(buildIdParams(chunk));
-        deletedCount += result.changes;
-      }
+      const deletedCount = deleteEntriesByIds(this.db!, candidateIds);
 
       if (candidates.length > 0) {
         // Keep Insights rollups, word counts, and processed-entry ledger consistent
