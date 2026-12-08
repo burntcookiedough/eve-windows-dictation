@@ -58,7 +58,7 @@ export function withGpuFallbackDiagnostics(
   const warning: DiagnosticWarning = {
     code: notice.code,
     message: `${GPU_FALLBACK_WARNING_PREFIX} ${notice.reason}`,
-    action: 'Your saved model and device settings are unchanged. Restart Eve to retry GPU.',
+    action: 'Your saved model and device settings are unchanged. Restart the speech server in Settings, or restart Eve, to retry GPU.',
     severity: 'warning',
   };
   if (!diagnostics) {

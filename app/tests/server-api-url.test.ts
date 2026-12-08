@@ -20,6 +20,7 @@ interface FetchedRequest {
 interface IpcServerSettingsProbeResult {
   registeredChannels: string[];
   fetchedRequests: FetchedRequest[];
+  gpuRetries: Array<{ patch: Record<string, unknown>; afterRequests: number }>;
   results: Record<string, { ok: boolean; error?: string }>;
 }
 
@@ -39,6 +40,7 @@ function runServerSettingsIpcProbe(
     const serverState = JSON.parse(process.env.EVE_TEST_SERVER_STATE);
     const handlers = new Map();
     const fetchedRequests = [];
+    const gpuRetries = [];
 
     globalThis.fetch = async (url, init) => {
       fetchedRequests.push({
@@ -84,7 +86,12 @@ function runServerSettingsIpcProbe(
     mock.module('electron', () => ({ ...electronMock, default: electronMock }));
 
     const { setupIpcHandlers } = await import(${JSON.stringify(handlersModuleUrl)});
-    setupIpcHandlers(undefined, serverState ? { getState: () => serverState } : undefined);
+    setupIpcHandlers(undefined, serverState ? {
+      getState: () => serverState,
+      retryGpuAfterEngineChange: async (patch) => {
+        gpuRetries.push({ patch, afterRequests: fetchedRequests.length });
+      },
+    } : undefined);
 
     const targetChannels = [
       ${JSON.stringify(IPC_CHANNELS.GET_SERVER_SETTINGS)},
@@ -116,6 +123,7 @@ function runServerSettingsIpcProbe(
     writeFileSync(resultPath, JSON.stringify({
       registeredChannels: targetChannels.filter((channel) => handlers.has(channel)),
       fetchedRequests,
+      gpuRetries,
       results,
     }));
   `;
@@ -168,6 +176,8 @@ describe('server API endpoint selection', () => {
         update: { ok: false, error: 'Managed server URL unavailable' },
         remove: { ok: false, error: 'Managed server URL unavailable' },
       });
+      // A rejected settings update never restarts the server.
+      expect(packaged.gpuRetries).toEqual([]);
     }
 
     const packagedRunning = runServerSettingsIpcProbe(true, { status: 'running', wsUrl: dynamic });
@@ -177,6 +187,8 @@ describe('server API endpoint selection', () => {
       { url: 'http://localhost:51490/settings', method: 'PATCH', body: JSON.stringify({ whisper_model: 'small' }) },
       { url: 'http://localhost:51490/models/remove-downloaded', method: 'POST', body: null },
     ]);
+    // GPU is retried only after the server saved the engine change.
+    expect(packagedRunning.gpuRetries).toEqual([{ patch: { whisper_model: 'small' }, afterRequests: 2 }]);
     expect(packagedRunning.results).toEqual({
       get: { ok: true },
       update: { ok: true },

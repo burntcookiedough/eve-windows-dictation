@@ -417,7 +417,10 @@ export function setupIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.UPDATE_SERVER_SETTINGS,
     async (_event, patch: Record<string, unknown>) => {
-      return updateServerSettings(patch, getServerApiUrl());
+      const settings = await updateServerSettings(patch, getServerApiUrl());
+      // The saved choice is in place, so a restarted server loads it on GPU.
+      await serverManagerRef?.retryGpuAfterEngineChange(patch);
+      return settings;
     }
   );
 

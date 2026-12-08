@@ -437,8 +437,7 @@ public class NativePaste {
           write.Fail("empty_failed");
           return;
         }
-        write.Emptied = true;
-        hasLastWrite = true;
+        write.Emptied = hasLastWrite = true;
         lastWrite = null;
         if (write.Text != null && SetClipboardData(CF_UNICODETEXT, memory) == IntPtr.Zero) {
           write.Fail("set_failed");
@@ -448,10 +447,11 @@ public class NativePaste {
           lastWrite = write.Text;
           write.Outcome = "written";
         }
+        write.Sequence = OwnsLastWrite() ? (uint?)GetClipboardSequenceNumber() : null; // Proven under this lock.
       } finally {
         CloseClipboard();
       }
-      if (write.Emptied) write.Sequence = ProveOwnership();
+      if (write.Emptied && write.Sequence != GetClipboardSequenceNumber()) write.Sequence = ProveOwnership();
     } catch {
       write.Sequence = null;
       write.Fail("exception");
@@ -460,8 +460,8 @@ public class NativePaste {
     }
   }
 
-  // The sequence of Eve's write, or null when it cannot be proven. Content and
-  // sequence are read under one lock, with a budget of its own.
+  // Re-proves a write whose sequence moved after close (every change advances
+  // it). Content and sequence are read under one lock, with a budget of its own.
   private static uint? ProveOwnership() {
     if (!OpenClipboardBy(UnixNow() + PROOF_BUDGET_MS)) return null;
     try {
