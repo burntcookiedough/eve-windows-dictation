@@ -32,7 +32,8 @@
   });
   let testVisited = $state(false);
   let appearance = $state<Settings['appearance']>('dark');
-  let appSettings = $state<Settings | null>(null);
+  // Raw: SetupView passes parts of this to main, and Electron cannot copy a $state proxy.
+  let appSettings = $state.raw<Settings | null>(null);
   let setupVisitId = $state<number | null>(null);
   let engineRequest = $state(0);
   let openingSetup = false;

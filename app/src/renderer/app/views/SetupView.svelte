@@ -99,7 +99,8 @@
       // Keyboard users land on the instructions that replaced the button.
       await tick();
       if (generation === currentGeneration) instructions?.focus();
-    } catch {
+    } catch (error) {
+      console.error('Setup practice could not start:', error);
       if (generation === currentGeneration) actionError = 'Eve couldn’t start the test. Try again when Eve is ready.';
     } finally {
       if (!disposed) pending = false;
