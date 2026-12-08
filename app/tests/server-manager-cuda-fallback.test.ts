@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
+import { mainFunctionNode } from './support/main-source';
 import type { GpuPackManager, RuntimeLease, ValidatedGpuRuntime } from '../src/main/services/gpu-pack-manager.js';
 import type { HealthState } from '../src/main/services/server-health.js';
 import type { ServerManagerDeps } from '../src/main/services/server-manager.js';
@@ -888,15 +888,7 @@ describe('ServerManager GPU-to-CPU single-attempt fallback (#167)', () => {
   });
 
   test('hotkey during the packaged no-URL switch gap shows transient overlay feedback instead of silently aborting', async () => {
-    const source = ts.createSourceFile(
-      'index.ts',
-      readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-    );
-    const startRecordingNode = source.statements.find(
-      (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'startRecording',
-    );
+    const startRecordingNode = mainFunctionNode('startRecording');
     expect(startRecordingNode).toBeDefined();
     const script = mainFunctions('dispatch', 'startRecording');
 

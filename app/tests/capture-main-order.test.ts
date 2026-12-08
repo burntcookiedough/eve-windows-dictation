@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
+import type ts from 'typescript';
 import { CaptureSession } from '../src/main/services/capture-session';
 import { isPasteWarmingUp } from '../src/main/services/paste-helper';
 import { IPC_CHANNELS, LONG_SILENCE_TIMEOUT_S } from '../src/shared/constants';
@@ -11,14 +10,11 @@ import { SetupPractice } from '../src/main/services/setup-practice';
 import type { SetupPracticeUpdate } from '../src/shared/types';
 import { idleSession, isBusy, isCapturing, transition } from '../src/main/services/recording-session';
 import { recordingGlobals, recordingShell, sessionIn, speechServer, waitFor } from './support/recording-shell';
+import { findCall, mainFunctionNodes, mainFunctions, transpileMain } from './support/main-source';
 
 for (const startupAutoPaste of [true, false]) {
   test(`hotkeys are live before Ready and auto-paste toggles never gate them (auto-paste at startup: ${startupAutoPaste})`, async () => {
-    const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-    const start = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'startApplication');
-    const script = ts.transpileModule(start!.getText(source), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    }).outputText;
+    const script = mainFunctions('startApplication');
     const server = Promise.withResolvers<void>();
     const serverStarted = Promise.withResolvers<void>();
     const events: string[] = [];
@@ -75,12 +71,7 @@ for (const startupAutoPaste of [true, false]) {
 }
 
 test('recording keeps the destination selected at keydown, including private setup practice', async () => {
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['setupDictationTarget', 'resolveDictationTarget', 'dispatch', 'startRecording', 'stopRecording'].includes(node.name?.text ?? ''));
-  const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const script = mainFunctions('setupDictationTarget', 'resolveDictationTarget', 'dispatch', 'startRecording', 'stopRecording');
 
   // leaveText selects which paste mode is active whenever pasting is on.
   for (const [source, initial, updated, leaveText, failure, queued] of [
@@ -270,26 +261,11 @@ test('recording keeps the destination selected at keydown, including private set
 });
 
 test('hotkeys signal Busy during finalization and retain startup timestamps when accepted', () => {
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['showRecordingBusy', 'toggleLongRecording'].includes(node.name?.text ?? ''));
+  const functions = mainFunctionNodes('showRecordingBusy', 'toggleLongRecording');
   expect(functions).toHaveLength(2);
-  let onHoldStart: ts.Expression | undefined;
-  function findHotkeySetup(node: ts.Node) {
-    if (ts.isCallExpression(node) && node.expression.getText(source) === 'setupHotkeyService') {
-      const options = node.arguments[0];
-      if (options && ts.isObjectLiteralExpression(options)) {
-        const property = options.properties.find(prop => prop.name?.getText(source) === 'onHoldStart');
-        if (property && ts.isPropertyAssignment(property)) onHoldStart = property.initializer;
-      }
-    }
-    ts.forEachChild(node, findHotkeySetup);
-  }
-  findHotkeySetup(source);
-  const script = ts.transpileModule([
-    ...functions.map(node => node.getText(source)),
-    `const quickHotkey = ${onHoldStart!.getText(source)};`,
-  ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const options = findCall('setupHotkeyService').arguments[0] as ts.ObjectLiteralExpression;
+  const onHoldStart = (options.properties.find(prop => prop.name?.getText() === 'onHoldStart') as ts.PropertyAssignment).initializer;
+  const script = transpileMain(...functions, `const quickHotkey = ${onHoldStart.getText()};`);
   const events: unknown[] = [];
   const context = {
     ...recordingGlobals(), session: sessionIn('finalizing'), IPC_CHANNELS,
@@ -332,11 +308,7 @@ test('hotkeys signal Busy during finalization and retain startup timestamps when
 });
 
 test('a queued Long dictation uses the target sampled at its own hotkey', async () => {
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const queue = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'queueLongRecordingAfterStop');
-  const script = ts.transpileModule(queue!.getText(source), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const script = mainFunctions('queueLongRecordingAfterStop');
   let focused = 12345;
   const keydownTicks: number[] = [];
   const practice = new SetupPractice(() => {});
@@ -361,13 +333,9 @@ test('a queued Long dictation uses the target sampled at its own hotkey', async 
 for (const outcome of ['drained', 'failed', 'superseded'] as const) {
 test(`actual main stop/audio IPC handlers preserve queued PCM and ${outcome} provenance`, async () => {
   // Compile the actual coordinator functions without booting Electron, hooks or a microphone.
-  const source = ts.createSourceFile('index.ts', readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['dispatch', 'stopRecording', 'setupAudioHandler'].includes(node.name?.text ?? ''));
+  const functions = mainFunctionNodes('dispatch', 'stopRecording', 'setupAudioHandler');
   expect(functions.length).toBe(3);
-  const script = ts.transpileModule(functions.map(node => node.getText(source)).join('\n'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const script = transpileMain(...functions);
   const events: string[] = [];
   const listeners = new Map<string, (...args: any[]) => void>();
   const webContents = { id: 3, send: () => events.push('forced stop') };
