@@ -97,10 +97,15 @@ describe('History bulk deletion service', () => {
     const database = new Database(dbPath);
     database.exec(`CREATE TRIGGER refuse BEFORE DELETE ON ${table} WHEN OLD.id = 'entry-0600'
       BEGIN SELECT RAISE(ABORT, 'synthetic refusal'); END`);
-    database.close();
+    // Read the ledger directly: getInsights re-indexes entries it finds missing.
+    const ledger = () => ['insights_processed_entries', 'insights_daily_rollups', 'insights_word_counts']
+      .map((name) => database.query(`SELECT * FROM ${name} ORDER BY 1, 2`).all());
+    const before = ledger();
 
     expect(() => service.deleteMany(ids)).toThrow('synthetic refusal');
 
+    expect(ledger()).toEqual(before);
+    database.close();
     expect(service.getEntryIds()).toEqual(ids);
     expect(service.getInsights('all', NOW).summary.totalDictations).toBe(701);
   });
@@ -110,7 +115,7 @@ describe('History bulk deletion service', () => {
     const other = new Database(dbPath);
     const attempts: string[] = [];
     BunBetterSqliteAdapter.onPrepare = (sql) => {
-      if (!sql.startsWith('DELETE FROM transcriptions')) return;
+      if (!/^\s*SELECT[\s\S]*FROM transcriptions\s+WHERE id IN/.test(sql)) return;
       try {
         other.exec("UPDATE transcriptions SET text = 'changed underneath'");
         attempts.push('written');

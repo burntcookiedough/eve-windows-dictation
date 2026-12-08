@@ -3,10 +3,11 @@ import { fakeIpc, probeComponent } from './component-probe';
 import { textOf } from './settings-ui';
 
 const STATE = [
-  'history', 'hasMore', 'loading', 'offset', 'searchQuery', 'sessionFilter', 'showFilters', 'expandedId',
+  'history', 'hasMore', 'loading', 'loadError', 'offset', 'searchQuery', 'sessionFilter', 'showFilters', 'expandedId',
   'selectionMode', 'selectedIds', 'selectingAll', 'selectionFeedback', 'selectionToggle',
   'bulkDeleteConfirmOpen', 'bulkDeleteDialog', 'bulkDeleting', 'exporting', 'exportFormat', 'historyRoot',
   'historyRetention', 'retentionStatus', 'retentionDialogOpen', 'retentionStep', 'retentionPreview', 'retentionDraft',
+  'retentionPreviewLoading', 'retentionSaving', 'retentionFeedback',
 ];
 
 export const entry = (id: string, overrides: Partial<HistoryEntryWithGroup> = {}): HistoryEntryWithGroup => ({
@@ -43,6 +44,7 @@ export async function probeHistoryView() {
   const window = new EventTarget() as EventTarget & Record<string, any>;
   const document = Object.assign(new EventTarget(), { activeElement: null as object | null, visibilityState: 'visible' });
   const toasts: Array<[string, string?]> = [];
+  const restore = () => names.forEach((name, index) => { globals[name] = previous[index]; });
   Object.assign(globals, { window, document, HTMLElement: FakeElement, eveToasts: toasts });
 
   // History's delete queue takes the window as soon as it is imported.
@@ -52,6 +54,9 @@ export async function probeHistoryView() {
     stubs: ['EveDropdown'],
     liveDeriveds: true,
     replace: [["import { toast } from '$lib/toast.svelte';", 'const toast = (...args: unknown[]) => (globalThis as any).eveToasts.push(args);']],
+  }).catch((error: unknown) => {
+    restore();
+    throw error;
   });
 
   const render = (seed: Record<string, unknown> = {}) => probe.render({}, seed);
@@ -79,7 +84,7 @@ export async function probeHistoryView() {
     },
     dispose(): void {
       probe.dispose();
-      names.forEach((name, index) => { globals[name] = previous[index]; });
+      restore();
     },
   };
 }

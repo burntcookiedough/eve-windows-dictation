@@ -74,8 +74,11 @@ function reachEnd(view: ReturnType<HistoryViewProbe['render']>) {
     unobserve() {}
     disconnect() {}
   };
-  view.read().observePagination({ closest: () => null });
-  globals.IntersectionObserver = before;
+  try {
+    view.read().observePagination({ closest: () => null });
+  } finally {
+    globals.IntersectionObserver = before;
+  }
   report([{ isIntersecting: true }]);
 }
 
@@ -124,7 +127,7 @@ describe('History selection', () => {
   test('leaves an entry that is waiting to be deleted out of the selection', async () => {
     const clock = holdClock();
     ui.ipc(entries, { getHistoryEntryIds: async () => ['a', 'b'] });
-    ui.render({ history: [entries[0]] }).click('Delete');
+    ui.render({ history: [entries[0]], expandedId: 'a' }).click('Delete');
     const view = ui.render({ history: entries, selectionMode: true });
 
     view.click('Select all');
@@ -442,7 +445,14 @@ describe('Single-entry delete', () => {
     const sent: string[] = [];
     const answer = held<void>();
     ui.ipc(entries, { deleteHistoryEntry: (id: string) => { sent.push(id); return answer.promise; } });
-    const remove = (id: string) => ui.render({ history: [entry(id)] }).click('Delete');
+    // Delete is reachable only on an expanded row; a collapsed one is inert.
+    const inert = /class="entry-more[^>]*\sinert/;
+    const remove = (id: string) => {
+      expect(ui.render({ history: [entry(id)] }).markup).toMatch(inert);
+      const row = ui.render({ history: [entry(id)], expandedId: id });
+      expect(row.markup).not.toMatch(inert);
+      row.click('Delete');
+    };
     return { sent, remove, finish: async () => { answer.resolve(); await settle(); } };
   }
 

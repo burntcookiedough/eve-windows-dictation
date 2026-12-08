@@ -144,8 +144,8 @@ export function historySandbox() {
       directories.push(directory);
       const dbPath = path.join(directory, 'history.db');
       const service = new HistoryService(dbPath);
-      service.initialize();
       services.push(service);
+      service.initialize();
       for (const entry of entries) service.save(entry);
       return { service, directory, dbPath };
     },

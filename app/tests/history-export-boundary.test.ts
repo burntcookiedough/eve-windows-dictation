@@ -179,20 +179,23 @@ describe('History export controls', () => {
     expect(view.read().exporting).toBeFalse();
   });
 
-  test.each([
-    ['says nothing after a cancelled dialog', { status: 'cancelled', requestedCount: 0, exportedCount: 0, missingCount: 0 }, []],
-    [
-      'says how many selected entries were already gone',
-      { status: 'saved', requestedCount: 3, exportedCount: 2, missingCount: 1 },
-      [['Exported 2 of 3 selected entries as JSON; 1 were no longer available.', 'info']],
-    ],
-  ])('%s', async (_, result, toasts) => {
-    exporting(async () => result);
+  test('says nothing after a cancelled dialog', async () => {
+    exporting(async () => ({ status: 'cancelled', requestedCount: 0, exportedCount: 0, missingCount: 0 }));
 
     ui.render({ history: entries }).click('Export all history');
     await settle();
 
-    expect(ui.toasts).toEqual(toasts as typeof ui.toasts);
+    expect(ui.toasts).toEqual([]);
+  });
+
+  test('says how many selected entries were already gone', async () => {
+    const requests = exporting(async () => ({ status: 'saved', requestedCount: 3, exportedCount: 2, missingCount: 1 }));
+
+    ui.render({ history: entries, selectionMode: true, selectedIds: new Set(['a', 'b', 'gone']) }).click('Export selected');
+    await settle();
+
+    expect(requests).toEqual([{ format: 'json', scope: 'selected', ids: ['a', 'b', 'gone'] }]);
+    expect(ui.toasts).toEqual([['Exported 2 of 3 selected entries as JSON; 1 were no longer available.', 'info']]);
   });
 
   test('keeps the selection and says nothing was written when an export fails', async () => {

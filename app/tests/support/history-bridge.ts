@@ -58,10 +58,10 @@ export function connectHistory(
   });
   main.setupIpcHandlers(service);
 
-  let api!: Api;
+  const exposed: Record<string, Api> = {};
   loadWithFakes('src/main/preload/main.ts', {
     electron: {
-      contextBridge: { exposeInMainWorld: (_name: string, exposed: Api) => { api = exposed; } },
+      contextBridge: { exposeInMainWorld: (name: string, value: Api) => { exposed[name] = value; } },
       ipcRenderer: {
         invoke: async (channel: string, ...args: unknown[]) => {
           requests.push(channel);
@@ -78,5 +78,7 @@ export function connectHistory(
     '../../shared/constants.js': constants,
   });
 
+  const api = exposed.murmurMain;
+  if (!api) throw new Error('The preload did not expose murmurMain');
   return { api, requests, dialogs };
 }
