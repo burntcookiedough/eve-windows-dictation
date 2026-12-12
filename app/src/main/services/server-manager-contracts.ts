@@ -24,7 +24,7 @@ export interface GpuFallbackNotice {
   at: string;
 }
 
-export type LifecycleRequestKind = 'start' | 'stop' | 'restart' | 'gpu-fallback' | 'cleanup';
+export type LifecycleRequestKind = 'start' | 'stop' | 'restart' | 'gpu-fallback' | 'gpu-retry' | 'cleanup';
 
 export interface TerminationTarget {
   pid?: number;
@@ -60,6 +60,7 @@ export interface ServerManagerDeps {
   waitForHealth?: (port: number, timeoutMs: number) => Promise<HealthState | null>;
   waitForProcessExit?: (pid: number, timeoutMs: number) => Promise<boolean>;
   readPidFile?: (requireCurrentApp?: boolean) => ServerPidFile | null;
+  readPersistedSettings?: (path: string) => string;
   healthPollIntervalMs?: number;
   monotonicNow?: () => number;
   appVersion?: string;

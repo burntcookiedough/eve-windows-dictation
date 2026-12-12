@@ -232,6 +232,11 @@ const murmurMainAPI = {
     return ipcRenderer.invoke(IPC_CHANNELS.SERVER_RESTART);
   },
 
+  /** Retries GPU after a confirmed engine change while a session CPU fallback is active. */
+  retryGpuAfterEngineChange: (confirmation: { episodeId: string }): Promise<void> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.SERVER_RETRY_GPU, confirmation);
+  },
+
   getServerLogs: (): Promise<ServerLogEntry[]> => {
     return ipcRenderer.invoke(IPC_CHANNELS.SERVER_GET_LOGS);
   },

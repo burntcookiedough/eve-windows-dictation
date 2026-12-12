@@ -693,6 +693,7 @@ describe('main wiring and Svelte rollback behavior', () => {
       getReleaseCheckState: () => ({}),
       setReleaseCheckState: () => {},
       ServerManager: class {
+        setSessionIdleCheck() {}
         setMainWindow() {}
         setPasteReadiness() {}
         async detectExisting() {}

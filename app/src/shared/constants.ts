@@ -66,6 +66,7 @@ export const IPC_CHANNELS = {
   SERVER_START: 'server:start',
   SERVER_STOP: 'server:stop',
   SERVER_RESTART: 'server:restart',
+  SERVER_RETRY_GPU: 'server:retry-gpu',
   SERVER_GET_LOGS: 'server:get-logs',
 
   // Server management - Push (main → renderer)

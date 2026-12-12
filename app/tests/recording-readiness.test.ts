@@ -16,6 +16,12 @@ describe('recordingStartRefusal', () => {
     expect(recordingStartRefusal(ready, true)).toBeNull();
   });
 
+  test.each(['starting', 'stopping', 'stopped'] as const)('a cached ready engine and URL cannot admit while %s', (status) => {
+    const state = { ...ready, status };
+    expect(recordingStartRefusal(state, true)?.code).toBe('connecting');
+    expect(recordingStartRefusal(state, false)).toBeNull();
+  });
+
   test('development never refuses', () => {
     for (const state of [undefined, { status: 'error', managed: false, error: 'Failed to start server' } as const]) {
       expect(recordingStartRefusal(state, false)).toBeNull();

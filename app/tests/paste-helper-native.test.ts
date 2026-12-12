@@ -88,10 +88,14 @@ const NATIVE_API: Record<string, string> = {
     if (Knob("OpenDelayMs") > 0) Thread.Sleep(Knob("OpenDelayMs"));
     if (Knob("CopyOnOpen") != 0) SequenceNow++;
     Call("Open"); return true;`,
+  // Delayed rendering can change the owner while retaining the sequence.
   CloseClipboard: `Call("Close"); Closes++;
-    if (Closes == Knob("ForeignOwnerAtClose")) ClipboardOwnerWindow = new IntPtr(999);
-    if (Closes == Knob("ExtraFormatAtClose")) { Formats.Add(49500); FormatCount++; }
-    if (Closes == Knob("NewTextAtClose")) ClipboardText = "Another app's text";
+    if (Closes == Knob("ForeignOwnerAtClose")) { ClipboardOwnerWindow = new IntPtr(999); SequenceNow++; }
+    if (Closes == Knob("DelayedOwnerAtClose")) ClipboardOwnerWindow = new IntPtr(999);
+    if (Closes == Knob("NullOwnerAtClose")) ClipboardOwnerWindow = IntPtr.Zero;
+    if (Closes == Knob("ExtraFormatAtClose")) { Formats.Add(49500); FormatCount++; SequenceNow++; }
+    if (Closes == Knob("NewTextAtClose")) { ClipboardText = "Another app's text"; SequenceNow++; }
+    if (Closes == Knob("SeqAtClose")) SequenceNow++;
     return true;`,
   EmptyClipboard: `Call("Empty"); if (Knob("EmptyFails") != 0) return false;
     Formats.Clear(); FormatCount = 0; ClipboardText = null; ClipboardOwnerWindow = new IntPtr(555); SequenceNow++; return true;`,
@@ -719,11 +723,17 @@ async function nativeWrite(knobs: Record<string, number> = {}, fields: Record<st
 
 const count = (calls: string[], name: string) => calls.filter(call => call === name).length;
 
-test.skipIf(process.platform !== 'win32')('a matching write compares and replaces under one lock, then proves it owns the result', async () => {
+test.skipIf(process.platform !== 'win32')('a matching write compares, replaces and proves it owns the result under one lock', async () => {
   const { reply, calls, exitCode } = await nativeWrite();
   expect(reply).toEqual({ id: 2, type: 'written', sequence: 79 });
-  expect(calls).toEqual(['Alloc:40', 'Open', 'Seq', 'Empty', 'Set', 'Close', 'Open', 'Owner', 'Enum', 'GetData', 'Seq', 'Close']);
+  expect(calls).toEqual(['Alloc:40', 'Open', 'Seq', 'Empty', 'Set', 'Owner', 'Enum', 'GetData', 'Seq', 'Close', 'Seq', 'Owner']);
   expect(exitCode).toBe(0);
+});
+
+test.skipIf(process.platform !== 'win32')('a sequence that moved after close is proven again under a second lock', async () => {
+  const { reply, calls } = await nativeWrite({ SeqAtClose: 1 });
+  expect(reply).toEqual({ id: 2, type: 'written', sequence: 80 });
+  expect(calls.slice(calls.indexOf('Close'))).toEqual(['Close', 'Seq', 'Open', 'Owner', 'Enum', 'GetData', 'Seq', 'Close']);
 });
 
 test.skipIf(process.platform !== 'win32')('a copy that lands before Eve opens the clipboard is never replaced', async () => {
@@ -747,17 +757,20 @@ test.skipIf(process.platform !== 'win32')('a busy clipboard is retried while the
 test.skipIf(process.platform !== 'win32')('a failed set is reported with the emptied clipboard Eve owns and never echoes the text', async () => {
   const { reply, calls, log } = await nativeWrite({ SetFails: 1 });
   expect(reply).toEqual({ id: 2, type: 'failed', sequence: 78, emptied: true, error: 'set_failed' });
-  expect([count(calls, 'Free'), count(calls, 'Close')]).toEqual([1, 2]);
+  expect([count(calls, 'Free'), count(calls, 'Open'), count(calls, 'Close')]).toEqual([1, 1, 1]);
   expect(JSON.stringify(reply) + log).not.toContain(TEXT);
 });
 
 test.skipIf(process.platform !== 'win32').each([
   ['another app owns the clipboard', { ForeignOwnerAtClose: 1 }],
+  ['a foreign owner takes over at the same sequence', { DelayedOwnerAtClose: 1 }],
+  ['there is no owner at the same sequence', { NullOwnerAtClose: 1 }],
   ['another format was added without taking ownership', { ExtraFormatAtClose: 1 }],
   ['the text was replaced without taking ownership', { NewTextAtClose: 1 }],
 ] as const)('a write is left unproven when %s', async (_case, knobs) => {
-  const { reply } = await nativeWrite(knobs);
+  const { reply, calls } = await nativeWrite(knobs);
   expect(reply).toEqual({ id: 2, type: 'written', sequence: null });
+  expect(count(calls, 'Open')).toBe(2);
 });
 
 test.skipIf(process.platform !== 'win32')('a lock obtained after the deadline writes nothing', async () => {
@@ -807,7 +820,7 @@ test.skipIf(process.platform !== 'win32')('a refused empty never sets data and l
 
 test.skipIf(process.platform !== 'win32')('an unavailable proof lock leaves the write unproven within its own budget', async () => {
   const startedAt = performance.now();
-  const { reply } = await nativeWrite({ BusyAfterClose: 1 });
+  const { reply } = await nativeWrite({ BusyAfterClose: 1, SeqAtClose: 1 });
   expect(reply).toEqual({ id: 2, type: 'written', sequence: null });
   expect(performance.now() - startedAt).toBeLessThan(4000);
 });
@@ -820,7 +833,7 @@ test.skipIf(process.platform !== 'win32')('a failed memory lock fails before the
 
 test.skipIf(process.platform !== 'win32').each([
   ["Eve's last write is still in place", {}, { type: 'written', sequence: 81 }, 2],
-  ['another app took the clipboard', { ForeignOwnerAtClose: 2 }, { type: 'changed', sequence: 79 }, 1],
+  ['another app took the clipboard', { ForeignOwnerAtClose: 1 }, { type: 'changed', sequence: 80 }, 1],
 ] as const)('an owned write when %s', async (_case, knobs, expected, empties) => {
   const helper = await startWriteHelper(knobs);
   await helper.send({ id: 1, type: 'ready' });

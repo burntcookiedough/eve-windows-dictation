@@ -8,6 +8,7 @@ import { IPC_CHANNELS } from '../src/shared/constants';
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const handlersModuleUrl = new URL('../src/main/ipc/handlers.ts', import.meta.url).href;
+const episodeId = '12345678-1234-4123-8123-123456789abc';
 const userDataDir = mkdtempSync(join(tmpdir(), 'eve-server-api-url-'));
 afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
 
@@ -20,6 +21,7 @@ interface FetchedRequest {
 interface IpcServerSettingsProbeResult {
   registeredChannels: string[];
   fetchedRequests: FetchedRequest[];
+  gpuRetries: Array<{ episodeId: string; afterRequests: number }>;
   results: Record<string, { ok: boolean; error?: string }>;
 }
 
@@ -39,6 +41,7 @@ function runServerSettingsIpcProbe(
     const serverState = JSON.parse(process.env.EVE_TEST_SERVER_STATE);
     const handlers = new Map();
     const fetchedRequests = [];
+    const gpuRetries = [];
 
     globalThis.fetch = async (url, init) => {
       fetchedRequests.push({
@@ -84,11 +87,17 @@ function runServerSettingsIpcProbe(
     mock.module('electron', () => ({ ...electronMock, default: electronMock }));
 
     const { setupIpcHandlers } = await import(${JSON.stringify(handlersModuleUrl)});
-    setupIpcHandlers(undefined, serverState ? { getState: () => serverState } : undefined);
+    setupIpcHandlers(undefined, serverState ? {
+      getState: () => serverState,
+      retryGpuAfterEngineChange: (episodeId) => {
+        gpuRetries.push({ episodeId, afterRequests: fetchedRequests.length });
+      },
+    } : undefined);
 
     const targetChannels = [
       ${JSON.stringify(IPC_CHANNELS.GET_SERVER_SETTINGS)},
       ${JSON.stringify(IPC_CHANNELS.UPDATE_SERVER_SETTINGS)},
+      ${JSON.stringify(IPC_CHANNELS.SERVER_RETRY_GPU)},
       ${JSON.stringify(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS)},
     ];
     for (const channel of targetChannels) {
@@ -107,15 +116,24 @@ function runServerSettingsIpcProbe(
       }
     };
 
+    const retryChannel = ${JSON.stringify(IPC_CHANNELS.SERVER_RETRY_GPU)};
+    const episodeId = ${JSON.stringify(episodeId)};
     const results = {
       get: await invoke(${JSON.stringify(IPC_CHANNELS.GET_SERVER_SETTINGS)}),
       update: await invoke(${JSON.stringify(IPC_CHANNELS.UPDATE_SERVER_SETTINGS)}, { whisper_model: 'small' }),
+      retryGpu: await invoke(retryChannel, { episodeId }),
+      retryArray: await invoke(retryChannel, [episodeId]),
+      retryMissing: await invoke(retryChannel, {}),
+      retryType: await invoke(retryChannel, { episodeId: 123 }),
+      retryFormat: await invoke(retryChannel, { episodeId: 'invalid' }),
+      retryExtra: await invoke(retryChannel, { episodeId, whisper_model: 'small' }),
       remove: await invoke(${JSON.stringify(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS)}, { confirmed: true }),
     };
 
     writeFileSync(resultPath, JSON.stringify({
       registeredChannels: targetChannels.filter((channel) => handlers.has(channel)),
       fetchedRequests,
+      gpuRetries,
       results,
     }));
   `;
@@ -141,9 +159,15 @@ function runServerSettingsIpcProbe(
 describe('server API endpoint selection', () => {
   const configured = 'ws://localhost:51717/transcribe';
   const dynamic = 'ws://localhost:51490/transcribe';
+  const retryResults = {
+    retryGpu: { ok: true },
+    ...Object.fromEntries(['retryArray', 'retryMissing', 'retryType', 'retryFormat', 'retryExtra']
+      .map((key) => [key, { ok: false, error: 'Invalid GPU retry confirmation' }])),
+  };
   const expectedChannels = [
     IPC_CHANNELS.GET_SERVER_SETTINGS,
     IPC_CHANNELS.UPDATE_SERVER_SETTINGS,
+    IPC_CHANNELS.SERVER_RETRY_GPU,
     IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS,
   ];
 
@@ -166,6 +190,7 @@ describe('server API endpoint selection', () => {
       expect(packaged.results).toEqual({
         get: { ok: false, error: 'Managed server URL unavailable' },
         update: { ok: false, error: 'Managed server URL unavailable' },
+        ...retryResults,
         remove: { ok: false, error: 'Managed server URL unavailable' },
       });
     }
@@ -177,9 +202,13 @@ describe('server API endpoint selection', () => {
       { url: 'http://localhost:51490/settings', method: 'PATCH', body: JSON.stringify({ whisper_model: 'small' }) },
       { url: 'http://localhost:51490/models/remove-downloaded', method: 'POST', body: null },
     ]);
+    // The PATCH never restarts the server: the server saves an engine change
+    // only after its model loads, so GPU is retried on its own request.
+    expect(packagedRunning.gpuRetries).toEqual([{ episodeId, afterRequests: 2 }]);
     expect(packagedRunning.results).toEqual({
       get: { ok: true },
       update: { ok: true },
+      ...retryResults,
       remove: { ok: true },
     });
 
@@ -193,6 +222,7 @@ describe('server API endpoint selection', () => {
     expect(devFallback.results).toEqual({
       get: { ok: true },
       update: { ok: true },
+      ...retryResults,
       remove: { ok: true },
     });
   });

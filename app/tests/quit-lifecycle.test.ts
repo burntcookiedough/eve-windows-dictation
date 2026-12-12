@@ -340,7 +340,7 @@ function queuedLongClose() {
   const service = { onClose: (handler: () => void) => { close = handler; } };
   const starts: unknown[][] = [];
   const context = {
-    service, transcriptionService: service,
+    service, transcriptionService: service, serverManager: null,
     ...recordingGlobals(),
     session: sessionIn('finalizing', { queued: { hotkeyAt: 9, pasteTarget: null, practice: null } }),
     perfTraceManager: { completeTrace: () => {} }, recordingPerfTraceId: undefined,

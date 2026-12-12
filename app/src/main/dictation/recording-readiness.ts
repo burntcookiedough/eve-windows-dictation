@@ -46,7 +46,7 @@ export function recordingStartRefusal(
     };
   }
 
-  if (!serverState?.wsUrl) {
+  if (serverState?.status !== 'running' || !serverState.wsUrl) {
     return {
       code: 'connecting',
       message: formatReadinessMessage(getReadinessMessage('connecting')),

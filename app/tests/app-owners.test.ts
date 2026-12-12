@@ -12,6 +12,7 @@ const script = mainFunctions('startApplication');
 
 class History { initialize() {} }
 class Server {
+  setSessionIdleCheck() {}
   setMainWindow() {}
   setPasteReadiness() {}
   async detectExisting() {}

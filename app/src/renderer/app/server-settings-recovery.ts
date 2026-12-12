@@ -1,7 +1,7 @@
 import type { ServerStatePayload } from '../../shared/types';
 import { formatReadinessMessage, getReadinessMessage } from '../../shared/readiness-messages';
 
-type SettingsRecoveryState = Pick<ServerStatePayload, 'status' | 'managed' | 'port' | 'wsUrl' | 'version' | 'engineStatus' | 'modelDownload'>;
+type SettingsRecoveryState = Pick<ServerStatePayload, 'status' | 'managed' | 'port' | 'wsUrl' | 'version' | 'engineStatus' | 'modelDownload' | 'restartReason'>;
 
 export interface EnginePreparationLifecycle {
   pending: Record<string, unknown>;
@@ -54,9 +54,8 @@ export function shouldClearServerSettings(
 }
 
 /**
- * Clear renderer-only preparation flags when a managed server leaves running
- * state. Unmanaged development outages clear fetched server data through
- * shouldClearServerSettings, but keep staged settings available for recovery.
+ * Clear interrupted preparation flags when a managed server leaves running.
+ * A GPU retry retains the draft so it can be reconciled with a fresh read.
  */
 export function recoverInterruptedManagedPreparation(
   state: SettingsRecoveryState | null | undefined,
@@ -64,16 +63,17 @@ export function recoverInterruptedManagedPreparation(
 ): ManagedServerPreparationRecovery | null {
   if (!shouldClearServerSettings(state) || state?.managed !== true) return null;
 
+  const preserveDraft = state.restartReason === 'gpu_retry';
   const interrupted = lifecycle.requested
     || lifecycle.active
     || lifecycle.observed
     || lifecycle.applying
-    || Object.keys(lifecycle.pending).length > 0;
+    || (!preserveDraft && Object.keys(lifecycle.pending).length > 0);
 
   if (!interrupted) return null;
 
   return {
-    pending: {},
+    pending: preserveDraft ? lifecycle.pending : {},
     requested: false,
     active: false,
     observed: false,
