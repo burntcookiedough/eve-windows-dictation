@@ -439,3 +439,46 @@ test('health received before Settings resolves cannot overwrite it in a later sy
     expect(probe.snapshot().engineFailureMessage).toBe('');
   } finally { probe.dispose(); }
 });
+
+test('GPU is retried only after the server confirms it saved the engine change, not after the PATCH', async () => {
+  // Like the real server, this one saves an engine change only once its
+  // model has loaded. Until then reads return the previous model.
+  let saved = 'previous';
+  let loaded = false;
+  const retries: Array<{ patch: unknown; savedAtRetry: string }> = [];
+  const probe = createProbe({
+    getServerSettings: async () => ({ ...response(saved), engine_status: loaded ? ready : loading }),
+    updateServerSettings: async () => ({ ...response(saved), reload_started: true, engine_status: loading }),
+    retryGpuAfterEngineChange: async (patch: unknown) => { retries.push({ patch, savedAtRetry: saved }); return null; },
+  }, { requested: false, active: false, observed: false });
+  try {
+    await settle();
+    await probe.apply();
+    probe.status(loading);
+    await settle();
+    expect(probe.snapshot().enginePreparationActive).toBeTrue();
+    expect(retries).toEqual([]);
+
+    saved = 'submitted';
+    loaded = true;
+    probe.status(ready);
+    await settle();
+    await settle();
+    expect(probe.snapshot().pendingEngine).toEqual({});
+    expect(probe.snapshot().engineApplyError).toBe('');
+    expect(retries).toEqual([{ patch: { whisper_model: 'submitted' }, savedAtRetry: 'submitted' }]);
+  } finally { probe.dispose(); }
+});
+
+test('an engine change the server never confirmed does not retry GPU', async () => {
+  const retries: unknown[] = [];
+  const probe = createProbe({
+    getServerSettings: async () => response('other-client'),
+    retryGpuAfterEngineChange: async (patch: unknown) => { retries.push(patch); return null; },
+  }, { observed: false });
+  try {
+    await probe.confirm();
+    expect(probe.snapshot().engineApplyError).not.toBe('');
+    expect(retries).toEqual([]);
+  } finally { probe.dispose(); }
+});

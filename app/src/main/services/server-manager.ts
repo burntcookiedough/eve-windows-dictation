@@ -70,6 +70,9 @@ import { LifecycleQueue } from './server-lifecycle-queue.js';
 
 export type { ServerManagerDeps };
 
+/** Settings that load a new engine; changing one may retry GPU after a CPU fallback. */
+const ENGINE_SETTING_KEYS = ['whisper_model', 'whisper_device', 'whisper_compute_type'] as const;
+
 export class ServerManager {
   constructor(
     private readonly gpuPackManager?: GpuPackManager,
@@ -706,7 +709,8 @@ export class ServerManager {
   }
 
   /**
-   * Restart the server.
+   * Restart the server. An explicit restart ends a session CPU fallback, so
+   * the new server retries GPU once and falls back again if GPU still fails.
    */
   restart(): Promise<void> {
     if (!this.managed && !this.startInFlight) {
@@ -717,8 +721,25 @@ export class ServerManager {
     log.info('Restarting server');
     return this.lifecycle.enqueue('restart', async () => {
       await this.stopOnce();
-      if (!this.cleaningUp) await this.startOnce();
+      if (this.cleaningUp) return;
+      // A server that did not stop keeps the fallback it is running with.
+      if (this.status === 'stopped' || this.status === 'idle') this.gpuFallbackNotice = null;
+      await this.startOnce();
     });
+  }
+
+  /**
+   * Retries GPU after a confirmed engine settings change while a session CPU
+   * fallback is active. The server saves an engine change only once its model
+   * is ready, so call this after confirmation, never right after the PATCH.
+   * A change that selects CPU keeps the fallback server.
+   */
+  retryGpuAfterEngineChange(patch: Record<string, unknown>): Promise<void> {
+    if (!this.gpuFallbackNotice || patch.whisper_device === 'cpu'
+      || !ENGINE_SETTING_KEYS.some((key) => key in patch)) {
+      return Promise.resolve();
+    }
+    return this.restart();
   }
 
   /**
