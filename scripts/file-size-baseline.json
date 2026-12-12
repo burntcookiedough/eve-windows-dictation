@@ -1,7 +1,6 @@
 {
   "app/src/main/index.ts": 990,
   "app/src/main/native/paste-helper.cs": 954,
-  "app/src/main/services/history.ts": 1262,
   "app/src/renderer/app/app.css": 1124,
   "app/src/renderer/app/views/HistoryView.svelte": 1031,
   "app/tests/clipboard.test.ts": 3628,

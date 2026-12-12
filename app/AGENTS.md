@@ -8,6 +8,10 @@
 - Validate renderer requests in the main process before privileged work. Keep packaged server startup on the managed local runtime.
 - Preserve existing user settings, History, and hardware preferences across upgrades. Keep session-only fallback state out of saved settings.
 
+## History
+
+`HistoryService` owns the database connection, entry operations, and retention scheduling. The schema module sets up the connection, transcription schema, and retention metadata. The Insights ledger owns its tables and catch-up timer, and the Insights read model builds the response from ledger and transcription queries. The retention store uses the shared connection and the live session ID set to prune and update the ledger in one transaction.
+
 ## How to verify
 
 From `app/` in Windows PowerShell, run `bun install --frozen-lockfile` on a fresh checkout. Run the relevant focused test file, such as `bun test tests/clipboard.test.ts`. For app source changes, run `bun run typecheck`, `bun run build`, and the full `bun test` before pushing (Electron-backed tests skip locally).

@@ -2,25 +2,8 @@ import Database from 'better-sqlite3';
 import { app } from 'electron';
 import path from 'path';
 import { createLogger } from '../lib/logger.js';
-import {
-  AUTO_RETENTION_MAX_CONSECUTIVE_CATCHUPS,
-  AUTO_RETENTION_MIN_INTERVAL_MS,
-  computeBoundedAutoCutoff,
-  getRetentionCutoffTimestamp,
-  isHistoryRetention,
-  MS_PER_DAY,
-} from '../../shared/history-retention.js';
-import {
-  addLocalDays,
-  buildPhraseStats,
-  countWords,
-  getInsightsRangeDayCount,
-  getLocalDayKey,
-  getLocalDayStart,
-  getRangeStart,
-  sortWordStats,
-  tokenizeInsightWords,
-} from '../../shared/insights.js';
+import { isHistoryRetention, MS_PER_DAY } from '../../shared/history-retention.js';
+import { countWords } from '../../shared/insights.js';
 import type {
   HistoryDeleteResult,
   HistoryFilters,
@@ -30,46 +13,34 @@ import type {
   HistoryRetentionDryRun,
   HistoryRetentionPruneResult,
   HistoryRetentionStatus,
-  InsightSourceEntry,
-  InsightsEntryStat,
   InsightsRange,
   InsightsResponse,
-  InsightsWordStat,
   TranscriptionEntry,
 } from '../../shared/types.js';
 import { SqliteHistoryExportSnapshot, type HistoryExportSnapshot } from './history-export-snapshot.js';
-import {
-  buildSummary,
-  buildTrends,
-  computeCurrentStreak,
-  emptyDailyRow,
-  normalizeDailyRow,
-  safeCount,
-  toEntryStat,
-  type DailyRollupRow,
-} from './history-insights-math.js';
+import { buildInsights } from './history-insights.js';
+import { InsightsLedger } from './history-insights-ledger.js';
 import {
   buildHistoryQuery,
   computeDateGroup,
   deleteEntriesByIds,
-  mapInsightSourceEntry,
   mapTranscriptionEntry,
   selectEntriesByIds,
   TRANSCRIPTION_COLUMNS,
 } from './history-records.js';
+import { HistoryRetentionStore } from './history-retention-store.js';
+import { createRetentionMetaTable, ensureHistorySchema } from './history-schema.js';
 
 export type { HistoryExportSnapshot };
 
-const INSIGHTS_PHRASE_ENTRY_LIMIT = 5000;
+const STARTUP_CATCHUP_LIMIT = 250;
 const log = createLogger('History');
 
 export class HistoryService {
   private db: Database.Database | null = null;
   private dbPath: string;
-  private readonly startupCatchupLimit = 250;
-  private readonly queryCatchupLimit = 1000;
-  private readonly backgroundCatchupLimit = 500;
-  private catchupTimer: ReturnType<typeof setTimeout> | null = null;
+  private ledger: InsightsLedger | null = null;
+  private retentionStore: HistoryRetentionStore | null = null;
   private retentionStartupTimer: ReturnType<typeof setTimeout> | null = null;
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
   private readonly currentSessionEntryIds = new Set<string>();
@@ -79,47 +50,34 @@ export class HistoryService {
   }
 
   initialize(): void {
-    this.db = new Database(this.dbPath);
+    if (this.db) throw new Error('History is already initialized');
 
-    // Enable WAL mode, bounded lock wait, and zero-fill of freed pages on delete.
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('busy_timeout = 2000');
-    this.db.pragma('secure_delete = ON');
+    const db = new Database(this.dbPath);
+    const ledger = new InsightsLedger(db);
+    const retentionStore = new HistoryRetentionStore(db, ledger, this.currentSessionEntryIds);
 
-    // Create table and index
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS transcriptions (
-        id TEXT PRIMARY KEY,
-        timestamp INTEGER NOT NULL,
-        text TEXT NOT NULL,
-        confidence REAL,
-        audioDuration REAL,
-        transcriptionTime INTEGER,
-        wordCount INTEGER,
-        sessionMode TEXT,
-        engine TEXT,
-        model TEXT,
-        device TEXT,
-        computeType TEXT,
-        cudaActive INTEGER,
-        editedAt INTEGER,
-        originalText TEXT
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_timestamp ON transcriptions(timestamp DESC);
-    `);
-
-    this.migrateSchema();
-    this.createInsightsTables();
-    this.createRetentionMetaTable();
-    this.prepareInsightsLedgerMigration();
-    if (this.processPendingInsights(this.startupCatchupLimit) >= this.startupCatchupLimit) {
-      this.scheduleInsightsCatchup();
+    try {
+      ensureHistorySchema(db);
+      ledger.ensureTables();
+      createRetentionMetaTable(db);
+      ledger.prepareMigration();
+      if (ledger.processPending(STARTUP_CATCHUP_LIMIT) >= STARTUP_CATCHUP_LIMIT) {
+        ledger.scheduleCatchup();
+      }
+    } catch (error) {
+      ledger.dispose();
+      db.close();
+      throw error;
     }
+
+    this.db = db;
+    this.ledger = ledger;
+    this.retentionStore = retentionStore;
   }
 
   save(entry: TranscriptionEntry): void {
-    if (!this.db) throw new Error('Database not initialized');
+    const ledger = this.ledger;
+    if (!this.db || !ledger) throw new Error('Database not initialized');
     this.currentSessionEntryIds.add(entry.id);
     const wordCount = entry.wordCount ?? countWords(entry.text);
 
@@ -182,11 +140,11 @@ export class HistoryService {
     // rows without a ledger entry. Aggregates and the ledger must commit together.
     try {
       this.db.transaction(() => {
-        this.addEntryToInsights({ ...entry, wordCount });
+        ledger.add({ ...entry, wordCount });
       })();
     } catch {
       log.error('Could not update Insights after saving History');
-      this.scheduleInsightsCatchup();
+      ledger.scheduleCatchup();
     }
   }
 
@@ -242,7 +200,8 @@ export class HistoryService {
   }
 
   deleteMany(ids: string[]): HistoryDeleteResult {
-    if (!this.db) throw new Error('Database not initialized');
+    const ledger = this.ledger;
+    if (!this.db || !ledger) throw new Error('Database not initialized');
 
     const requestedIds = [...new Set(ids.filter((id) => id.length > 0))];
     if (requestedIds.length === 0) {
@@ -260,7 +219,7 @@ export class HistoryService {
       const missingIds = selectedIds.filter((id) => !existingIds.has(id));
       const deletedCount = deleteEntriesByIds(this.db!, selectedIds);
 
-      this.removeEntriesFromInsightsWithinTransaction(existing);
+      ledger.removeWithinTransaction(existing);
 
       const deletedIds = selectedIds.filter((id) => existingIds.has(id));
       return {
@@ -293,99 +252,18 @@ export class HistoryService {
   }
 
   getRetentionStatus(retention: HistoryRetention, now = Date.now()): HistoryRetentionStatus {
-    if (!this.db) throw new Error('Database not initialized');
-    const lastAutoCutoff = this.getRetentionMetaNullablePositiveInt('last_auto_cutoff');
-    const lastAutoRunAt = this.getRetentionMetaNullablePositiveInt('last_auto_run_at');
-    if (retention === 'forever') {
-      return {
-        retention,
-        lastAutoCutoff: null,
-        lastAutoRunAt: null,
-        catchingUp: false,
-        paused: false,
-      };
-    }
-
-    if (lastAutoCutoff === null) {
-      return {
-        retention,
-        lastAutoCutoff: null,
-        lastAutoRunAt,
-        catchingUp: false,
-        paused: true,
-        pauseReason: 'missing_cutoff',
-      };
-    }
-
-    if (lastAutoRunAt !== null && lastAutoRunAt > now) {
-      return {
-        retention,
-        lastAutoCutoff,
-        lastAutoRunAt,
-        catchingUp: false,
-        paused: true,
-        pauseReason: 'clock_jump',
-      };
-    }
-
-    const paused = this.isRetentionPaused();
-    if (paused) {
-      return {
-        retention,
-        lastAutoCutoff,
-        lastAutoRunAt,
-        catchingUp: false,
-        paused: true,
-        pauseReason: 'clock_jump',
-      };
-    }
-
-    const targetCutoff = getRetentionCutoffTimestamp(retention, now);
-    const persistedCatchingUp = this.getRetentionMetaNonNegativeInt('retention_catching_up') === 1;
-    const catchingUp =
-      persistedCatchingUp &&
-      targetCutoff !== null &&
-      targetCutoff > lastAutoCutoff &&
-      this.hasRemainingExpiredEntries(targetCutoff, true);
-
-    return {
-      retention,
-      lastAutoCutoff,
-      lastAutoRunAt,
-      catchingUp,
-      paused: false,
-    };
+    if (!this.retentionStore) throw new Error('Database not initialized');
+    return this.retentionStore.status(retention, now);
   }
 
   clearAutoRetentionState(): void {
-    if (!this.db) throw new Error('Database not initialized');
-    this.setLastAutoCutoff(null);
-    this.deleteRetentionMetaKey('last_auto_run_at');
-    this.setRetentionMetaInt('consecutive_catchups', 0);
-    this.setRetentionMetaInt('retention_paused', 0);
-    this.setRetentionMetaInt('retention_catching_up', 0);
+    if (!this.retentionStore) throw new Error('Database not initialized');
+    this.retentionStore.clearAutoState();
   }
 
   previewRetention(retention: HistoryRetention, now = Date.now()): HistoryRetentionDryRun {
-    if (!this.db) throw new Error('Database not initialized');
-    const cutoffTimestamp = getRetentionCutoffTimestamp(retention, now);
-    if (cutoffTimestamp === null) {
-      return {
-        retention,
-        cutoffTimestamp: null,
-        expiredCount: 0,
-      };
-    }
-
-    const countRow = this.db.prepare(
-      'SELECT COUNT(*) AS count FROM transcriptions WHERE timestamp <= @cutoffTimestamp'
-    ).get({ cutoffTimestamp }) as { count: number };
-
-    return {
-      retention,
-      cutoffTimestamp,
-      expiredCount: countRow.count,
-    };
+    if (!this.retentionStore) throw new Error('Database not initialized');
+    return this.retentionStore.preview(retention, now);
   }
 
   pruneExpiredEntries(
@@ -393,206 +271,8 @@ export class HistoryService {
     now = Date.now(),
     options: { automatic?: boolean; cutoffTimestamp?: number | null } = {},
   ): HistoryRetentionPruneResult {
-    if (!this.db) throw new Error('Database not initialized');
-    if (retention === 'forever') {
-      return {
-        retention,
-        deletedCount: 0,
-        deletedIds: [],
-        effectiveCutoff: null,
-        targetCutoff: null,
-        catchingUp: false,
-        paused: false,
-        skippedReason: 'retention_forever',
-      };
-    }
-
-    const automatic = options.automatic === true;
-    const targetCutoff = getRetentionCutoffTimestamp(retention, now);
-    if (automatic && targetCutoff === null) {
-      return {
-        retention,
-        deletedCount: 0,
-        deletedIds: [],
-        effectiveCutoff: null,
-        targetCutoff: null,
-        catchingUp: false,
-        paused: false,
-        skippedReason: 'invalid_clock',
-      };
-    }
-
-    const prune = this.db.transaction((): HistoryRetentionPruneResult => {
-      let effectiveCutoff: number | null;
-      let persistedCheckpoint: number | null = null;
-      let boundedCatchingUp = false;
-
-      if (automatic) {
-        const lastAutoCutoff = this.getRetentionMetaNullablePositiveInt('last_auto_cutoff');
-        if (lastAutoCutoff === null) {
-          return {
-            retention,
-            deletedCount: 0,
-            deletedIds: [],
-            effectiveCutoff: null,
-            targetCutoff,
-            catchingUp: false,
-            paused: true,
-            pauseReason: 'missing_cutoff',
-            skippedReason: 'missing_last_auto_cutoff',
-          };
-        }
-
-        if (this.isRetentionPaused()) {
-          return {
-            retention,
-            deletedCount: 0,
-            deletedIds: [],
-            effectiveCutoff: lastAutoCutoff,
-            targetCutoff,
-            catchingUp: false,
-            paused: true,
-            pauseReason: 'clock_jump',
-            skippedReason: 'paused_needs_confirmation',
-          };
-        }
-
-        const lastAutoRunAt = this.getRetentionMetaNullablePositiveInt('last_auto_run_at');
-        if (lastAutoRunAt !== null) {
-          if (lastAutoRunAt > now) {
-            this.setRetentionMetaInt('retention_catching_up', 0);
-            return {
-              retention,
-              deletedCount: 0,
-              deletedIds: [],
-              effectiveCutoff: lastAutoCutoff,
-              targetCutoff,
-              catchingUp: false,
-              paused: true,
-              pauseReason: 'clock_jump',
-              skippedReason: 'cooldown_future_clock',
-            };
-          }
-          const persistedCatchingUp =
-            this.getRetentionMetaNonNegativeInt('retention_catching_up') === 1 &&
-            targetCutoff! > lastAutoCutoff &&
-            this.hasRemainingExpiredEntries(targetCutoff!, true);
-          if (now - lastAutoRunAt < AUTO_RETENTION_MIN_INTERVAL_MS) {
-            return {
-              retention,
-              deletedCount: 0,
-              deletedIds: [],
-              effectiveCutoff: lastAutoCutoff,
-              targetCutoff,
-              catchingUp: persistedCatchingUp,
-              paused: false,
-              skippedReason: 'cooldown_active',
-            };
-          }
-        }
-
-        if (targetCutoff! <= lastAutoCutoff) {
-          // Prune any eligible prior-session rows up through targetCutoff while keeping the higher checkpoint unchanged.
-          effectiveCutoff = targetCutoff!;
-          persistedCheckpoint = lastAutoCutoff;
-          boundedCatchingUp = false;
-        } else {
-          const bounded = computeBoundedAutoCutoff(targetCutoff!, lastAutoCutoff);
-          effectiveCutoff = bounded.effectiveCutoff;
-          persistedCheckpoint = effectiveCutoff;
-          boundedCatchingUp = bounded.catchingUp;
-        }
-      } else {
-        effectiveCutoff = options.cutoffTimestamp !== undefined ? options.cutoffTimestamp : targetCutoff;
-        persistedCheckpoint = effectiveCutoff;
-        if (effectiveCutoff === null || !Number.isFinite(effectiveCutoff)) {
-          return {
-            retention,
-            deletedCount: 0,
-            deletedIds: [],
-            effectiveCutoff: null,
-            targetCutoff,
-            catchingUp: false,
-            paused: false,
-            skippedReason: 'invalid_clock',
-          };
-        }
-      }
-
-      const expired = this.db!.prepare(`
-        SELECT ${TRANSCRIPTION_COLUMNS}
-        FROM transcriptions
-        WHERE timestamp <= @effectiveCutoff
-        ORDER BY timestamp ASC, id ASC
-      `).all({ effectiveCutoff }).map(mapTranscriptionEntry);
-
-      // Never auto-delete entries created during the current app session.
-      const candidates = automatic
-        ? expired.filter((entry) => !this.currentSessionEntryIds.has(entry.id))
-        : expired;
-
-      const candidateIds = candidates.map((entry) => entry.id);
-      const deletedCount = deleteEntriesByIds(this.db!, candidateIds);
-
-      if (candidates.length > 0) {
-        // Keep Insights rollups, word counts, and processed-entry ledger consistent
-        // with retained transcriptions in the same transaction.
-        this.removeEntriesFromInsightsWithinTransaction(candidates);
-      }
-
-      const finalCheckpoint = persistedCheckpoint ?? effectiveCutoff;
-      this.setLastAutoCutoff(finalCheckpoint);
-
-      if (automatic) {
-        this.setRetentionMetaInt('last_auto_run_at', now);
-        // Bounds a single sequence of consecutive catch-up passes (> 48h behind) to 3 x 48h (6 days)
-        // of oldest retained entries before pausing; smaller per-pass clock drifts (< 48h) reset the streak.
-        const nextStreak = boundedCatchingUp
-          ? this.getRetentionMetaNonNegativeInt('consecutive_catchups') + 1
-          : 0;
-        const pausedNow = nextStreak >= AUTO_RETENTION_MAX_CONSECUTIVE_CATCHUPS;
-        this.setRetentionMetaInt('consecutive_catchups', nextStreak);
-        this.setRetentionMetaInt('retention_paused', pausedNow ? 1 : 0);
-        const uiCatchingUp = !pausedNow && boundedCatchingUp && this.hasRemainingExpiredEntries(targetCutoff!, true);
-        this.setRetentionMetaInt('retention_catching_up', uiCatchingUp ? 1 : 0);
-
-        return {
-          retention,
-          deletedCount,
-          deletedIds: candidateIds,
-          effectiveCutoff: finalCheckpoint,
-          targetCutoff,
-          catchingUp: uiCatchingUp,
-          paused: pausedNow,
-          ...(pausedNow ? { pauseReason: 'clock_jump' as const } : {}),
-        };
-      }
-
-      this.deleteRetentionMetaKey('last_auto_run_at');
-      this.setRetentionMetaInt('consecutive_catchups', 0);
-      this.setRetentionMetaInt('retention_paused', 0);
-      this.setRetentionMetaInt('retention_catching_up', 0);
-
-      return {
-        retention,
-        deletedCount,
-        deletedIds: candidateIds,
-        effectiveCutoff: finalCheckpoint,
-        targetCutoff,
-        catchingUp: false,
-        paused: false,
-      };
-    });
-
-    const outcome = prune.immediate();
-    if (outcome.deletedCount > 0) {
-      try {
-        this.db.pragma('wal_checkpoint(PASSIVE)');
-      } catch {
-        // Best-effort WAL checkpoint that never blocks active export read snapshots.
-      }
-    }
-    return outcome;
+    if (!this.retentionStore) throw new Error('Database not initialized');
+    return this.retentionStore.prune(retention, now, options);
   }
 
   startRetentionSchedule(
@@ -655,165 +335,18 @@ export class HistoryService {
     this.retentionTimer.unref?.();
   }
 
-  private createRetentionMetaTable(): void {
-    if (!this.db) throw new Error('Database not initialized');
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS history_retention_meta (
-        key TEXT PRIMARY KEY,
-        value INTEGER NOT NULL
-      );
-    `);
-  }
-
-  private hasRemainingExpiredEntries(cutoffTimestamp: number, excludeCurrentSession: boolean): boolean {
-    if (!this.db || !Number.isFinite(cutoffTimestamp)) return false;
-    if (!excludeCurrentSession || this.currentSessionEntryIds.size === 0) {
-      const row = this.db.prepare(
-        'SELECT 1 AS found FROM transcriptions WHERE timestamp <= @cutoffTimestamp LIMIT 1'
-      ).get({ cutoffTimestamp }) as { found: number } | undefined;
-      return row !== undefined;
-    }
-    const rows = this.db.prepare(
-      'SELECT id FROM transcriptions WHERE timestamp <= @cutoffTimestamp'
-    ).all({ cutoffTimestamp }) as Array<{ id: string }>;
-    return rows.some((row) => !this.currentSessionEntryIds.has(row.id));
-  }
-
-  private getRetentionMetaNullablePositiveInt(key: string): number | null {
-    if (!this.db) throw new Error('Database not initialized');
-    const row = this.db.prepare('SELECT value FROM history_retention_meta WHERE key = @key').get({ key }) as
-      | { value: unknown }
-      | undefined;
-    return row && typeof row.value === 'number' && Number.isSafeInteger(row.value) && row.value > 0
-      ? row.value
-      : null;
-  }
-
-  private getRetentionMetaNonNegativeInt(key: string): number {
-    if (!this.db) throw new Error('Database not initialized');
-    const row = this.db.prepare('SELECT value FROM history_retention_meta WHERE key = @key').get({ key }) as
-      | { value: unknown }
-      | undefined;
-    return row && typeof row.value === 'number' && Number.isSafeInteger(row.value) && row.value >= 0
-      ? row.value
-      : 0;
-  }
-
-  private isRetentionPaused(): boolean {
-    if (!this.db) throw new Error('Database not initialized');
-    const row = this.db.prepare("SELECT value FROM history_retention_meta WHERE key = 'retention_paused'").get() as
-      | { value: unknown }
-      | undefined;
-    if (!row) return false;
-    return !(typeof row.value === 'number' && Number.isSafeInteger(row.value) && row.value === 0);
-  }
-
-  private setRetentionMetaInt(key: string, value: number): void {
-    if (!this.db) throw new Error('Database not initialized');
-    const normalized = Number.isFinite(value) ? Math.floor(value) : 0;
-    this.db.prepare(`
-      INSERT INTO history_retention_meta (key, value)
-      VALUES (@key, @value)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value
-    `).run({ key, value: normalized });
-  }
-
-  private deleteRetentionMetaKey(key: string): void {
-    if (!this.db) throw new Error('Database not initialized');
-    this.db.prepare('DELETE FROM history_retention_meta WHERE key = @key').run({ key });
-  }
-
-  private setLastAutoCutoff(cutoff: number | null): void {
-    if (!this.db) throw new Error('Database not initialized');
-    if (cutoff === null || !Number.isFinite(cutoff)) {
-      this.deleteRetentionMetaKey('last_auto_cutoff');
-      return;
-    }
-    this.setRetentionMetaInt('last_auto_cutoff', cutoff);
-  }
-
   getInsights(range: InsightsRange, now = Date.now()): InsightsResponse {
-    if (!this.db) throw new Error('Database not initialized');
-    if (this.processPendingInsights(this.queryCatchupLimit) >= this.queryCatchupLimit) {
-      this.scheduleInsightsCatchup();
-    }
-
-    const generatedAt = Number.isFinite(now) ? now : Date.now();
-    const rangeStart = getRangeStart(range, generatedAt);
-    const dayStart = rangeStart === null ? null : getLocalDayKey(rangeStart);
-    const rows = this.getDailyRows(dayStart);
-    const trends = buildTrends(rows, range, generatedAt);
-    const summary = buildSummary(rows);
-    const indexing = this.getIndexingStatus();
-    const commonWords = this.getCommonWords(dayStart, 18);
-    const sourceEntries = this.getSourceEntries(rangeStart, INSIGHTS_PHRASE_ENTRY_LIMIT);
-    const commonPhrases = buildPhraseStats(sourceEntries, 12);
-    const longestEntries = this.getLongestEntries(rangeStart, 5);
-    const slowestEntries = this.getSlowestEntries(rangeStart, 5);
-
-    const response: InsightsResponse = {
-      range,
-      generatedAt,
-      hasData: summary.totalDictations > 0,
-      indexing,
-      summary,
-      trends,
-      commonWords,
-      commonPhrases,
-      longestEntries,
-      slowestEntries,
-    };
-
-    if (!indexing.isIndexing) {
-      response.hourlyDictations = this.getHourlyDictations(rangeStart);
-      response.yearActivity = this.getYearActivity(generatedAt);
-      response.currentStreakDays = computeCurrentStreak(this.getDailyRows(null), generatedAt);
-      if (range !== 'all') {
-        response.previousPeriodWords = this.getPreviousPeriodWords(range, generatedAt);
-      }
-      const fastestEntry = this.getFastestEntry(rangeStart);
-      if (fastestEntry) response.fastestEntry = fastestEntry;
-    }
-
-    return response;
+    if (!this.db || !this.ledger) throw new Error('Database not initialized');
+    return buildInsights(this.db, this.ledger, range, now);
   }
 
   rebuildInsights(): void {
-    if (!this.db) throw new Error('Database not initialized');
-
-    const rows = this.db.prepare(`
-      SELECT ${TRANSCRIPTION_COLUMNS}
-      FROM transcriptions
-    `).all().map(mapTranscriptionEntry);
-
-    const reset = this.db.transaction((entries: TranscriptionEntry[]) => {
-      this.db!.prepare('DELETE FROM insights_daily_rollups').run();
-      this.db!.prepare('DELETE FROM insights_word_counts').run();
-      this.db!.prepare('DELETE FROM insights_processed_entries').run();
-
-      const updateWords = this.db!.prepare(`
-        UPDATE transcriptions
-        SET wordCount = @wordCount
-        WHERE id = @id
-      `);
-
-      for (const entry of entries) {
-        const wordCount = entry.wordCount ?? countWords(entry.text);
-        if (entry.wordCount !== wordCount) {
-          updateWords.run({ id: entry.id, wordCount });
-        }
-        this.addEntryToInsights({ ...entry, wordCount });
-      }
-    });
-
-    reset(rows);
+    if (!this.ledger) throw new Error('Database not initialized');
+    this.ledger.rebuild();
   }
 
   close(): void {
-    if (this.catchupTimer) {
-      clearTimeout(this.catchupTimer);
-      this.catchupTimer = null;
-    }
+    this.ledger?.dispose();
     if (this.retentionStartupTimer) {
       clearTimeout(this.retentionStartupTimer);
       this.retentionStartupTimer = null;
@@ -825,438 +358,8 @@ export class HistoryService {
     if (this.db) {
       this.db.close();
       this.db = null;
+      this.retentionStore = null;
+      this.ledger = null;
     }
-  }
-
-  private migrateSchema(): void {
-    if (!this.db) throw new Error('Database not initialized');
-    const columns = new Set(
-      (this.db.prepare('PRAGMA table_info(transcriptions)').all() as Array<{ name: string }>)
-        .map((column) => column.name)
-    );
-
-    const migrations: Array<[string, string]> = [
-      ['wordCount', 'ALTER TABLE transcriptions ADD COLUMN wordCount INTEGER'],
-      ['sessionMode', 'ALTER TABLE transcriptions ADD COLUMN sessionMode TEXT'],
-      ['engine', 'ALTER TABLE transcriptions ADD COLUMN engine TEXT'],
-      ['model', 'ALTER TABLE transcriptions ADD COLUMN model TEXT'],
-      ['device', 'ALTER TABLE transcriptions ADD COLUMN device TEXT'],
-      ['computeType', 'ALTER TABLE transcriptions ADD COLUMN computeType TEXT'],
-      ['cudaActive', 'ALTER TABLE transcriptions ADD COLUMN cudaActive INTEGER'],
-    ];
-
-    for (const [column, sql] of migrations) {
-      if (!columns.has(column)) {
-        this.db.exec(sql);
-      }
-    }
-  }
-
-  private createInsightsTables(): void {
-    if (!this.db) throw new Error('Database not initialized');
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS insights_daily_rollups (
-        day TEXT PRIMARY KEY,
-        dictations INTEGER NOT NULL,
-        words INTEGER NOT NULL,
-        audioSeconds REAL NOT NULL,
-        processingMs INTEGER NOT NULL,
-        confidenceSum REAL NOT NULL,
-        confidenceCount INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS insights_word_counts (
-        day TEXT NOT NULL,
-        word TEXT NOT NULL,
-        count INTEGER NOT NULL,
-        PRIMARY KEY (day, word)
-      );
-
-      CREATE TABLE IF NOT EXISTS insights_processed_entries (
-        id TEXT PRIMARY KEY,
-        processedAt INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_insights_word_counts_word ON insights_word_counts(word);
-    `);
-  }
-
-  private prepareInsightsLedgerMigration(): void {
-    if (!this.db) throw new Error('Database not initialized');
-    const processed = this.db.prepare('SELECT COUNT(*) as count FROM insights_processed_entries').get() as { count: number };
-    if (processed.count > 0) return;
-
-    const rollups = this.db.prepare('SELECT COUNT(*) as count FROM insights_daily_rollups').get() as { count: number };
-    const words = this.db.prepare('SELECT COUNT(*) as count FROM insights_word_counts').get() as { count: number };
-    if (rollups.count === 0 && words.count === 0) return;
-
-    this.db.prepare('DELETE FROM insights_daily_rollups').run();
-    this.db.prepare('DELETE FROM insights_word_counts').run();
-  }
-
-  private addEntryToInsights(entry: TranscriptionEntry): void {
-    if (!this.db) throw new Error('Database not initialized');
-    const wordCount = entry.wordCount ?? countWords(entry.text);
-    const day = getLocalDayKey(entry.timestamp);
-    const confidence = Number.isFinite(entry.confidence) ? entry.confidence : 0;
-    const confidenceCount = Number.isFinite(entry.confidence) ? 1 : 0;
-
-    this.db.prepare(`
-      INSERT INTO insights_daily_rollups (
-        day,
-        dictations,
-        words,
-        audioSeconds,
-        processingMs,
-        confidenceSum,
-        confidenceCount
-      )
-      VALUES (@day, 1, @words, @audioSeconds, @processingMs, @confidenceSum, @confidenceCount)
-      ON CONFLICT(day) DO UPDATE SET
-        dictations = dictations + excluded.dictations,
-        words = words + excluded.words,
-        audioSeconds = audioSeconds + excluded.audioSeconds,
-        processingMs = processingMs + excluded.processingMs,
-        confidenceSum = confidenceSum + excluded.confidenceSum,
-        confidenceCount = confidenceCount + excluded.confidenceCount
-    `).run({
-      day,
-      words: wordCount,
-      audioSeconds: entry.audioDuration || 0,
-      processingMs: entry.transcriptionTime || 0,
-      confidenceSum: confidence,
-      confidenceCount,
-    });
-
-    const counts = new Map<string, number>();
-    for (const word of tokenizeInsightWords(entry.text)) {
-      counts.set(word, (counts.get(word) ?? 0) + 1);
-    }
-
-    const stmt = this.db.prepare(`
-      INSERT INTO insights_word_counts (day, word, count)
-      VALUES (@day, @word, @count)
-      ON CONFLICT(day, word) DO UPDATE SET
-        count = count + excluded.count
-    `);
-
-    for (const [word, count] of counts) {
-      stmt.run({ day, word, count });
-    }
-
-    this.db.prepare(`
-      INSERT INTO insights_processed_entries (id, processedAt)
-      VALUES (@id, @processedAt)
-      ON CONFLICT(id) DO UPDATE SET processedAt = excluded.processedAt
-    `).run({
-      id: entry.id,
-      processedAt: Date.now(),
-    });
-  }
-
-  private removeEntriesFromInsightsWithinTransaction(entries: TranscriptionEntry[]): void {
-    if (!this.db) throw new Error('Database not initialized');
-    if (entries.length === 0) return;
-
-    const wasProcessed = this.db.prepare(`
-      SELECT 1 FROM insights_processed_entries WHERE id = @id
-    `);
-
-    const updateRollup = this.db.prepare(`
-      UPDATE insights_daily_rollups
-      SET
-        dictations = MAX(dictations - 1, 0),
-        words = MAX(words - @words, 0),
-        audioSeconds = MAX(audioSeconds - @audioSeconds, 0),
-        processingMs = MAX(processingMs - @processingMs, 0),
-        confidenceSum = MAX(confidenceSum - @confidenceSum, 0),
-        confidenceCount = MAX(confidenceCount - @confidenceCount, 0)
-      WHERE day = @day
-    `);
-
-    const decrementWord = this.db.prepare(`
-      UPDATE insights_word_counts
-      SET count = MAX(count - @count, 0)
-      WHERE day = @day AND word = @word
-    `);
-
-    const deleteZeroWords = this.db.prepare(
-      'DELETE FROM insights_word_counts WHERE day = @day AND count <= 0'
-    );
-    const deleteZeroRollup = this.db.prepare(
-      'DELETE FROM insights_daily_rollups WHERE day = @day AND dictations <= 0'
-    );
-    const deleteProcessed = this.db.prepare(
-      'DELETE FROM insights_processed_entries WHERE id = @id'
-    );
-
-    for (const entry of entries) {
-      if (!wasProcessed.get({ id: entry.id })) continue;
-
-      const wordCount = entry.wordCount ?? countWords(entry.text);
-      const day = getLocalDayKey(entry.timestamp);
-      const confidence = Number.isFinite(entry.confidence) ? entry.confidence : 0;
-      const confidenceCount = Number.isFinite(entry.confidence) ? 1 : 0;
-
-      updateRollup.run({
-        day,
-        words: wordCount,
-        audioSeconds: entry.audioDuration || 0,
-        processingMs: entry.transcriptionTime || 0,
-        confidenceSum: confidence,
-        confidenceCount,
-      });
-
-      const counts = new Map<string, number>();
-      for (const word of tokenizeInsightWords(entry.text)) {
-        counts.set(word, (counts.get(word) ?? 0) + 1);
-      }
-
-      for (const [word, count] of counts) {
-        decrementWord.run({ day, word, count });
-      }
-
-      deleteZeroWords.run({ day });
-      deleteZeroRollup.run({ day });
-      deleteProcessed.run({ id: entry.id });
-    }
-  }
-
-  private processPendingInsights(limit: number): number {
-    if (!this.db) throw new Error('Database not initialized');
-    if (limit <= 0) return 0;
-
-    const rows = this.db.prepare(`
-      SELECT
-        t.id,
-        t.timestamp,
-        t.text,
-        t.confidence,
-        t.audioDuration,
-        t.transcriptionTime,
-        t.wordCount,
-        t.sessionMode,
-        t.engine,
-        t.model,
-        t.device,
-        t.computeType,
-        t.cudaActive,
-        t.editedAt,
-        t.originalText
-      FROM transcriptions t
-      LEFT JOIN insights_processed_entries p ON p.id = t.id
-      WHERE p.id IS NULL
-      ORDER BY t.timestamp ASC
-      LIMIT @limit
-    `).all({ limit }).map(mapTranscriptionEntry);
-
-    if (rows.length === 0) return 0;
-
-    const catchup = this.db.transaction((entries: TranscriptionEntry[]) => {
-      const updateWords = this.db!.prepare(`
-        UPDATE transcriptions
-        SET wordCount = @wordCount
-        WHERE id = @id
-      `);
-
-      for (const entry of entries) {
-        const wordCount = entry.wordCount ?? countWords(entry.text);
-        if (entry.wordCount !== wordCount) {
-          updateWords.run({ id: entry.id, wordCount });
-        }
-        this.addEntryToInsights({ ...entry, wordCount });
-      }
-    });
-
-    catchup(rows);
-    return rows.length;
-  }
-
-  private getIndexingStatus(): InsightsResponse['indexing'] {
-    if (!this.db) throw new Error('Database not initialized');
-    const total = this.db.prepare('SELECT COUNT(*) as count FROM transcriptions').get() as { count: number };
-    const processed = this.db.prepare('SELECT COUNT(*) as count FROM insights_processed_entries').get() as { count: number };
-
-    return {
-      isIndexing: processed.count < total.count,
-      processedEntries: Math.min(processed.count, total.count),
-      totalEntries: total.count,
-    };
-  }
-
-  private scheduleInsightsCatchup(): void {
-    if (this.catchupTimer || !this.db) return;
-
-    this.catchupTimer = setTimeout(() => {
-      this.catchupTimer = null;
-      if (!this.db) return;
-
-      try {
-        const processed = this.processPendingInsights(this.backgroundCatchupLimit);
-        if (processed >= this.backgroundCatchupLimit) {
-          this.scheduleInsightsCatchup();
-        }
-      } catch {
-        // A later explicit rebuild or insights query can retry catch-up.
-      }
-    }, 50);
-  }
-
-  private getDailyRows(dayStart: string | null): DailyRollupRow[] {
-    if (!this.db) throw new Error('Database not initialized');
-    if (dayStart === null) {
-      return (this.db.prepare(`
-        SELECT day, dictations, words, audioSeconds, processingMs, confidenceSum, confidenceCount
-        FROM insights_daily_rollups
-        ORDER BY day ASC
-      `).all() as DailyRollupRow[]).map(normalizeDailyRow);
-    }
-
-    return (this.db.prepare(`
-      SELECT day, dictations, words, audioSeconds, processingMs, confidenceSum, confidenceCount
-      FROM insights_daily_rollups
-      WHERE day >= @dayStart
-      ORDER BY day ASC
-    `).all({ dayStart }) as DailyRollupRow[]).map(normalizeDailyRow);
-  }
-
-  private getYearActivity(now: number): Array<{ date: string; words: number; dictations: number }> {
-    if (!this.db) throw new Error('Database not initialized');
-    const today = getLocalDayStart(now);
-    const mondayOffset = (new Date(today).getDay() + 6) % 7;
-    const start = addLocalDays(addLocalDays(today, -52 * 7), -mondayOffset);
-    const rows = this.getDailyRows(getLocalDayKey(start));
-    const rowByDay = new Map(rows.map((row) => [row.day, row]));
-    const activity: Array<{ date: string; words: number; dictations: number }> = [];
-
-    for (let day = start; day <= today; day = addLocalDays(day, 1)) {
-      const date = getLocalDayKey(day);
-      const row = rowByDay.get(date) ?? emptyDailyRow(date);
-      activity.push({ date, words: row.words, dictations: row.dictations });
-    }
-
-    return activity;
-  }
-
-  private getHourlyDictations(rangeStart: number | null): number[] {
-    if (!this.db) throw new Error('Database not initialized');
-    const whereClause = rangeStart === null ? '' : 'WHERE timestamp >= @rangeStart';
-    const params = rangeStart === null ? {} : { rangeStart };
-    const rows = this.db.prepare(`
-      SELECT
-        CAST(strftime('%H', timestamp / 1000.0, 'unixepoch', 'localtime') AS INTEGER) AS hour,
-        COUNT(*) AS dictations
-      FROM transcriptions
-      ${whereClause}
-      GROUP BY hour
-    `).all(params) as Array<{ hour: number | null; dictations: number }>;
-    const counts = Array.from({ length: 24 }, () => 0);
-
-    for (const row of rows) {
-      if (row.hour !== null && row.hour >= 0 && row.hour < counts.length) {
-        counts[row.hour] = safeCount(row.dictations);
-      }
-    }
-
-    return counts;
-  }
-
-  private getPreviousPeriodWords(range: Exclude<InsightsRange, 'all'>, now: number): number {
-    if (!this.db) throw new Error('Database not initialized');
-    const currentStart = getRangeStart(range, now);
-    if (currentStart === null) return 0;
-    const previousStart = getLocalDayKey(addLocalDays(currentStart, -getInsightsRangeDayCount(range)));
-    const currentStartKey = getLocalDayKey(currentStart);
-    const row = this.db.prepare(`
-      SELECT COALESCE(SUM(words), 0) AS words
-      FROM insights_daily_rollups
-      WHERE day >= @previousStart AND day < @currentStart
-    `).get({ previousStart, currentStart: currentStartKey }) as { words: number } | undefined;
-    return safeCount(Number(row?.words ?? 0));
-  }
-
-  private getFastestEntry(rangeStart: number | null): InsightsEntryStat | undefined {
-    if (!this.db) throw new Error('Database not initialized');
-    const whereClause = rangeStart === null ? '' : 'AND timestamp >= @rangeStart';
-    const params = rangeStart === null ? {} : { rangeStart };
-    const row = this.db.prepare(`
-      SELECT id, timestamp, text, confidence, audioDuration, transcriptionTime, wordCount
-      FROM transcriptions
-      WHERE COALESCE(wordCount, 0) > 0
-        AND COALESCE(audioDuration, 0) > 0
-        ${whereClause}
-      ORDER BY (wordCount / (audioDuration / 60.0)) DESC, timestamp DESC, id DESC
-      LIMIT 1
-    `).get(params);
-    return row ? toEntryStat(mapInsightSourceEntry(row)) : undefined;
-  }
-
-  private getCommonWords(dayStart: string | null, limit: number): InsightsWordStat[] {
-    if (!this.db) throw new Error('Database not initialized');
-    const rows = dayStart === null
-      ? this.db.prepare(`
-          SELECT word, SUM(count) as count
-          FROM insights_word_counts
-          GROUP BY word
-          ORDER BY count DESC, word ASC
-          LIMIT @limit
-        `).all({ limit }) as Array<{ word: string; count: number }>
-      : this.db.prepare(`
-          SELECT word, SUM(count) as count
-          FROM insights_word_counts
-          WHERE day >= @dayStart
-          GROUP BY word
-          ORDER BY count DESC, word ASC
-          LIMIT @limit
-        `).all({ dayStart, limit }) as Array<{ word: string; count: number }>;
-
-    return sortWordStats(new Map(rows.map((row) => [row.word, row.count])), limit);
-  }
-
-  private getSourceEntries(rangeStart: number | null, limit: number): InsightSourceEntry[] {
-    if (!this.db) throw new Error('Database not initialized');
-    if (rangeStart === null) {
-      return this.db.prepare(`
-        SELECT id, timestamp, text, confidence, audioDuration, transcriptionTime, wordCount
-        FROM transcriptions
-        ORDER BY timestamp DESC, id DESC
-        LIMIT @limit
-      `).all({ limit }).map(mapInsightSourceEntry);
-    }
-
-    return this.db.prepare(`
-        SELECT id, timestamp, text, confidence, audioDuration, transcriptionTime, wordCount
-        FROM transcriptions
-        WHERE timestamp >= @rangeStart
-        ORDER BY timestamp DESC, id DESC
-        LIMIT @limit
-      `).all({ rangeStart, limit }).map(mapInsightSourceEntry);
-  }
-
-  private getLongestEntries(rangeStart: number | null, limit: number): InsightsEntryStat[] {
-    if (!this.db) throw new Error('Database not initialized');
-    const whereClause = rangeStart === null ? '' : 'WHERE timestamp >= @rangeStart';
-    return this.db.prepare(`
-      SELECT id, timestamp, text, confidence, audioDuration, transcriptionTime, wordCount
-      FROM transcriptions
-      ${whereClause}
-      ORDER BY COALESCE(audioDuration, 0) DESC, COALESCE(wordCount, 0) DESC
-      LIMIT @limit
-    `).all({ rangeStart, limit }).map(mapInsightSourceEntry).map(toEntryStat);
-  }
-
-  private getSlowestEntries(rangeStart: number | null, limit: number): InsightsEntryStat[] {
-    if (!this.db) throw new Error('Database not initialized');
-    const whereClause = rangeStart === null ? '' : 'AND timestamp >= @rangeStart';
-    return this.db.prepare(`
-      SELECT id, timestamp, text, confidence, audioDuration, transcriptionTime, wordCount
-      FROM transcriptions
-      WHERE COALESCE(audioDuration, 0) > 0
-        AND COALESCE(transcriptionTime, 0) > 0
-        ${whereClause}
-      ORDER BY (COALESCE(audioDuration, 0) / (COALESCE(transcriptionTime, 0) / 1000.0)) ASC,
-        transcriptionTime DESC
-      LIMIT @limit
-    `).all({ rangeStart, limit }).map(mapInsightSourceEntry).map(toEntryStat);
   }
 }
