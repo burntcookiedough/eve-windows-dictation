@@ -39,6 +39,17 @@ function readTables(dbPath: string, tables: string[]): unknown[] {
   }
 }
 
+test('rejects a second initialization until the current History connection is closed', () => {
+  const { service } = sandbox.open();
+
+  expect(() => service.initialize()).toThrow('History is already initialized');
+  service.save(transcription('before-reopen', NOW, 'kept after reopening'));
+  service.close();
+
+  service.initialize();
+  expect(service.getById('before-reopen')?.text).toBe('kept after reopening');
+});
+
 describe('History Insights ledger', () => {
   test('matches a full rebuild after saves, bulk delete, and both kinds of prune', () => {
     const originalTimezone = process.env.TZ;

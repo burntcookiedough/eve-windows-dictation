@@ -50,6 +50,8 @@ export class HistoryService {
   }
 
   initialize(): void {
+    if (this.db) throw new Error('History is already initialized');
+
     this.db = new Database(this.dbPath);
     this.ledger = new InsightsLedger(this.db);
     this.retentionStore = new HistoryRetentionStore(this.db, this.ledger, this.currentSessionEntryIds);
