@@ -20,7 +20,8 @@ test('production History modules form an acyclic graph behind the facade', () =>
       if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
       const specifier = statement.moduleSpecifier;
       if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith('.')) continue;
-      const target = path.relative(services, path.resolve(services, specifier.text)).replace(/\.js$/, '.ts');
+      const relativePath = path.relative(services, path.resolve(services, specifier.text));
+      const target = path.extname(relativePath) ? relativePath.replace(/\.js$/, '.ts') : `${relativePath}.ts`;
       if (historyModules.includes(target)) imports.push(target);
     }
     expect(imports, name).not.toContain(facade);
