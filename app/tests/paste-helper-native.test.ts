@@ -88,10 +88,11 @@ const NATIVE_API: Record<string, string> = {
     if (Knob("OpenDelayMs") > 0) Thread.Sleep(Knob("OpenDelayMs"));
     if (Knob("CopyOnOpen") != 0) SequenceNow++;
     Call("Open"); return true;`,
-  // Another app's change advances the sequence, as on Windows. SeqAtClose
-  // advances it with Eve's write still in place.
+  // Delayed rendering can change the owner while retaining the sequence.
   CloseClipboard: `Call("Close"); Closes++;
     if (Closes == Knob("ForeignOwnerAtClose")) { ClipboardOwnerWindow = new IntPtr(999); SequenceNow++; }
+    if (Closes == Knob("DelayedOwnerAtClose")) ClipboardOwnerWindow = new IntPtr(999);
+    if (Closes == Knob("NullOwnerAtClose")) ClipboardOwnerWindow = IntPtr.Zero;
     if (Closes == Knob("ExtraFormatAtClose")) { Formats.Add(49500); FormatCount++; SequenceNow++; }
     if (Closes == Knob("NewTextAtClose")) { ClipboardText = "Another app's text"; SequenceNow++; }
     if (Closes == Knob("SeqAtClose")) SequenceNow++;
@@ -725,7 +726,7 @@ const count = (calls: string[], name: string) => calls.filter(call => call === n
 test.skipIf(process.platform !== 'win32')('a matching write compares, replaces and proves it owns the result under one lock', async () => {
   const { reply, calls, exitCode } = await nativeWrite();
   expect(reply).toEqual({ id: 2, type: 'written', sequence: 79 });
-  expect(calls).toEqual(['Alloc:40', 'Open', 'Seq', 'Empty', 'Set', 'Owner', 'Enum', 'GetData', 'Seq', 'Close', 'Seq']);
+  expect(calls).toEqual(['Alloc:40', 'Open', 'Seq', 'Empty', 'Set', 'Owner', 'Enum', 'GetData', 'Seq', 'Close', 'Seq', 'Owner']);
   expect(exitCode).toBe(0);
 });
 
@@ -762,11 +763,14 @@ test.skipIf(process.platform !== 'win32')('a failed set is reported with the emp
 
 test.skipIf(process.platform !== 'win32').each([
   ['another app owns the clipboard', { ForeignOwnerAtClose: 1 }],
+  ['a foreign owner takes over at the same sequence', { DelayedOwnerAtClose: 1 }],
+  ['there is no owner at the same sequence', { NullOwnerAtClose: 1 }],
   ['another format was added without taking ownership', { ExtraFormatAtClose: 1 }],
   ['the text was replaced without taking ownership', { NewTextAtClose: 1 }],
 ] as const)('a write is left unproven when %s', async (_case, knobs) => {
-  const { reply } = await nativeWrite(knobs);
+  const { reply, calls } = await nativeWrite(knobs);
   expect(reply).toEqual({ id: 2, type: 'written', sequence: null });
+  expect(count(calls, 'Open')).toBe(2);
 });
 
 test.skipIf(process.platform !== 'win32')('a lock obtained after the deadline writes nothing', async () => {

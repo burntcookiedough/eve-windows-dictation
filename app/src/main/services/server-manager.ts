@@ -1,7 +1,9 @@
 import { app, BrowserWindow } from 'electron';
 import { spawn, ChildProcess } from 'child_process';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { IPC_CHANNELS } from '../../shared/constants.js';
+import { getModelProgressPhase } from '../../shared/readiness-messages.js';
 import type {
   ServerStatus,
   ServerPidFile,
@@ -49,6 +51,7 @@ import {
   GpuStartupDeadline,
   gpuStartupFinished,
   gpuStartupTimeoutNotice,
+  shouldRetryPersistedGpu,
 } from './server-gpu-fallback.js';
 import { adoptDetectedServer, adoptOrStopRunningServer, type AdoptionHost } from './server-adoption.js';
 import {
@@ -69,9 +72,6 @@ import { ServerLogCapture } from './server-log-capture.js';
 import { LifecycleQueue } from './server-lifecycle-queue.js';
 
 export type { ServerManagerDeps };
-
-/** Settings that load a new engine; changing one may retry GPU after a CPU fallback. */
-const ENGINE_SETTING_KEYS = ['whisper_model', 'whisper_device', 'whisper_compute_type'] as const;
 
 export class ServerManager {
   constructor(
@@ -97,7 +97,13 @@ export class ServerManager {
   private readonly snapshot = new HealthSnapshot();
   private runningRuntimeIdentity: ExpectedRuntimeIdentity | null = null;
   private pasteReadiness: PasteReadiness | undefined;
-  private gpuFallbackNotice: GpuFallbackNotice | null = null;
+  private gpuFallbackNotice: (GpuFallbackNotice & { episodeId: string }) | null = null;
+  private settingsPath: string | undefined;
+  private isSessionIdle?: () => boolean;
+  private pendingGpuRetry: string | undefined;
+  private gpuRetryScheduled = false;
+  private gpuRetryWake = false;
+  private restartReason: ServerStatePayload['restartReason'];
 
   private get diagnostics(): ServerDiagnostics | null {
     return this.snapshot.diagnostics;
@@ -146,24 +152,16 @@ export class ServerManager {
     this.broadcastState();
   }
 
-  /**
-   * Get Electron's PID path, supplied verbatim to Python via MURMUR_PID_FILE.
-   */
+  /** Supplied verbatim to Python via MURMUR_PID_FILE. */
   private getPidFilePath(): string {
     return path.join(app.getPath('userData'), 'server.pid');
   }
 
-  /**
-   * Read and parse the PID file.
-   */
   private readPidFile(strict = true): ServerPidFile | null {
     if (this.deps?.readPidFile) return this.deps.readPidFile(strict);
     return readServerPidFile(this.getPidFilePath(), strict);
   }
 
-  /**
-   * Check if a process is alive by attempting to send signal 0.
-   */
   private isProcessAlive(pid: number): boolean {
     if (this.deps?.isProcessAlive) return this.deps.isProcessAlive(pid);
     return defaultIsProcessAlive(pid);
@@ -173,9 +171,6 @@ export class ServerManager {
     return this.leases.replace(next, pids, identified, (pid) => this.isProcessAlive(pid));
   }
 
-  /**
-   * Check server health by hitting the /health endpoint.
-   */
   private async getHealthState(
     port: number,
     timeoutMs = HEALTH_REQUEST_TIMEOUT_MS,
@@ -206,6 +201,7 @@ export class ServerManager {
           || matchesExpectedRuntime(health.runtime, this.runningRuntimeIdentity),
         monotonicNow: () => this.monotonicNow(),
         onProcessLost: async () => {
+          this.pendingGpuRetry = undefined;
           log.warn('Server process no longer running');
           this.stopHealthPolling();
           this.childProcess = null;
@@ -227,20 +223,16 @@ export class ServerManager {
           }
         },
         onIdentityChanged: () => {
+          this.pendingGpuRetry = undefined;
           log.warn('Server runtime identity changed during health polling');
           this.updateStatus('error', 'Server runtime identity changed');
         },
         onHealthy: (health) => {
           const recovered = this.status === 'error';
-          if (recovered) {
-            this.status = 'running';
-            this.currentError = null;
-          }
           const changed = this.snapshot.applyPolled(health);
-
-          if (recovered || changed) {
-            this.broadcastState();
-          }
+          if (recovered) this.updateStatus('running');
+          else if (changed) this.broadcastState();
+          if (recovered || changed) this.notifySessionIdle();
         },
       },
     );
@@ -256,7 +248,7 @@ export class ServerManager {
     log.warn('GPU model initialization failed; restarting once in CPU-only mode', {
       code: notice.code,
     });
-    this.gpuFallbackNotice = notice;
+    this.gpuFallbackNotice = { ...notice, episodeId: randomUUID() };
     await this.stopOnce(STOP_TIMEOUT_MS, { skipGraceful: notice.code === 'cuda_load_timeout' });
     if (!this.cleaningUp && this.status === 'stopped') {
       await this.startOnce();
@@ -269,35 +261,23 @@ export class ServerManager {
     return queryOwnedServerProcess(pid, recordedStartedAt);
   }
 
-  /**
-   * Stop health polling.
-   */
   private stopHealthPolling(): void {
     this.healthPoller.stop();
   }
 
-  /**
-   * Update status and broadcast to renderer.
-   */
   private updateStatus(status: ServerStatus, error?: string): void {
     this.status = status;
     this.currentError = status === 'error' ? (error ?? null) : null;
     this.broadcastState(error);
   }
 
-  /**
-   * Broadcast current state to renderer.
-   */
   private broadcastState(error?: string): void {
-    if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
-
-    const payload = this.getState(error);
-    this.mainWindow.webContents.send(IPC_CHANNELS.SERVER_STATE_CHANGE, payload);
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.webContents.send(IPC_CHANNELS.SERVER_STATE_CHANGE, this.getState(error));
+    }
+    if (this.status === 'running' && this.engineStatus?.status === 'ready') this.restartReason = undefined;
   }
 
-  /**
-   * Get current server state payload.
-   */
   getState(errorOverride?: string): ServerStatePayload {
     return serverStatePayload(
       {
@@ -307,6 +287,7 @@ export class ServerManager {
         startedAt: this.startedAt,
         managed: this.managed,
         pasteReadiness: this.pasteReadiness,
+        restartReason: this.restartReason,
       },
       this.snapshot,
       this.gpuFallbackNotice,
@@ -326,6 +307,7 @@ export class ServerManager {
    * Returns true if a healthy server was found.
    */
   async detectExisting(): Promise<boolean> {
+    this.pendingGpuRetry = this.restartReason = undefined;
     log.info('Detecting existing server');
 
     const pidData = this.readPidFile();
@@ -400,7 +382,11 @@ export class ServerManager {
   start(): Promise<void> {
     if (this.cleaningUp) return Promise.resolve();
     const attempt = this.lifecycle.enqueue('start', async () => {
-      if (!this.cleaningUp) await this.startOnce();
+      if (this.cleaningUp || this.status === 'running' || this.status === 'starting') return;
+      this.restartReason = undefined;
+      if (this.gpuFallbackNotice) this.gpuFallbackNotice.episodeId = randomUUID();
+      this.pendingGpuRetry = undefined;
+      await this.startOnce();
     });
     this.startInFlight = attempt;
     const clearStart = () => {
@@ -481,6 +467,7 @@ export class ServerManager {
         cpuFallback: Boolean(this.gpuFallbackNotice),
         gpuRuntime: effectiveGpuRuntime,
       });
+      this.settingsPath = childEnv.MURMUR_SETTINGS_FILE;
 
       const spawnFn = this.deps?.spawn ?? spawn;
       const gpuDeadline = isPackaged && effectiveGpuRuntime
@@ -515,6 +502,7 @@ export class ServerManager {
           if (this.childProcess === child) this.childProcess = null;
         },
         forgetServer: () => {
+          this.pendingGpuRetry = undefined;
           this.stopHealthPolling();
           this.pidFile = null;
           this.startedAt = null;
@@ -547,6 +535,7 @@ export class ServerManager {
           expectedIdentity: effectiveExpectedIdentity,
         },
       );
+      if (this.cleaningUp) return;
       if (readiness.kind === 'gpu_timeout') {
         return this.restartWithoutGpu(gpuStartupTimeoutNotice());
       }
@@ -633,7 +622,11 @@ export class ServerManager {
    * Stop the server.
    */
   stop(): Promise<void> {
-    return this.lifecycle.enqueue('stop', () => this.stopOnce());
+    this.pendingGpuRetry = undefined;
+    return this.lifecycle.enqueue('stop', () => {
+      this.pendingGpuRetry = this.restartReason = undefined;
+      return this.stopOnce();
+    });
   }
 
   private async stopOnce(
@@ -713,6 +706,7 @@ export class ServerManager {
    * the new server retries GPU once and falls back again if GPU still fails.
    */
   restart(): Promise<void> {
+    this.pendingGpuRetry = undefined;
     if (!this.managed && !this.startInFlight) {
       log.info('Server is not managed, cannot restart a detected process');
       return Promise.resolve();
@@ -720,6 +714,7 @@ export class ServerManager {
 
     log.info('Restarting server');
     return this.lifecycle.enqueue('restart', async () => {
+      this.pendingGpuRetry = this.restartReason = undefined;
       await this.stopOnce();
       if (this.cleaningUp) return;
       // A server that did not stop keeps the fallback it is running with.
@@ -728,18 +723,47 @@ export class ServerManager {
     });
   }
 
-  /**
-   * Retries GPU after a confirmed engine settings change while a session CPU
-   * fallback is active. The server saves an engine change only once its model
-   * is ready, so call this after confirmation, never right after the PATCH.
-   * A change that selects CPU keeps the fallback server.
-   */
-  retryGpuAfterEngineChange(patch: Record<string, unknown>): Promise<void> {
-    if (!this.gpuFallbackNotice || patch.whisper_device === 'cpu'
-      || !ENGINE_SETTING_KEYS.some((key) => key in patch)) {
-      return Promise.resolve();
+  setSessionIdleCheck(check: () => boolean): void { this.isSessionIdle = check; }
+
+  retryGpuAfterEngineChange(episodeId: string): void {
+    if (this.cleaningUp || !this.managed || episodeId !== this.gpuFallbackNotice?.episodeId) return;
+    this.pendingGpuRetry = episodeId;
+    this.notifySessionIdle();
+  }
+
+  notifySessionIdle(): void {
+    if (!this.pendingGpuRetry || this.cleaningUp) return;
+    if (this.gpuRetryScheduled) {
+      this.gpuRetryWake = true;
+      return;
     }
-    return this.restart();
+    this.gpuRetryScheduled = true;
+    const attempt = this.lifecycle.enqueue('gpu-retry', async () => {
+      if (this.cleaningUp || !this.managed || this.status !== 'running'
+        || !this.pendingGpuRetry || this.pendingGpuRetry !== this.gpuFallbackNotice?.episodeId
+        || this.engineStatus?.status !== 'ready' || this.engineStatus.pending
+        || getModelProgressPhase(this.snapshot.modelDownload ?? undefined) || !this.isSessionIdle?.()) return;
+      this.pendingGpuRetry = undefined;
+      if (!this.settingsPath || !shouldRetryPersistedGpu(this.settingsPath, this.deps?.readPersistedSettings)) return;
+      // The idle check and stopOnce's stopping transition share this synchronous turn.
+      this.restartReason = 'gpu_retry';
+      await this.stopOnce();
+      if (this.cleaningUp || this.getState().status !== 'stopped') return;
+      this.pendingGpuRetry = undefined;
+      this.gpuFallbackNotice = null;
+      try {
+        await this.startOnce();
+      } catch (error) {
+        this.updateStatus('error', startupFailureMessage(error));
+      }
+    });
+    const settled = () => {
+      this.gpuRetryScheduled = false;
+      if (!this.gpuRetryWake) return;
+      this.gpuRetryWake = false;
+      this.notifySessionIdle();
+    };
+    void attempt.then(settled, settled);
   }
 
   /**
@@ -747,6 +771,7 @@ export class ServerManager {
    */
   async cleanup({ forDataReset = false }: { forDataReset?: boolean } = {}): Promise<boolean> {
     this.cleaningUp = true;
+    this.pendingGpuRetry = undefined;
     this.stopHealthPolling();
 
     if (forDataReset || this.childProcess || (this.managed && this.pidFile) || this.startInFlight || this.lifecycle.busy) {

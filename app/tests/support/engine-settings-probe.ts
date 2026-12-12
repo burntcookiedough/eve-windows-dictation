@@ -10,7 +10,7 @@ const SEEDABLE = [
   'pendingEngine', 'enginePreparationPatch', 'enginePreparationRequested', 'enginePreparationActive',
   'enginePreparationObserved', 'serverConnected', 'engineStatus', 'settingsEngineRevision',
 ];
-const READABLE = [...SEEDABLE, 'serverSettings', 'engineApplyError', 'engineFailureMessage', 'serverStatusLabel', 'refreshingCommittedSettings'];
+const READABLE = [...SEEDABLE, 'serverSettings', 'serverSettingsLoading', 'engineApplyError', 'engineFailureMessage', 'serverStatusLabel', 'refreshingCommittedSettings'];
 
 function exposeState(source: string, file: string): string {
   if (!file.endsWith('engine-settings.svelte.ts')) return source;

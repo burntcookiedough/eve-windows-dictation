@@ -386,12 +386,14 @@ export function setupIpcHandlers(
   });
 
   // The renderer calls this once the server confirms an engine change is saved.
-  ipcMain.handle(IPC_CHANNELS.SERVER_RETRY_GPU, async (_event, patch: unknown) => {
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-      throw new TypeError('Invalid engine settings patch');
+  ipcMain.handle(IPC_CHANNELS.SERVER_RETRY_GPU, (_event, confirmation: unknown) => {
+    if (!confirmation || typeof confirmation !== 'object' || Object.getPrototypeOf(confirmation) !== Object.prototype
+      || Reflect.ownKeys(confirmation).length !== 1 || !Object.hasOwn(confirmation, 'episodeId')
+      || !('episodeId' in confirmation) || typeof confirmation.episodeId !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(confirmation.episodeId)) {
+      throw new TypeError('Invalid GPU retry confirmation');
     }
-    await serverManagerRef?.retryGpuAfterEngineChange(patch as Record<string, unknown>);
-    return serverManagerRef?.getState() ?? null;
+    serverManagerRef?.retryGpuAfterEngineChange(confirmation.episodeId);
   });
 
   ipcMain.handle(IPC_CHANNELS.SERVER_GET_LOGS, () => {

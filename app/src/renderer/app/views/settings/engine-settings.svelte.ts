@@ -40,6 +40,7 @@ export function createEngineSettings() {
   let serverConnected = $state(false);
   let serverSettingsLoading = $state(false);
   let serverSettingsRead: Promise<boolean> | null = null;
+  let serverReadGeneration = 0;
   let lastServerSettingsAttemptKey = $state<string | null>(null);
   let engineApplying = $state(false);
   let enginePreparationRequested = $state(false);
@@ -50,6 +51,7 @@ export function createEngineSettings() {
   let engineApplyError = $state('');
   // Identifies the apply that may still write state; recovery retires it.
   let applyGeneration = 0;
+  let preparationEpisodeId: string | undefined;
 
   // Local engine settings (track pending changes before apply)
   let pendingEngine = $state<Record<string, unknown>>({});
@@ -266,17 +268,21 @@ export function createEngineSettings() {
 
   function loadServerSettings(): Promise<boolean> {
     const patch = enginePreparationPatch;
-    const isCurrent = () => enginePreparationPatch === patch;
+    const generation = serverReadGeneration;
+    const sameTransaction = () => generation === serverReadGeneration && enginePreparationPatch === patch;
     const pendingRead = serverSettingsRead;
     if (pendingRead) {
       // A busy read is not a failed read. Wait for its completion event, then
       // obtain a fresh snapshot if this transaction has not been invalidated.
-      return pendingRead.then(() => isCurrent() ? loadServerSettings() : false);
+      return pendingRead.then(() => sameTransaction() ? loadServerSettings() : false);
     }
     serverSettingsLoading = true;
-    const read = (async (): Promise<boolean> => {
+    const ownsRead = () => generation === serverReadGeneration && serverSettingsRead === read;
+    const isCurrent = () => ownsRead() && sameTransaction();
+    const request = (async () => window.murmurMain.getServerSettings())();
+    const read: Promise<boolean> = (async () => {
       try {
-        const serverData = await window.murmurMain.getServerSettings();
+        const serverData = await request;
         if (!isCurrent()) return false;
         serverSettings = serverData.settings;
         modelCatalog = serverData.model_catalog ?? [];
@@ -293,14 +299,13 @@ export function createEngineSettings() {
         serverConnected = false;
         return false;
       } finally {
-        serverSettingsLoading = false;
+        if (ownsRead()) {
+          serverSettingsRead = null;
+          serverSettingsLoading = false;
+        }
       }
     })();
     serverSettingsRead = read;
-    const releaseRead = () => {
-      if (serverSettingsRead === read) serverSettingsRead = null;
-    };
-    void read.then(releaseRead, releaseRead);
     return read;
   }
 
@@ -334,6 +339,7 @@ export function createEngineSettings() {
     engineApplying = true;
     engineApplyError = '';
     const generation = ++applyGeneration;
+    const episodeId = sharedServerState?.gpuFallbackEpisodeId;
     const isCurrent = () => generation === applyGeneration;
 
     try {
@@ -347,6 +353,7 @@ export function createEngineSettings() {
       settingsEngineRevision = sharedServerRevision;
       if (response.reload_started) {
         enginePreparationPatch = patch;
+        preparationEpisodeId = episodeId;
         enginePreparationRequested = true;
         enginePreparationActive = true;
         enginePreparationObserved = response.engine_status.status === 'loading' || !!response.engine_status.pending;
@@ -356,7 +363,7 @@ export function createEngineSettings() {
       } else if (response.engine_status.status === 'ready' && !response.engine_status.pending) {
         if (engineSettingsPatchMatches(patch, serverSettings)) {
           pendingEngine = clearAppliedEngineSettings(pendingEngine, patch);
-          retryGpuAfterConfirmedChange(patch);
+          retryGpuAfterConfirmedChange(patch, episodeId, generation);
         }
       }
     } catch (error) {
@@ -378,9 +385,14 @@ export function createEngineSettings() {
   // The server saves an engine change only after its model is ready. Main
   // retries GPU from here, after confirmation, and only during a CPU fallback.
   // A failed retry never undoes the confirmed change.
-  function retryGpuAfterConfirmedChange(patch: Record<string, unknown>): void {
+  function retryGpuAfterConfirmedChange(
+    patch: Record<string, unknown>, episodeId: string | undefined, generation: number,
+  ): void {
+    if (!episodeId || !['whisper_model', 'whisper_device', 'whisper_compute_type'].some((key) => Object.hasOwn(patch, key))) return;
     void Promise.resolve()
-      .then(() => window.murmurMain.retryGpuAfterEngineChange(patch))
+      .then(() => {
+        if (generation === applyGeneration) return window.murmurMain.retryGpuAfterEngineChange({ episodeId });
+      })
       .catch(() => {});
   }
 
@@ -389,6 +401,7 @@ export function createEngineSettings() {
     enginePreparationActive = false;
     enginePreparationObserved = false;
     enginePreparationPatch = {};
+    preparationEpisodeId = undefined;
     engineApplyError = message;
   }
 
@@ -399,7 +412,9 @@ export function createEngineSettings() {
     // re-arm it, but a ready mismatch or failed read cannot retrigger it forever.
     enginePreparationRequested = false;
     const patch = enginePreparationPatch;
-    const isCurrent = () => enginePreparationPatch === patch;
+    const episodeId = preparationEpisodeId;
+    const generation = applyGeneration;
+    const isCurrent = () => generation === applyGeneration && enginePreparationPatch === patch;
     try {
       const loaded = await loadServerSettings();
       if (!isCurrent()) return;
@@ -426,9 +441,9 @@ export function createEngineSettings() {
       }
       pendingEngine = clearAppliedEngineSettings(pendingEngine, patch);
       finishEnginePreparation();
-      retryGpuAfterConfirmedChange(patch);
+      retryGpuAfterConfirmedChange(patch, episodeId, generation);
     } finally {
-      refreshingCommittedSettings = false;
+      if (generation === applyGeneration) refreshingCommittedSettings = false;
     }
   }
 
@@ -442,6 +457,9 @@ export function createEngineSettings() {
       const sharedStateChanged = revision !== lastSyncedServerRevision;
       lastSyncedServerRevision = revision;
       if (shouldClearServerSettings(state)) {
+        serverReadGeneration += 1;
+        serverSettingsRead = null;
+        serverSettingsLoading = false;
         const recovery = recoverInterruptedManagedPreparation(state, {
           pending: pendingEngine,
           requested: enginePreparationRequested,
@@ -462,7 +480,9 @@ export function createEngineSettings() {
           enginePreparationActive = recovery.active;
           enginePreparationObserved = recovery.observed;
           enginePreparationPatch = {};
+          preparationEpisodeId = undefined;
           engineApplying = recovery.applying;
+          refreshingCommittedSettings = false;
           if (recovery.message) engineApplyError = recovery.message;
         }
         return;
@@ -480,6 +500,7 @@ export function createEngineSettings() {
     });
 
     $effect(() => {
+      if (sharedServerState?.restartReason === 'gpu_retry' && shouldClearServerSettings(sharedServerState)) return;
       if (enginePreparationActive && (sharedEngineStatus?.status === 'loading' || !!sharedEngineStatus?.pending)) {
         enginePreparationObserved = true;
       }

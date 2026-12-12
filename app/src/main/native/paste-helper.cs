@@ -451,7 +451,7 @@ public class NativePaste {
       } finally {
         CloseClipboard();
       }
-      if (write.Emptied && write.Sequence != GetClipboardSequenceNumber()) write.Sequence = ProveOwnership();
+      if (write.Emptied && (write.Sequence != GetClipboardSequenceNumber() || GetClipboardOwner() != ownerWindow)) write.Sequence = ProveOwnership();
     } catch {
       write.Sequence = null;
       write.Fail("exception");
@@ -460,8 +460,8 @@ public class NativePaste {
     }
   }
 
-  // Re-proves a write whose sequence moved after close (every change advances
-  // it). Content and sequence are read under one lock, with a budget of its own.
+  // Re-proves a write whose sequence or owner changed after close.
+  // Delayed rendering can change the owner before the sequence advances.
   private static uint? ProveOwnership() {
     if (!OpenClipboardBy(UnixNow() + PROOF_BUDGET_MS)) return null;
     try {

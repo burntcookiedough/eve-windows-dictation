@@ -8,6 +8,7 @@ import { IPC_CHANNELS } from '../src/shared/constants';
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const handlersModuleUrl = new URL('../src/main/ipc/handlers.ts', import.meta.url).href;
+const episodeId = '12345678-1234-4123-8123-123456789abc';
 const userDataDir = mkdtempSync(join(tmpdir(), 'eve-server-api-url-'));
 afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
 
@@ -20,7 +21,7 @@ interface FetchedRequest {
 interface IpcServerSettingsProbeResult {
   registeredChannels: string[];
   fetchedRequests: FetchedRequest[];
-  gpuRetries: Array<{ patch: Record<string, unknown>; afterRequests: number }>;
+  gpuRetries: Array<{ episodeId: string; afterRequests: number }>;
   results: Record<string, { ok: boolean; error?: string }>;
 }
 
@@ -88,14 +89,15 @@ function runServerSettingsIpcProbe(
     const { setupIpcHandlers } = await import(${JSON.stringify(handlersModuleUrl)});
     setupIpcHandlers(undefined, serverState ? {
       getState: () => serverState,
-      retryGpuAfterEngineChange: async (patch) => {
-        gpuRetries.push({ patch, afterRequests: fetchedRequests.length });
+      retryGpuAfterEngineChange: (episodeId) => {
+        gpuRetries.push({ episodeId, afterRequests: fetchedRequests.length });
       },
     } : undefined);
 
     const targetChannels = [
       ${JSON.stringify(IPC_CHANNELS.GET_SERVER_SETTINGS)},
       ${JSON.stringify(IPC_CHANNELS.UPDATE_SERVER_SETTINGS)},
+      ${JSON.stringify(IPC_CHANNELS.SERVER_RETRY_GPU)},
       ${JSON.stringify(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS)},
     ];
     for (const channel of targetChannels) {
@@ -114,11 +116,17 @@ function runServerSettingsIpcProbe(
       }
     };
 
+    const retryChannel = ${JSON.stringify(IPC_CHANNELS.SERVER_RETRY_GPU)};
+    const episodeId = ${JSON.stringify(episodeId)};
     const results = {
       get: await invoke(${JSON.stringify(IPC_CHANNELS.GET_SERVER_SETTINGS)}),
       update: await invoke(${JSON.stringify(IPC_CHANNELS.UPDATE_SERVER_SETTINGS)}, { whisper_model: 'small' }),
-      retryGpu: await invoke(${JSON.stringify(IPC_CHANNELS.SERVER_RETRY_GPU)}, { whisper_model: 'small' }),
-      retryGpuInvalid: await invoke(${JSON.stringify(IPC_CHANNELS.SERVER_RETRY_GPU)}, ['whisper_model']),
+      retryGpu: await invoke(retryChannel, { episodeId }),
+      retryArray: await invoke(retryChannel, [episodeId]),
+      retryMissing: await invoke(retryChannel, {}),
+      retryType: await invoke(retryChannel, { episodeId: 123 }),
+      retryFormat: await invoke(retryChannel, { episodeId: 'invalid' }),
+      retryExtra: await invoke(retryChannel, { episodeId, whisper_model: 'small' }),
       remove: await invoke(${JSON.stringify(IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS)}, { confirmed: true }),
     };
 
@@ -153,11 +161,13 @@ describe('server API endpoint selection', () => {
   const dynamic = 'ws://localhost:51490/transcribe';
   const retryResults = {
     retryGpu: { ok: true },
-    retryGpuInvalid: { ok: false, error: 'Invalid engine settings patch' },
+    ...Object.fromEntries(['retryArray', 'retryMissing', 'retryType', 'retryFormat', 'retryExtra']
+      .map((key) => [key, { ok: false, error: 'Invalid GPU retry confirmation' }])),
   };
   const expectedChannels = [
     IPC_CHANNELS.GET_SERVER_SETTINGS,
     IPC_CHANNELS.UPDATE_SERVER_SETTINGS,
+    IPC_CHANNELS.SERVER_RETRY_GPU,
     IPC_CHANNELS.REMOVE_DOWNLOADED_MODELS,
   ];
 
@@ -194,7 +204,7 @@ describe('server API endpoint selection', () => {
     ]);
     // The PATCH never restarts the server: the server saves an engine change
     // only after its model loads, so GPU is retried on its own request.
-    expect(packagedRunning.gpuRetries).toEqual([{ patch: { whisper_model: 'small' }, afterRequests: 2 }]);
+    expect(packagedRunning.gpuRetries).toEqual([{ episodeId, afterRequests: 2 }]);
     expect(packagedRunning.results).toEqual({
       get: { ok: true },
       update: { ok: true },

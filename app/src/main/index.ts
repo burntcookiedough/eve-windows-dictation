@@ -303,8 +303,8 @@ function dispatch(event: RecordingEvent<QueuedLong>): {
             // result before its renderer exit transition and native hide.
             updateRecordingState({ state: 'idle', isRecording: false, mode });
             transcriptionService = null;
-            // The Lab can explicitly copy the last final transcript after a failed delivery.
             if (session.terminal !== 'error') latestTranscription = null;
+            serverManager?.notifySessionIdle?.();
             break;
           case 'scheduleDismiss':
             scheduleOverlayDismiss(sessionId, mode, effect.terminal ?? 'idle');
@@ -823,8 +823,8 @@ async function startApplication(): Promise<void> {
   const gpuPack = createAppGpuPackManager(gpuPackStorageRoot(app.getPath('appData'), process.env.LOCALAPPDATA));
   attachAppServices({ gpuPackManager: gpuPack });
 
-  // Initialize server manager
   const server = new ServerManager(gpuPack);
+  server.setSessionIdleCheck(() => session.phase === 'idle');
   attachAppServices({ serverManager: server });
   // Ready also waits, for a bounded time, until auto-paste can insert text.
   pasteHelper.onReadinessChange(readiness => server.setPasteReadiness(readiness));

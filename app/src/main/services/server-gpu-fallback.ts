@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { GPU_FALLBACK_WARNING_PREFIX } from '../../shared/constants.js';
 import type {
   DiagnosticWarning,
@@ -10,6 +11,21 @@ import type {
 import type { HealthState } from './server-health.js';
 import type { GpuFallbackNotice } from './server-manager-contracts.js';
 import { GPU_STARTUP_TIMEOUT_MS } from './server-startup.js';
+
+/** The fallback server's environment shadows the persisted device in its settings API. */
+export function shouldRetryPersistedGpu(
+  settingsPath: string,
+  readSettings: (path: string) => string = (path) => readFileSync(path, 'utf8'),
+): boolean {
+  try {
+    const settings = JSON.parse(readSettings(settingsPath));
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
+    return !Object.hasOwn(settings, 'whisper_device')
+      || settings.whisper_device === 'auto' || settings.whisper_device === 'cuda';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+  }
+}
 
 export function gpuStartupFinished(health: HealthState): boolean {
   return health.engineStatus?.status === 'ready' || health.engineStatus?.status === 'error'

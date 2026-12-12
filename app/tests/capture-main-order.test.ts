@@ -38,6 +38,7 @@ for (const startupAutoPaste of [true, false]) {
       getReleaseCheckState: () => ({}),
       setReleaseCheckState: () => {},
       ServerManager: class {
+        setSessionIdleCheck() {}
         setMainWindow() {}
         setPasteReadiness(readiness: string) { events.push(`paste:${readiness}`); }
         detectExisting() { events.push('server'); serverStarted.resolve(); return server.promise; }

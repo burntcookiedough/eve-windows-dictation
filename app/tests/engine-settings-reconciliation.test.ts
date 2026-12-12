@@ -5,6 +5,8 @@ import { loadEngineSettings } from './support/engine-settings-probe';
 // IPC and state boundaries. This does not mount SettingsView or open a mic.
 interface ProbeState {
   serverSettings: Record<string, { value: unknown }> | null;
+  serverConnected: boolean;
+  serverSettingsLoading: boolean;
   pendingEngine: Record<string, unknown>;
   enginePreparationActive: boolean;
   enginePreparationRequested: boolean;
@@ -64,6 +66,11 @@ const ready = { current: 'whisper', status: 'ready' };
 const loading = { current: 'whisper', status: 'loading' };
 const response = (model = 'submitted') => ({ settings: { whisper_model: { value: model } }, engine_status: ready });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const fallbackState = {
+  status: 'running', managed: true, engineStatus: ready,
+  gpuFallbackEpisodeId: '12345678-1234-4123-8123-123456789abc',
+};
+const idlePreparation = { requested: false, active: false, observed: false, serverState: fallbackState };
 
 test('a ready mismatch stops after one read and retains staged values for explicit retry', async () => {
   let reads = 0;
@@ -440,17 +447,27 @@ test('health received before Settings resolves cannot overwrite it in a later sy
   } finally { probe.dispose(); }
 });
 
-test('GPU is retried only after the server confirms it saved the engine change, not after the PATCH', async () => {
+test.each(['whisper_model', 'whisper_compute_type'])('signals the source episode only after confirming %s on the fallback server', async (key) => {
   // Like the real server, this one saves an engine change only once its
   // model has loaded. Until then reads return the previous model.
   let saved = 'previous';
   let loaded = false;
-  const retries: Array<{ patch: unknown; savedAtRetry: string }> = [];
+  const retries: Array<{ confirmation: unknown; savedAtRetry: string }> = [];
+  const request = { [key]: 'submitted' };
+  const settingsResponse = () => ({
+    settings: { [key]: { value: saved }, whisper_device: { value: 'cpu' } },
+    engine_status: loaded ? ready : loading,
+  });
   const probe = createProbe({
-    getServerSettings: async () => ({ ...response(saved), engine_status: loaded ? ready : loading }),
-    updateServerSettings: async () => ({ ...response(saved), reload_started: true, engine_status: loading }),
-    retryGpuAfterEngineChange: async (patch: unknown) => { retries.push({ patch, savedAtRetry: saved }); return null; },
-  }, { requested: false, active: false, observed: false });
+    getServerSettings: async () => settingsResponse(),
+    updateServerSettings: async (patch: unknown) => {
+      expect(structuredClone(patch)).toEqual(request);
+      return { ...settingsResponse(), reload_started: true };
+    },
+    retryGpuAfterEngineChange: async (value: unknown) => {
+      retries.push({ confirmation: structuredClone(value), savedAtRetry: saved });
+    },
+  }, { ...idlePreparation, pending: request });
   try {
     await settle();
     await probe.apply();
@@ -461,12 +478,12 @@ test('GPU is retried only after the server confirms it saved the engine change, 
 
     saved = 'submitted';
     loaded = true;
-    probe.status(ready);
+    probe.serverState({ ...fallbackState, gpuFallbackEpisodeId: 'later-episode' });
     await settle();
     await settle();
     expect(probe.snapshot().pendingEngine).toEqual({});
     expect(probe.snapshot().engineApplyError).toBe('');
-    expect(retries).toEqual([{ patch: { whisper_model: 'submitted' }, savedAtRetry: 'submitted' }]);
+    expect(retries).toEqual([{ confirmation: { episodeId: fallbackState.gpuFallbackEpisodeId }, savedAtRetry: 'submitted' }]);
   } finally { probe.dispose(); }
 });
 
@@ -475,10 +492,112 @@ test('an engine change the server never confirmed does not retry GPU', async () 
   const probe = createProbe({
     getServerSettings: async () => response('other-client'),
     retryGpuAfterEngineChange: async (patch: unknown) => { retries.push(patch); return null; },
-  }, { observed: false });
+  }, { observed: false, serverState: fallbackState });
   try {
     await probe.confirm();
     expect(probe.snapshot().engineApplyError).not.toBe('');
     expect(retries).toEqual([]);
+  } finally { probe.dispose(); }
+});
+
+test.each([
+  ['whisper_device', 'cpu', true, true],
+  ['whisper_language', 'en', true, false],
+  ['whisper_model', 'submitted', false, false],
+] as const)('immediate %s=%s confirmation (episode known: %s) follows the retry policy', async (key, value, knowsEpisode, shouldSignal) => {
+  const retries: unknown[] = [];
+  let reply!: (result: object) => void;
+  const probe = createProbe({
+    updateServerSettings: (patch: unknown) => {
+      expect(structuredClone(patch)).toEqual({ [key]: value });
+      return new Promise((resolve) => { reply = resolve; });
+    },
+    retryGpuAfterEngineChange: async (confirmation: unknown) => { retries.push(structuredClone(confirmation)); },
+  }, {
+    ...idlePreparation, pending: { [key]: value },
+    serverState: knowsEpisode ? fallbackState : { ...fallbackState, gpuFallbackEpisodeId: undefined },
+  });
+  try {
+    await settle();
+    const apply = probe.apply();
+    probe.serverState(fallbackState);
+    await settle();
+    reply({ settings: { [key]: { value } }, engine_status: ready, reload_started: false });
+    await apply;
+    await settle();
+    expect(probe.snapshot().pendingEngine).toEqual({});
+    expect(retries).toEqual(shouldSignal ? [{ episodeId: fallbackState.gpuFallbackEpisodeId }] : []);
+  } finally { probe.dispose(); }
+});
+
+test.each(['resolves during disconnect', 'rejects during reconnect', 'resolves after reconnect'])('retains the draft when a stale settings read %s', async (order) => {
+  const reads: Array<{ resolve: (result: object) => void; reject: (reason: Error) => void }> = [];
+  const draft = { whisper_device: 'cuda' };
+  const probe = createProbe({
+    getServerSettings: () => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }),
+  }, { ...idlePreparation, pending: draft });
+  try {
+    await settle();
+    const stale = probe.read();
+    await settle();
+    probe.serverState({ status: 'stopping', managed: true, restartReason: 'gpu_retry' });
+    await settle();
+    expect(probe.snapshot()).toMatchObject({ pendingEngine: draft, serverConnected: false, serverSettingsLoading: false });
+    if (order === 'resolves during disconnect') {
+      reads[0]!.resolve(response('old server'));
+      expect(await stale).toBeFalse();
+      expect(probe.snapshot().serverConnected).toBeFalse();
+    }
+    probe.serverState({ status: 'starting', managed: true, restartReason: 'gpu_retry' });
+    await settle();
+    probe.serverState({ status: 'running', managed: true, engineStatus: ready, restartReason: 'gpu_retry' });
+    await settle();
+    expect(reads).toHaveLength(2);
+    if (order === 'rejects during reconnect') {
+      reads[0]!.reject(new Error('stale read'));
+      expect(await stale).toBeFalse();
+      expect(probe.snapshot()).toMatchObject({ serverConnected: false, serverSettingsLoading: true });
+    }
+    reads[1]!.resolve(response('fresh server'));
+    await settle();
+    if (order === 'resolves after reconnect') {
+      reads[0]!.resolve(response('old server'));
+      expect(await stale).toBeFalse();
+    }
+    expect(probe.snapshot()).toMatchObject({
+      pendingEngine: draft, serverConnected: true, serverSettingsLoading: false, serverSettings: response('fresh server').settings,
+    });
+  } finally { probe.dispose(); }
+});
+
+test('a marked retry failure retains an interrupted apply and a later independent failure clears it', async () => {
+  let reply!: (result: object) => void;
+  const retries: unknown[] = [];
+  const probe = createProbe({
+    getServerSettings: async () => response('committed'),
+    updateServerSettings: () => new Promise((resolve) => { reply = resolve; }),
+    retryGpuAfterEngineChange: async (confirmation: unknown) => { retries.push(structuredClone(confirmation)); },
+  }, idlePreparation);
+  try {
+    await settle();
+    const applying = probe.apply();
+    probe.stage({ whisper_compute_type: 'int8' });
+    const draft = { whisper_model: 'submitted', whisper_compute_type: 'int8' };
+    for (const status of ['stopping', 'stopped', 'starting', 'error', 'error']) {
+      probe.serverState({ status, managed: true, restartReason: 'gpu_retry', error: status === 'error' ? 'Synthetic failure' : undefined });
+      await settle();
+      expect(probe.snapshot().pendingEngine).toEqual(draft);
+      expect(probe.snapshot().engineApplyError).toContain('interrupted');
+    }
+    probe.serverState({ status: 'running', managed: true, engineStatus: ready, restartReason: 'gpu_retry' });
+    await settle();
+    reply({ ...response(), reload_started: false });
+    await applying;
+    await settle();
+    expect(retries).toEqual([]);
+    expect(probe.snapshot()).toMatchObject({ pendingEngine: draft, serverSettings: response('committed').settings });
+    probe.serverState({ status: 'error', managed: true, error: 'Independent failure' });
+    await settle();
+    expect(probe.snapshot().pendingEngine).toEqual({});
   } finally { probe.dispose(); }
 });

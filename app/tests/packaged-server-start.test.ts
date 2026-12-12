@@ -21,6 +21,7 @@ async function serverActionAtStartup(isPackaged: boolean, env: Record<string, st
     getReleaseCheckState: () => ({}),
     setReleaseCheckState: () => {},
     ServerManager: class {
+      setSessionIdleCheck() {}
       setMainWindow() {}
       setPasteReadiness() {}
       async start() { actions.push('start'); }

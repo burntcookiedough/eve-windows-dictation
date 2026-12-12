@@ -20,6 +20,7 @@ export interface ServerStateFacts {
   startedAt: number | null;
   managed: boolean;
   pasteReadiness: PasteReadiness | undefined;
+  restartReason?: ServerStatePayload['restartReason'];
 }
 
 export class HealthSnapshot {
@@ -105,7 +106,7 @@ export class HealthSnapshot {
 export function serverStatePayload(
   facts: ServerStateFacts,
   snapshot: Pick<HealthSnapshot, 'version' | 'diagnostics' | 'modelDownload' | 'engineStatus' | 'runtime'>,
-  notice: GpuFallbackNotice | null,
+  notice: (GpuFallbackNotice & { episodeId: string }) | null,
   errorOverride?: string,
 ): ServerStatePayload {
   const uptime =
@@ -133,5 +134,7 @@ export function serverStatePayload(
     modelDownload: snapshot.modelDownload ?? undefined,
     runtime: snapshot.runtime ?? undefined,
     pasteReadiness: facts.pasteReadiness,
+    gpuFallbackEpisodeId: notice?.episodeId,
+    restartReason: facts.restartReason,
   };
 }

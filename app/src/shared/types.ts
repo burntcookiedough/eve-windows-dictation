@@ -81,6 +81,8 @@ export interface ServerStatePayload {
   modelDownload?: ModelDownloadState;
   runtime?: ServerRuntimeFingerprint;
   pasteReadiness?: PasteReadiness;
+  gpuFallbackEpisodeId?: string;
+  restartReason?: 'gpu_retry';
 }
 
 export interface ServerLogEntry {
