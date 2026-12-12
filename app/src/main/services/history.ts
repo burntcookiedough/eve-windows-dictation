@@ -52,17 +52,27 @@ export class HistoryService {
   initialize(): void {
     if (this.db) throw new Error('History is already initialized');
 
-    this.db = new Database(this.dbPath);
-    this.ledger = new InsightsLedger(this.db);
-    this.retentionStore = new HistoryRetentionStore(this.db, this.ledger, this.currentSessionEntryIds);
+    const db = new Database(this.dbPath);
+    const ledger = new InsightsLedger(db);
+    const retentionStore = new HistoryRetentionStore(db, ledger, this.currentSessionEntryIds);
 
-    ensureHistorySchema(this.db);
-    this.ledger.ensureTables();
-    createRetentionMetaTable(this.db);
-    this.ledger.prepareMigration();
-    if (this.ledger.processPending(STARTUP_CATCHUP_LIMIT) >= STARTUP_CATCHUP_LIMIT) {
-      this.ledger.scheduleCatchup();
+    try {
+      ensureHistorySchema(db);
+      ledger.ensureTables();
+      createRetentionMetaTable(db);
+      ledger.prepareMigration();
+      if (ledger.processPending(STARTUP_CATCHUP_LIMIT) >= STARTUP_CATCHUP_LIMIT) {
+        ledger.scheduleCatchup();
+      }
+    } catch (error) {
+      ledger.dispose();
+      db.close();
+      throw error;
     }
+
+    this.db = db;
+    this.ledger = ledger;
+    this.retentionStore = retentionStore;
   }
 
   save(entry: TranscriptionEntry): void {

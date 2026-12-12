@@ -36,6 +36,24 @@ test('initialization creates retention metadata before the Insights migration ca
   }
 });
 
+test('a failed initialization closes its connection and lets the service retry', () => {
+  const { service } = sandbox.open();
+  service.close();
+  const failSetup = spyOn(BunBetterSqliteAdapter.prototype, 'pragma')
+    .mockImplementationOnce(() => { throw new Error('injected schema setup failure'); });
+  const closeDatabase = spyOn(BunBetterSqliteAdapter.prototype, 'close');
+  try {
+    expect(() => service.initialize()).toThrow('injected schema setup failure');
+    expect(closeDatabase).toHaveBeenCalledTimes(1);
+    service.initialize();
+    service.save(transcription('after-retry', NOW, 'alpha'));
+    expect(service.getById('after-retry')?.text).toBe('alpha');
+  } finally {
+    failSetup.mockRestore();
+    closeDatabase.mockRestore();
+  }
+});
+
 test('close cancels pending Insights catch-up before closing SQLite', () => {
   const { service, dbPath } = sandbox.open();
   const db = databaseOf(service);

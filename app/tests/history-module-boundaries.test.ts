@@ -16,14 +16,21 @@ function parseModule(name: string): ts.SourceFile {
 test('production History modules form an acyclic graph behind the facade', () => {
   const graph = new Map(historyModules.map((name) => {
     const imports: string[] = [];
-    for (const statement of parseModule(name).statements) {
-      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-      const specifier = statement.moduleSpecifier;
-      if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith('.')) continue;
+    function addImport(specifier: ts.Expression | undefined): void {
+      if (!specifier || !ts.isStringLiteralLike(specifier) || !specifier.text.startsWith('.')) return;
       const relativePath = path.relative(services, path.resolve(services, specifier.text));
       const target = path.extname(relativePath) ? relativePath.replace(/\.js$/, '.ts') : `${relativePath}.ts`;
       if (historyModules.includes(target)) imports.push(target);
     }
+    function collectImports(node: ts.Node): void {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        addImport(node.moduleSpecifier);
+      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        addImport(node.arguments[0]);
+      }
+      ts.forEachChild(node, collectImports);
+    }
+    collectImports(parseModule(name));
     expect(imports, name).not.toContain(facade);
     return [name, imports] as const;
   }));
