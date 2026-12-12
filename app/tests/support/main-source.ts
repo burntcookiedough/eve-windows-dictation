@@ -5,7 +5,19 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
-export const MAIN_LIFECYCLE_SOURCES = ['src/main/index.ts'];
+export const MAIN_LIFECYCLE_SOURCES = [
+  'src/main/index.ts',
+  'src/main/app-services.ts',
+  'src/main/dictation/recording-readiness.ts',
+  'src/main/windows/app-windows.ts',
+  'src/main/windows/overlay-display-follow.ts',
+];
+
+/** No-op stand-ins for the owner modules `startApplication` calls. */
+export function startupGlobals() {
+  const noop = () => {};
+  return { attachAppServices: noop, attachMainWindow: noop, attachOverlayWindow: noop, trackOverlayDisplay: noop };
+}
 
 /** A `vm` script cannot hold `export`, so a moved declaration drops it. */
 const textOf = (node: ts.Node) => node.getText().replace(/^export\s+/, '');
