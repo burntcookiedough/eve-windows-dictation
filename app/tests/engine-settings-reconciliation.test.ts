@@ -500,6 +500,27 @@ test('an engine change the server never confirmed does not retry GPU', async () 
   } finally { probe.dispose(); }
 });
 
+test.each([false, true])('ready without observed preparation confirms a reload only when published settings change (%p)', async (changed) => {
+  const retries: unknown[] = [];
+  let saved = changed ? 'previous' : 'submitted';
+  const probe = createProbe({
+    getServerSettings: async () => response(saved),
+    updateServerSettings: async () => {
+      // Same-config reloads can still be saving while the old settings look Ready.
+      if (changed) saved = 'submitted';
+      return { ...response(saved), reload_started: true };
+    },
+    retryGpuAfterEngineChange: async (confirmation: unknown) => { retries.push(structuredClone(confirmation)); },
+  }, idlePreparation);
+  try {
+    expect(await probe.read()).toBeTrue();
+    await probe.apply();
+    await settle();
+    expect(probe.snapshot().pendingEngine).toEqual({});
+    expect(retries).toEqual(changed ? [{ episodeId: fallbackState.gpuFallbackEpisodeId }] : []);
+  } finally { probe.dispose(); }
+});
+
 test.each([
   ['whisper_device', 'cpu', true, true],
   ['whisper_language', 'en', true, false],

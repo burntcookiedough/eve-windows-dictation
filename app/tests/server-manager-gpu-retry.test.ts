@@ -21,8 +21,6 @@ mock.module('electron', () => ({
 }));
 
 const { ServerManager } = await import('../src/main/services/server-manager.js');
-const { processFinalTranscription } = await import('../src/main/services/pipeline.js');
-const { pasteHelper } = await import('../src/main/services/paste-helper.js');
 
 const VERSION = '0.9.0-beta.6';
 const PACK_ID = 'pack-retry';
@@ -169,7 +167,11 @@ function hold() {
   return { promise, release };
 }
 
-function dictationOn(manager: InstanceType<typeof ServerManager>, events: string[]) {
+function dictationOn(
+  manager: InstanceType<typeof ServerManager>,
+  events: string[],
+  processFinalTranscription: typeof import('../src/main/services/pipeline.js').processFinalTranscription,
+) {
   const sessions: MockTranscription[] = [];
   class MockTranscription {
     final!: ObservedSession['final'];
@@ -422,7 +424,26 @@ describe('ServerManager GPU retry after a session CPU fallback (#420)', () => {
     expect(devices()).toEqual(phase === 'startup' ? ['gpu', 'cpu', 'gpu'] : ['gpu', 'cpu']);
   });
 
+  if (process.env.EVE_TEST_GPU_RETRY_RECORDING_CHILD !== '1') {
+    test('protects History and slow clipboard delivery across recording lifecycle orders', () => {
+      // Other Bun test files replace the clipboard module for the whole process.
+      const child = Bun.spawnSync([
+        process.execPath, 'test', import.meta.path, '--test-name-pattern', 'protects History and slow clipboard delivery',
+      ], {
+        env: { ...process.env, EVE_TEST_GPU_RETRY_RECORDING_CHILD: '1' },
+        timeout: 20_000,
+        windowsHide: true,
+      });
+      const output = child.stderr.toString() + child.stdout.toString();
+      if (child.exitCode !== 0) throw new Error(output);
+      expect(output).toMatch(/\b3 pass\b/);
+    }, 25_000);
+    return;
+  }
+
   test.each(['CLOSED first', 'DELIVERED first', 'queued Long'])('protects History and slow clipboard delivery (%s)', async (order) => {
+    const { processFinalTranscription } = await import('../src/main/services/pipeline.js');
+    const { pasteHelper } = await import('../src/main/services/paste-helper.js');
     const { manager, controls, confirm } = scriptedManager(['cuda_dll_missing', 'ready']);
     await manager.start();
     const events: string[] = [];
@@ -440,7 +461,7 @@ describe('ServerManager GPU retry after a session CPU fallback (#420)', () => {
       await clipboard.promise;
       return { type: 'written', sequence: 42 };
     });
-    const { shell, sessions } = dictationOn(manager, events);
+    const { shell, sessions } = dictationOn(manager, events, processFinalTranscription);
     try {
       await shell.run("startRecording('normal', 'quick')");
       expect(shell.phase()).toBe('recording');

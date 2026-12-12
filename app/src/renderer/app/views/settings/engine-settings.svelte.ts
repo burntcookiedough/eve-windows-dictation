@@ -52,6 +52,7 @@ export function createEngineSettings() {
   // Identifies the apply that may still write state; recovery retires it.
   let applyGeneration = 0;
   let preparationEpisodeId: string | undefined;
+  let preparationChangesPublishedSettings = false;
 
   // Local engine settings (track pending changes before apply)
   let pendingEngine = $state<Record<string, unknown>>({});
@@ -340,6 +341,7 @@ export function createEngineSettings() {
     engineApplyError = '';
     const generation = ++applyGeneration;
     const episodeId = sharedServerState?.gpuFallbackEpisodeId;
+    const settingsBeforeApply = serverSettings;
     const isCurrent = () => generation === applyGeneration;
 
     try {
@@ -354,6 +356,7 @@ export function createEngineSettings() {
       if (response.reload_started) {
         enginePreparationPatch = patch;
         preparationEpisodeId = episodeId;
+        preparationChangesPublishedSettings = settingsBeforeApply !== null && !engineSettingsPatchMatches(patch, settingsBeforeApply);
         enginePreparationRequested = true;
         enginePreparationActive = true;
         enginePreparationObserved = response.engine_status.status === 'loading' || !!response.engine_status.pending;
@@ -402,6 +405,7 @@ export function createEngineSettings() {
     enginePreparationObserved = false;
     enginePreparationPatch = {};
     preparationEpisodeId = undefined;
+    preparationChangesPublishedSettings = false;
     engineApplyError = message;
   }
 
@@ -440,8 +444,11 @@ export function createEngineSettings() {
         return;
       }
       pendingEngine = clearAppliedEngineSettings(pendingEngine, patch);
+      // A reload can return the old Ready snapshot before a same-config save
+      // finishes. An unchanged snapshot alone cannot confirm that transaction.
+      const confirmed = enginePreparationObserved || preparationChangesPublishedSettings;
       finishEnginePreparation();
-      retryGpuAfterConfirmedChange(patch, episodeId, generation);
+      if (confirmed) retryGpuAfterConfirmedChange(patch, episodeId, generation);
     } finally {
       if (generation === applyGeneration) refreshingCommittedSettings = false;
     }
@@ -481,6 +488,7 @@ export function createEngineSettings() {
           enginePreparationObserved = recovery.observed;
           enginePreparationPatch = {};
           preparationEpisodeId = undefined;
+          preparationChangesPublishedSettings = false;
           engineApplying = recovery.applying;
           refreshingCommittedSettings = false;
           if (recovery.message) engineApplyError = recovery.message;
