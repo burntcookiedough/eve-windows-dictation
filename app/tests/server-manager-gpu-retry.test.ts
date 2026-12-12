@@ -37,12 +37,11 @@ afterEach(() => {
 class MockChildProcess extends EventEmitter {
   stdout = new EventEmitter();
   stderr = new EventEmitter();
-  constructor(readonly pid: number, private readonly onKill: () => void) {
+  constructor(readonly pid: number, private readonly onKill: () => boolean) {
     super();
   }
   kill = (signal?: NodeJS.Signals | number) => {
-    this.onKill();
-    this.emit('exit', 0, signal);
+    if (this.onKill()) this.emit('exit', 0, signal);
     return true;
   };
 }
@@ -85,7 +84,10 @@ function health(gpu: boolean, outcome: 'ready' | 'cuda_dll_missing'): HealthStat
  * CPU launches always become ready. With `stuckCpu`, the first CPU server
  * ignores every stop signal.
  */
-function scriptedManager(gpuOutcomes: Array<'ready' | 'cuda_dll_missing'>, { stuckCpu = false, pollMs = 60_000 } = {}) {
+function scriptedManager(
+  gpuOutcomes: Array<'ready' | 'cuda_dll_missing'>,
+  { stuckCpu = false, persistPidFile = false, pollMs = 60_000 } = {},
+) {
   const alive = new Set<number>();
   const launches: Array<{ pid: number; port: number; gpu: boolean; outcome: 'ready' | 'cuda_dll_missing' }> = [];
   const launchOn = (port: number) => launches.find((launch) => launch.port === port)!;
@@ -110,7 +112,11 @@ function scriptedManager(gpuOutcomes: Array<'ready' | 'cuda_dll_missing'>, { stu
     healthPollIntervalMs: pollMs,
     isProcessAlive: (pid) => alive.has(pid),
     isOwnedServerProcess: async () => true,
-    readPidFile: () => { pidReads++; return null; },
+    readPidFile: () => {
+      pidReads++;
+      const cpu = persistPidFile && launches.find((launch) => !launch.gpu && alive.has(launch.pid));
+      return cpu ? { pid: cpu.pid, port: cpu.port, startedAt: Date.now() } : null;
+    },
     readPersistedSettings: (path) => {
       controls.onSettingsRead(path);
       return controls.settings();
@@ -133,7 +139,7 @@ function scriptedManager(gpuOutcomes: Array<'ready' | 'cuda_dll_missing'>, { stu
       const stuck = stuckCpu && !gpu && !launches.some((launch) => !launch.gpu);
       launches.push({ pid, port: 9_700 + launches.length, gpu, outcome });
       alive.add(pid);
-      return new MockChildProcess(pid, () => { if (!stuck) alive.delete(pid); }) as unknown;
+      return new MockChildProcess(pid, () => !stuck && alive.delete(pid)) as unknown;
     }) as ServerManagerDeps['spawn'],
     waitForPidFile: async () => {
       const launch = launches[launches.length - 1];
@@ -230,14 +236,21 @@ describe('ServerManager GPU retry after a session CPU fallback (#420)', () => {
     expect(fallbackWarnings()).toHaveLength(1);
   });
 
-  test('a restart whose stop fails keeps the CPU fallback for the next server', async () => {
-    // A spare GPU outcome lets a wrongly cleared fallback show up as a GPU launch.
-    const { manager, devices, fallbackWarnings } = scriptedManager(['cuda_dll_missing', 'ready'], { stuckCpu: true });
+  test('a restart whose stop fails keeps the existing CPU fallback', async () => {
+    const { manager, devices, fallbackWarnings } = scriptedManager(
+      ['cuda_dll_missing', 'ready'], { stuckCpu: true, persistPidFile: true },
+    );
     await manager.start();
     expect(devices()).toEqual(['gpu', 'cpu']);
 
-    await manager.restart();
-    expect(devices()).toEqual(['gpu', 'cpu', 'cpu']);
+    const kill = spyOn(process, 'kill').mockReturnValue(true);
+    try {
+      await manager.restart();
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+    expect(devices()).toEqual(['gpu', 'cpu']);
     expect(manager.getState().runtime?.effective_device).toBe('cpu');
     expect(fallbackWarnings()).toHaveLength(1);
   });
